@@ -7,6 +7,8 @@ import express from 'express';
 // import throws `SyntaxError: Named export 'NextFunction' not found` at startup.
 import type { Express, NextFunction, Request, Response } from 'express';
 import { D1Client } from './server/d1Client.ts';
+import { createRateLimiters, rateLimitOptionsFromEnv } from './server/rateLimit.ts';
+import type { RateLimitOptions } from './server/rateLimit.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -97,17 +99,53 @@ export interface WizardChessApp {
   d1: D1Client;
 }
 
+export interface ServerOptions {
+  /** Overrides for the in-process rate limiters (tests set `disabled: true`). */
+  rateLimit?: Partial<RateLimitOptions>;
+}
+
 /**
  * Builds the Express (and, in dev, Vite middleware) app without binding a port.
  * `node server.ts` calls this and listens; tests import it directly and listen on port 0.
  */
-export async function createServerApp(): Promise<WizardChessApp> {
+export async function createServerApp(options: ServerOptions = {}): Promise<WizardChessApp> {
   const d1 = new D1Client();
   await d1.ensureSchema();
 
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '512kb' }));
+
+  const rateLimits = options.rateLimit ?? rateLimitOptionsFromEnv();
+  const limiters = createRateLimiters(rateLimits);
+
+  // Rate limiting runs before CSRF so brute-force traffic is rejected before any
+  // other work, and only for mutating requests: reads are cheap and a normal page
+  // load legitimately hits /api/auth/me more than once.
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const isMutation =
+      req.method === 'POST' || req.method === 'PATCH' || req.method === 'PUT' || req.method === 'DELETE';
+    if (!isMutation) {
+      next();
+      return;
+    }
+
+    if (req.path.startsWith('/auth/login')) {
+      // Two independent buckets: per-IP, and per-submitted-identifier so a single
+      // account cannot be sprayed from many addresses.
+      limiters.auth(req, res, () => limiters.loginIdentifier(req, res, next));
+      return;
+    }
+    if (req.path.startsWith('/auth/')) {
+      limiters.auth(req, res, next);
+      return;
+    }
+    if (req.path.startsWith('/user/')) {
+      limiters.api(req, res, next);
+      return;
+    }
+    next();
+  });
 
   // CSRF check for mutating API endpoints
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {

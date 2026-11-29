@@ -12,7 +12,11 @@
     "prelint": "node scripts/ensure-deps.mjs",
     "lint": "tsc --noEmit",
     "test": "node --test",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "worker:dev": "wrangler dev",
+    "worker:deploy": "wrangler deploy",
+    "worker:dry-run": "wrangler deploy --dry-run --outdir .wrangler/dry",
+    "worker:d1:migrate": "wrangler d1 execute wizard-chess-db --remote --file=cloudflare/schema.sql"
   },
   "engines": {
     "node": ">=24.0.0"

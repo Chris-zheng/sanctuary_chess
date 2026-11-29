@@ -16,3 +16,16 @@ not_found_handling = "single-page-application"
 binding = "DB"
 database_name = "wizard-chess-db"
 database_id = "REPLACE_WITH_YOUR_CLOUDFLARE_D1_DATABASE_ID"
+
+# Rate limiting. These bindings are enforced per Cloudflare location without any
+# database writes; the Worker reads them in cloudflare/worker.ts. The limits mirror
+# the Express defaults in server/rateLimit.ts (10 auth mutations/min, 120 user ones).
+[[ratelimits]]
+name = "AUTH_RATE_LIMITER"
+namespace_id = "1001"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "API_RATE_LIMITER"
+namespace_id = "1002"
+simple = { limit = 120, period = 60 }

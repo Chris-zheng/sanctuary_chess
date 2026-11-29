@@ -26,7 +26,9 @@ let baseUrl;
 let d1;
 
 before(async () => {
-  const created = await createServerApp();
+  // Rate limiting is exercised by rate-limit.test.mjs; these tests issue far more
+  // auth requests than a real client would.
+  const created = await createServerApp({ rateLimit: { disabled: true } });
   d1 = created.d1;
   server = created.app.listen(0, '127.0.0.1');
   await new Promise((resolve, reject) => {

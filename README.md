@@ -57,6 +57,10 @@ prefixed that way is bundled into client JavaScript.
 | `npm run lint` | `tsc --noEmit` over `src/`, `server/`, `server.ts` |
 | `npm test` | Node test runner: HTTP integration tests + asset integrity checks |
 | `npm run preview` | Plain `vite preview` (frontend only, no API) |
+| `npm run worker:dev` | Run the Cloudflare Worker locally (local D1 simulation) |
+| `npm run worker:deploy` | Build output is assumed; deploy the Worker |
+| `npm run worker:dry-run` | Validate `wrangler.toml` + bundle the Worker, no upload |
+| `npm run worker:d1:migrate` | Apply `cloudflare/schema.sql` to the remote D1 database |
 
 The `predev` / `prebuild` / `prelint` hooks run `scripts/ensure-deps.mjs`, which installs
 dependencies on first use and is cross-platform (the previous shell-bracket version only worked in
@@ -109,6 +113,33 @@ Sessions are SHA-256-hashed bearer tokens, also set as an `HttpOnly` cookie; pas
 (Express) or PBKDF2 (Worker). Mutating `/api` routes require a CSRF signal
 (`X-Requested-With: WizardChess` or a same-origin `Origin`).
 
+## Rate limiting
+
+Mutating API requests are limited in both runtimes, on purpose before CSRF so abusive traffic is
+rejected before any other work. Reads are not limited (a page load legitimately calls
+`/api/auth/me` more than once).
+
+| Bucket | Express (`server/rateLimit.ts`) | Worker (`wrangler.toml` bindings) |
+| --- | --- | --- |
+| `/api/auth/*` mutations, per client IP | 10 / 60 s | `AUTH_RATE_LIMITER`, 10 / 60 s |
+| `/api/auth/login`, per submitted identifier | 5 / 15 min | same binding, key `id:<identifier>` |
+| `/api/user/*` mutations, per client IP | 120 / 60 s | `API_RATE_LIMITER`, 120 / 60 s |
+
+Over-limit responses are `429` with `Retry-After` and `{ "error": "RATE_LIMITED" }`. Express limits
+are overridable with `RATE_LIMIT_AUTH_MAX`, `RATE_LIMIT_LOGIN_MAX`, `RATE_LIMIT_API_MAX`, or
+disabled entirely with `WIZARD_CHESS_DISABLE_RATE_LIMIT=1` (tests do this; a dedicated suite
+exercises the limiter with tiny thresholds).
+
+Caveats worth knowing:
+
+- The Express buckets live in process memory. A multi-instance deployment multiplies the effective
+  limit; a restart clears it.
+- The Worker uses Cloudflare's per-location rate-limiting bindings, so the limit applies per colo
+  rather than globally. A missing binding degrades to "unlimited" instead of failing closed.
+- The per-identifier login bucket means an attacker who knows a username can lock that account out
+  for the window. At this user count that is a better failure mode than unlimited guessing, but it
+  is a deliberate trade-off.
+
 ## Testing
 
 ```bash
@@ -120,9 +151,17 @@ npm test
   persistence, profile validation and logout.
 - `test/assets.test.mjs` verifies every committed GLB decompresses to a valid glTF 2.0 header and
   that the Stockfish assets the AI layer loads are present.
+- `test/schema.test.mjs` applies `cloudflare/schema.sql` from scratch and pins its integrity rules
+  (status enum, one report per user/week, cascading deletes, idempotent re-ingest).
+- `test/rate-limit.test.mjs` exercises the Express limiter with tiny thresholds.
 
 Tests deliberately assert behaviour (HTTP requests/responses) rather than UI structure, so
 interface refactors do not break them.
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs typecheck, tests and build on Linux
+**and** Windows for every push and pull request (Windows because npm scripts there go through
+`cmd.exe`, which has already broken a POSIX-only shell trick once), plus a `wrangler` config
+validation on Linux.
 
 ## Deploying to Cloudflare Workers
 
@@ -133,16 +172,22 @@ The Worker serves the SPA from the `ASSETS` binding and the API from D1.
 npx wrangler d1 create wizard-chess-db
 #    -> copy database_id into the [[d1_databases]] block
 
-# 2. Apply the schema
-npx wrangler d1 execute wizard-chess-db --remote --file=cloudflare/schema.sql
+# 2. Apply the schema (remote)
+npm run worker:d1:migrate
 
 # 3. Build and deploy
 npm run build
-npx wrangler deploy
+npm run worker:deploy
 ```
 
-`wrangler` is pinned in `devDependencies`, so `npx wrangler` uses the repo's version. For local
-Worker testing use `npx wrangler dev` (it reads `.dev.vars`, which is gitignored).
+`wrangler` is pinned in `devDependencies`, and every deploy step goes through an npm script so the
+pinned version is what runs. Prefer the scripts over a bare `npx wrangler`: `npx` can resolve a
+globally installed wrangler and silently run a different version (this happened on the dev machine,
+where `npx wrangler` picked 4.132.0 instead of the pinned 4.169.1).
+
+For local Worker testing use `npm run worker:dev` (it reads `.dev.vars`, which is gitignored).
+`npm run worker:dry-run` validates the config and bundles the Worker without uploading — CI runs it
+on every push.
 
 **chess.com requires a `User-Agent`.** Without one the API answers `403`, and the Workers runtime
 sends none by default. Setting it explicitly works and is verified by

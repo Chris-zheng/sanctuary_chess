@@ -7,6 +7,14 @@
 export interface Env {
   DB: D1Database;
   ASSETS?: Fetcher;
+  // Cloudflare rate-limiting bindings (see wrangler.toml). Optional so local
+  // runs and older deployments degrade to "unlimited" instead of failing shut.
+  AUTH_RATE_LIMITER?: RateLimitBinding;
+  API_RATE_LIMITER?: RateLimitBinding;
+}
+
+interface RateLimitBinding {
+  limit(input: { key: string }): Promise<{ success: boolean }>;
 }
 
 interface D1PreparedStatement {
@@ -163,6 +171,30 @@ async function getAuthenticatedUser(req: Request, env: Env) {
   return null;
 }
 
+function rateLimitedResponse(retryAfterSec = 60): Response {
+  return jsonResp({ error: 'RATE_LIMITED', retryAfterSec }, 429, {
+    'Retry-After': String(retryAfterSec),
+  });
+}
+
+/**
+ * Returns true when the request must be rejected. A limiter failure is treated as
+ * "allowed": at this scale, taking auth down because a binding hiccuped is worse
+ * than briefly not limiting.
+ */
+async function rateLimitExceeded(
+  binding: RateLimitBinding | undefined,
+  key: string,
+): Promise<boolean> {
+  if (!binding) return false;
+  try {
+    const { success } = await binding.limit({ key });
+    return success === false;
+  } catch {
+    return false;
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -172,6 +204,38 @@ export default {
     }
 
     const method = request.method.toUpperCase();
+
+    // Rate limiting runs before CSRF, and only for mutations: reads are cheap and a
+    // page load legitimately hits /api/auth/me several times.
+    if (method === 'POST' || method === 'PATCH' || method === 'PUT' || method === 'DELETE') {
+      const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+
+      if (url.pathname.startsWith('/api/auth/')) {
+        if (await rateLimitExceeded(env.AUTH_RATE_LIMITER, `ip:${clientIp}`)) {
+          return rateLimitedResponse();
+        }
+        if (url.pathname === '/api/auth/login') {
+          // Per-identifier bucket, so one account cannot be sprayed from many IPs.
+          // clone() because the handler below still reads the original body.
+          const body = (await request
+            .clone()
+            .json()
+            .catch(() => null)) as { identifier?: unknown } | null;
+          const identifier = String(body?.identifier ?? '')
+            .trim()
+            .toLowerCase();
+          if (await rateLimitExceeded(env.AUTH_RATE_LIMITER, `id:${identifier || 'unknown'}`)) {
+            return rateLimitedResponse(900);
+          }
+        }
+      } else if (
+        url.pathname.startsWith('/api/user/') &&
+        (await rateLimitExceeded(env.API_RATE_LIMITER, `ip:${clientIp}`))
+      ) {
+        return rateLimitedResponse();
+      }
+    }
+
     if ((method === 'POST' || method === 'PATCH' || method === 'DELETE') && !verifyMutationCsrf(request)) {
       return jsonResp({ error: 'CSRF_CHECK_FAILED' }, 403);
     }
