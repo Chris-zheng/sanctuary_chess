@@ -47,6 +47,7 @@ instead of the local SQLite file:
 | `LLM_BASE_URL` | OpenAI-compatible base URL (default `https://api.openai.com/v1`; DeepSeek: `https://api.deepseek.com/v1`) |
 | `LLM_MODEL` | Model id (default `gpt-4o-mini`) |
 | `LLM_TIMEOUT_MS` | Per-request timeout (default `45000`) |
+| `WEEKLY_CRON_MAX_USERS` | Players handled per cron invocation (default `10`, hard cap `25`) |
 
 The three `CLOUDFLARE_*` values are server-side only. Never prefix them with `VITE_` — anything
 prefixed that way is bundled into client JavaScript.
@@ -164,10 +165,28 @@ so a caller cannot make the server fetch an arbitrary account.
   `429 CHESSCOM_RATE_LIMITED`, `502 CHESSCOM_UPSTREAM_ERROR`.
 
 The Worker additionally runs `scheduled()` on the cron in `wrangler.toml`
-(`0 18 * * 0`, i.e. Monday 02:00 in Asia/Shanghai) and imports games for up to 25 enabled players,
-one at a time. One player's failure is logged and does not abort the rest. This job **only
-ingests** — analysis and report generation are deliberately separate, so a slow or failing model
-call can never stop data from accumulating.
+(`0 18 * * 0`, i.e. Monday 02:00 in Asia/Shanghai) for up to 25 enabled players, one at a time.
+Each run does two phases: **import first**, then **generate one report per player**. Importing first
+means a week's newest games are already stored when the report is built, and a player whose import
+fails still gets a report attempt (based on what is already stored). One player's failure never
+aborts the rest.
+
+Generation inside the cron is skipped when work is already done, so a repeated or overlapping run
+cannot spend the model budget twice:
+
+| Condition | Outcome |
+| --- | --- |
+| a `weekly_reports` row exists for that week | skip (`report-exists`) |
+| `weekly_runs.status = delivered` | skip (`delivered`) |
+| `weekly_runs.status = failed` within the last 24 h | skip (`recently-failed`) |
+
+`WEEKLY_CRON_MAX_USERS` (default 10, hard cap 25) bounds one invocation. Sequential generation is
+deliberate at this scale — ten users of mostly-idle network waits fit comfortably in a cron run;
+the cap keeps a bad day bounded and the remainder rolls into the next run. Moving to Cloudflare
+Queues (one message per player, independent retries) is the upgrade path once that stops holding.
+
+A run logs one line per player plus a machine-readable summary, e.g.
+`[weekly-cron] summary {"users":2,"ingested":0,"generated":1,"skipped":1,"failed":0,"generationEnabled":true}`.
 
 ## Weekly report generation
 
@@ -197,8 +216,9 @@ Report language follows `user_preferences.locale` (`zh` default, `en` supported)
 the week boundary comes from `user_preferences.timezone`.
 
 Known limits, stated plainly: the report reasons over statistics and opening lines, not engine
-evaluations, so its tactical claims are deliberately generic. Wiring generation into the weekly cron
-is a separate step from the manual endpoint — today the cron only ingests.
+evaluations, so its tactical claims are deliberately generic. Generation runs on the weekly cron as
+well as this endpoint; see the ingestion section above for the skip rules that keep a repeated run
+from regenerating the same week.
 
 ### Reading reports
 
@@ -296,9 +316,9 @@ Not implemented yet, in rough dependency order:
 3. **Weekly report delivery** — the report and plan now have a page (`/report`) with history and
    completion tracking. Still missing: pushing it to the user (email or notification) so they do not
    have to remember to open it, and any analysis of whether plans get followed through.
-4. **Scheduled analysis** — the weekly cron currently only ingests games. Generation runs on the
-   manual endpoint; scheduling it needs either sequential LLM calls inside `scheduled()` (risking
-   the cron CPU budget at 10 users) or Queues/Durable Objects with one user per invocation.
+4. ~~**Scheduled analysis**~~ — done: the weekly cron imports and then generates reports
+   sequentially, skipping completed work. Scale path when that stops holding: Cloudflare Queues with
+   one message per player, or Durable Objects for per-user serialisation.
 5. **Hardening for real users** — rate limiting on auth, password reset, account deletion,
    observability, and D1 backups.
 

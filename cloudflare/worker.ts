@@ -9,6 +9,7 @@ import type { Locale, PlanItem, RunStatus, WeeklyStore } from '../shared/weeklyR
 import type { StoredGame } from '../shared/week.ts';
 import { previousWeekStartMs, weekStartMs } from '../shared/week.ts';
 import { llmConfigFromEnv, LlmError } from '../shared/llm.ts';
+import { runWeeklyCron } from '../shared/weeklyCron.ts';
 
 export interface Env {
   DB: D1Database;
@@ -23,6 +24,8 @@ export interface Env {
   LLM_BASE_URL?: string;
   LLM_MODEL?: string;
   LLM_TIMEOUT_MS?: string;
+  /** Upper bound on players handled per cron invocation (default 10, hard cap 25). */
+  WEEKLY_CRON_MAX_USERS?: string;
 }
 
 interface RateLimitBinding {
@@ -207,6 +210,17 @@ async function rateLimitExceeded(
   } catch {
     return false;
   }
+}
+
+/**
+ * Caps how many players one cron invocation handles. Sequential generation is
+ * fine at this scale, but an unbounded loop would eventually outlive the cron
+ * budget; the cap keeps a bad day bounded and the rest rolls into the next run.
+ */
+function cronUserLimit(raw: string | undefined): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 10;
+  return Math.min(25, Math.max(1, Math.trunc(parsed)));
 }
 
 interface IngestSummary {
@@ -922,28 +936,88 @@ export default {
    * far inside the cron CPU budget (a couple of HTTP requests per user).
    */
   async scheduled(_controller: unknown, env: Env): Promise<void> {
-    const rows = await env.DB.prepare(
-      `SELECT u.id, u.chesscom_username
-         FROM users u
-         LEFT JOIN user_preferences p ON p.user_id = u.id
-        WHERE u.chesscom_username != ''
-          AND COALESCE(p.weekly_report_enabled, 1) = 1
-        ORDER BY u.created_at ASC
-        LIMIT 25`,
-    ).all<{ id: string; chesscom_username: string }>();
+    const llmConfig = llmConfigFromEnv({
+      LLM_API_KEY: env.LLM_API_KEY,
+      LLM_BASE_URL: env.LLM_BASE_URL,
+      LLM_MODEL: env.LLM_MODEL,
+      LLM_TIMEOUT_MS: env.LLM_TIMEOUT_MS,
+    });
 
-    for (const row of rows.results) {
-      try {
-        const summary = await ingestChessComGames(env, row.id, row.chesscom_username.trim().toLowerCase());
-        console.log(
-          `[weekly-ingest] user=${row.id} fetched=${summary.fetched} inserted=${summary.inserted} months=${summary.months.join(',')}`,
-        );
-      } catch (err) {
-        // One player's failure must not abort the rest of the fan-out.
-        console.error(
-          `[weekly-ingest] user=${row.id} failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
+    const summary = await runWeeklyCron(
+      {
+        listUsers: async (limit) => {
+          const rows = await env.DB.prepare(
+            `SELECT u.id, u.chesscom_username, p.timezone, p.locale
+               FROM users u
+               LEFT JOIN user_preferences p ON p.user_id = u.id
+              WHERE u.chesscom_username != ''
+                AND COALESCE(p.weekly_report_enabled, 1) = 1
+              ORDER BY u.created_at ASC
+              LIMIT ?`,
+          )
+            .bind(limit)
+            .all<{
+              id: string;
+              chesscom_username: string;
+              timezone: string | null;
+              locale: string | null;
+            }>();
+
+          return rows.results.map((row) => ({
+            id: String(row.id),
+            username: String(row.chesscom_username).trim().toLowerCase(),
+            timezone: row.timezone || 'Asia/Shanghai',
+            locale: (row.locale === 'en' ? 'en' : 'zh') as Locale,
+          }));
+        },
+
+        getRun: async (userId, weekStart) => {
+          const row = await env.DB.prepare(
+            'SELECT status, updated_at FROM weekly_runs WHERE user_id = ? AND week_start = ?',
+          )
+            .bind(userId, weekStart)
+            .first<{ status: string; updated_at: number }>();
+          return row ? { status: String(row.status), updatedAt: Number(row.updated_at) } : null;
+        },
+
+        hasReport: async (userId, weekStart) => {
+          const row = await env.DB.prepare(
+            'SELECT id FROM weekly_reports WHERE user_id = ? AND week_start = ?',
+          )
+            .bind(userId, weekStart)
+            .first<{ id: string }>();
+          return Boolean(row);
+        },
+
+        ingest: async (user) => {
+          const result = await ingestChessComGames(env, user.id, user.username);
+          console.log(
+            `[weekly-ingest] user=${user.id} fetched=${result.fetched} inserted=${result.inserted} months=${result.months.join(',')}`,
+          );
+        },
+
+        generate: async (user, weekStart) => {
+          if (!llmConfig) throw new Error('model provider not configured');
+          await generateWeeklyReport({
+            fetchImpl: fetch,
+            llm: llmConfig,
+            store: createWorkerWeeklyStore(env.DB),
+            userId: user.id,
+            weekStart,
+            timezone: user.timezone,
+            locale: user.locale,
+          });
+        },
+
+        log: (message) => console.log(message),
+        // A failed generation is not retried for a day, so a repeated cron (or a
+        // manual re-run) cannot spend the model budget in a loop.
+        retryAfterMs: 24 * 60 * 60 * 1000,
+      },
+      new Date(),
+      { limit: cronUserLimit(env.WEEKLY_CRON_MAX_USERS), generationEnabled: llmConfig !== null },
+    );
+
+    console.log(`[weekly-cron] summary ${JSON.stringify(summary)}`);
   },
 };
