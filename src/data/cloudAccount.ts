@@ -1,0 +1,253 @@
+import type { MatchRecord, UnlockedBadgeEntry } from './matchRecords';
+import type { ChessComCoachReport } from '../ai/chessComCoach';
+
+export type D1ProviderMode = 'cloudflare_d1' | 'local_d1_sqlite';
+
+export interface CloudUserProfile {
+  id: string;
+  username: string;
+  email: string;
+  chessComUsername: string;
+  createdAt: number;
+}
+
+export interface CloudAccountState {
+  initialized: boolean;
+  authenticated: boolean;
+  provider: D1ProviderMode;
+  user: CloudUserProfile | null;
+  lastSyncedAt: number | null;
+}
+
+export interface CloudSyncPayload {
+  provider: D1ProviderMode;
+  user: CloudUserProfile;
+  matches: MatchRecord[];
+  badges: UnlockedBadgeEntry[];
+  coachReport: ChessComCoachReport | null;
+}
+
+// Keep fallback Bearer token strictly in JS memory (never written to localStorage/sessionStorage)
+let inMemoryToken: string | null = null;
+
+let currentState: CloudAccountState = {
+  initialized: false,
+  authenticated: false,
+  provider: 'local_d1_sqlite',
+  user: null,
+  lastSyncedAt: null,
+};
+
+type AccountListener = (state: CloudAccountState) => void;
+const listeners = new Set<AccountListener>();
+
+function emitState(next: Partial<CloudAccountState>): void {
+  currentState = { ...currentState, ...next };
+  for (const fn of listeners) {
+    try {
+      fn(currentState);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function getCloudAccountState(): CloudAccountState {
+  return currentState;
+}
+
+export function isCloudAuthenticated(): boolean {
+  return currentState.authenticated && Boolean(currentState.user);
+}
+
+export function subscribeCloudAccount(fn: AccountListener): () => void {
+  listeners.add(fn);
+  fn(currentState);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+
+async function apiFetch<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'WizardChess',
+    ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+    ...((init.headers as Record<string, string>) || {}),
+  };
+  if (inMemoryToken) {
+    headers.Authorization = `Bearer ${inMemoryToken}`;
+  }
+
+  const res = await fetch(path, {
+    ...init,
+    credentials: 'include',
+    headers,
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const errCode = typeof data?.error === 'string' ? data.error : `HTTP_${res.status}`;
+    throw new Error(errCode);
+  }
+  return data as T;
+}
+
+export async function fetchSessionStatus(): Promise<CloudAccountState> {
+  try {
+    const res = await apiFetch<{
+      authenticated: boolean;
+      provider: D1ProviderMode;
+      user: CloudUserProfile | null;
+    }>('/api/auth/me', { method: 'GET' });
+    emitState({
+      initialized: true,
+      authenticated: Boolean(res.authenticated && res.user),
+      provider: res.provider || 'local_d1_sqlite',
+      user: res.user || null,
+    });
+  } catch {
+    emitState({ initialized: true });
+  }
+  return currentState;
+}
+
+export async function registerCloudAccount(input: {
+  username: string;
+  email: string;
+  password: string;
+  chessComUsername?: string;
+}): Promise<CloudUserProfile> {
+  const res = await apiFetch<{
+    provider: D1ProviderMode;
+    sessionToken?: string;
+    user: CloudUserProfile;
+  }>('/api/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  if (res.sessionToken) {
+    inMemoryToken = res.sessionToken;
+  }
+  emitState({
+    initialized: true,
+    authenticated: true,
+    provider: res.provider || 'local_d1_sqlite',
+    user: res.user,
+    lastSyncedAt: Date.now(),
+  });
+  return res.user;
+}
+
+export async function loginCloudAccount(input: {
+  identifier: string;
+  password: string;
+}): Promise<CloudUserProfile> {
+  const res = await apiFetch<{
+    provider: D1ProviderMode;
+    sessionToken?: string;
+    user: CloudUserProfile;
+  }>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  if (res.sessionToken) {
+    inMemoryToken = res.sessionToken;
+  }
+  emitState({
+    initialized: true,
+    authenticated: true,
+    provider: res.provider || 'local_d1_sqlite',
+    user: res.user,
+    lastSyncedAt: Date.now(),
+  });
+  return res.user;
+}
+
+export async function logoutCloudAccount(): Promise<void> {
+  try {
+    await apiFetch('/api/auth/logout', { method: 'POST' });
+  } catch {
+    // ignore network failure on logout
+  } finally {
+    inMemoryToken = null;
+    emitState({
+      authenticated: false,
+      user: null,
+      lastSyncedAt: null,
+    });
+  }
+}
+
+export async function pullCloudDatabase(): Promise<CloudSyncPayload> {
+  const data = await apiFetch<CloudSyncPayload>('/api/user/sync', { method: 'GET' });
+  emitState({
+    initialized: true,
+    authenticated: true,
+    provider: data.provider || currentState.provider,
+    user: data.user,
+    lastSyncedAt: Date.now(),
+  });
+  return data;
+}
+
+export async function updateCloudChessComUsername(chessComUsername: string): Promise<string> {
+  const res = await apiFetch<{ ok: boolean; chessComUsername: string }>('/api/user/profile', {
+    method: 'PATCH',
+    body: JSON.stringify({ chessComUsername }),
+  });
+  if (currentState.user) {
+    emitState({
+      user: { ...currentState.user, chessComUsername: res.chessComUsername },
+    });
+  }
+  return res.chessComUsername;
+}
+
+export async function pushMatchesToCloud(matches: MatchRecord[]): Promise<void> {
+  if (!isCloudAuthenticated() || matches.length === 0) return;
+  try {
+    await apiFetch('/api/user/matches', {
+      method: 'POST',
+      body: JSON.stringify({ matches }),
+    });
+    emitState({ lastSyncedAt: Date.now() });
+  } catch {
+    // non-blocking background sync
+  }
+}
+
+export async function deleteAllCloudMatches(): Promise<void> {
+  if (!isCloudAuthenticated()) return;
+  try {
+    await apiFetch('/api/user/matches', { method: 'DELETE' });
+    emitState({ lastSyncedAt: Date.now() });
+  } catch {
+    // non-blocking
+  }
+}
+
+export async function pushBadgesToCloud(badges: UnlockedBadgeEntry[]): Promise<void> {
+  if (!isCloudAuthenticated() || badges.length === 0) return;
+  try {
+    await apiFetch('/api/user/badges', {
+      method: 'POST',
+      body: JSON.stringify({ badges }),
+    });
+    emitState({ lastSyncedAt: Date.now() });
+  } catch {
+    // non-blocking
+  }
+}
+
+export async function pushCoachReportToCloud(report: ChessComCoachReport): Promise<void> {
+  if (!isCloudAuthenticated() || !report) return;
+  try {
+    await apiFetch('/api/user/coach-report', {
+      method: 'POST',
+      body: JSON.stringify({ report }),
+    });
+    emitState({ lastSyncedAt: Date.now() });
+  } catch {
+    // non-blocking
+  }
+}

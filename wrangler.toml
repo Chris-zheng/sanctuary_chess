@@ -1,0 +1,18 @@
+name = "wizard-chess-sanctum"
+main = "cloudflare/worker.ts"
+compatibility_date = "2026-01-01"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+# Bind your Cloudflare D1 database:
+# 1) npx wrangler d1 create wizard-chess-db
+# 2) Paste the returned database_id below
+# 3) npx wrangler d1 execute wizard-chess-db --remote --file=cloudflare/schema.sql
+# 4) npm run build && npx wrangler deploy
+[[d1_databases]]
+binding = "DB"
+database_name = "wizard-chess-db"
+database_id = "REPLACE_WITH_YOUR_CLOUDFLARE_D1_DATABASE_ID"

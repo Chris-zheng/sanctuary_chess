@@ -1,0 +1,493 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+import express, { Request, Response, NextFunction } from 'express';
+import { D1Client } from './server/d1Client.ts';
+
+const PORT = Number(process.env.PORT || 3000);
+const IS_PROD = process.env.NODE_ENV === 'production';
+const SESSION_COOKIE_NAME = 'wc_cf_session';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+interface AuthUser {
+  id: string;
+  username: string;
+  email: string;
+  chessComUsername: string;
+  createdAt: number;
+  tokenHash: string;
+}
+
+interface AuthedRequest extends Request {
+  authUser?: AuthUser;
+}
+
+function sha256Hex(input: string): string {
+  return crypto.createHash('sha256').update(input).digest('hex');
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPassword(password: string, stored: string): boolean {
+  const parts = stored.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, expectedHex] = parts;
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
+  const actualBuf = crypto.scryptSync(password, salt, expectedBuf.length);
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(actualBuf, expectedBuf);
+}
+
+function extractSessionToken(req: Request): string | null {
+  const auth = req.headers.authorization || '';
+  if (auth.startsWith('Bearer ')) {
+    const token = auth.slice(7).trim();
+    if (token.length >= 24) return token;
+  }
+  const cookieHeader = req.headers.cookie || '';
+  for (const seg of cookieHeader.split(';')) {
+    const idx = seg.indexOf('=');
+    if (idx === -1) continue;
+    const key = seg.slice(0, idx).trim();
+    if (key === SESSION_COOKIE_NAME) {
+      return decodeURIComponent(seg.slice(idx + 1).trim());
+    }
+  }
+  return null;
+}
+
+function setSessionCookie(res: Response, req: Request, token: string, maxAgeSec: number): void {
+  const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+    'HttpOnly',
+  ];
+  if (isSecure) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function verifyCsrf(req: Request): boolean {
+  if (req.headers['x-requested-with'] === 'WizardChess') return true;
+  const origin = req.headers.origin;
+  const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+  if (!origin || !host) return false;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
+async function startServer() {
+  const d1 = new D1Client();
+  await d1.ensureSchema();
+
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '512kb' }));
+
+  // CSRF check for mutating API endpoints
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method === 'POST' || req.method === 'PATCH' || req.method === 'PUT' || req.method === 'DELETE') {
+      if (!verifyCsrf(req)) {
+        res.status(403).json({ error: 'CSRF_CHECK_FAILED' });
+        return;
+      }
+    }
+    next();
+  });
+
+  async function resolveAuthUser(req: Request): Promise<AuthUser | null> {
+    const token = extractSessionToken(req);
+    if (!token) return null;
+    const tokenHash = sha256Hex(token);
+    const now = Date.now();
+    const row = await d1.first<any>(
+      `SELECT u.id, u.username, u.email, u.chesscom_username, u.created_at
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = ? AND s.expires_at > ?`,
+      [tokenHash, now]
+    );
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      username: String(row.username),
+      email: String(row.email),
+      chessComUsername: String(row.chesscom_username || ''),
+      createdAt: Number(row.created_at || 0),
+      tokenHash,
+    };
+  }
+
+  async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+    try {
+      const user = await resolveAuthUser(req);
+      if (!user) {
+        res.status(401).json({ error: 'UNAUTHORIZED' });
+        return;
+      }
+      req.authUser = user;
+      next();
+    } catch {
+      res.status(500).json({ error: 'AUTH_LOOKUP_FAILED' });
+    }
+  }
+
+  // --- Auth Endpoints ---
+  app.get('/api/auth/me', async (req: Request, res: Response) => {
+    try {
+      const user = await resolveAuthUser(req);
+      res.json({
+        authenticated: Boolean(user),
+        provider: d1.mode,
+        user: user
+          ? {
+              id: user.id,
+              username: user.username,
+              email: user.email,
+              chessComUsername: user.chessComUsername,
+              createdAt: user.createdAt,
+            }
+          : null,
+      });
+    } catch {
+      res.status(500).json({ error: 'SERVER_ERROR' });
+    }
+  });
+
+  app.post('/api/auth/register', async (req: Request, res: Response) => {
+    try {
+      const username = String(req.body?.username || '').trim();
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const password = String(req.body?.password || '');
+      const chessComUsername = String(req.body?.chessComUsername || '')
+        .trim()
+        .toLowerCase()
+        .slice(0, 32);
+
+      if (!/^[a-zA-Z0-9_-]{3,24}$/.test(username)) {
+        res.status(400).json({ error: 'INVALID_USERNAME' });
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 120) {
+        res.status(400).json({ error: 'INVALID_EMAIL' });
+        return;
+      }
+      if (password.length < 8 || password.length > 128) {
+        res.status(400).json({ error: 'WEAK_PASSWORD' });
+        return;
+      }
+      if (chessComUsername && !/^[a-z0-9_-]{3,25}$/.test(chessComUsername)) {
+        res.status(400).json({ error: 'INVALID_CHESSCOM_USERNAME' });
+        return;
+      }
+
+      const existing = await d1.first(
+        'SELECT id FROM users WHERE lower(username) = lower(?) OR lower(email) = lower(?) LIMIT 1',
+        [username, email]
+      );
+      if (existing) {
+        res.status(409).json({ error: 'ACCOUNT_EXISTS' });
+        return;
+      }
+
+      const now = Date.now();
+      const userId = crypto.randomUUID();
+      const pwHash = hashPassword(password);
+      await d1.query(
+        'INSERT INTO users (id, username, email, password_hash, chesscom_username, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [userId, username, email, pwHash, chessComUsername, now, now]
+      );
+
+      const rawToken = crypto.randomBytes(32).toString('hex');
+      const tokenHash = sha256Hex(rawToken);
+      await d1.query(
+        'INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)',
+        [tokenHash, userId, now + SESSION_TTL_MS, now]
+      );
+
+      setSessionCookie(res, req, rawToken, Math.floor(SESSION_TTL_MS / 1000));
+      res.status(201).json({
+        provider: d1.mode,
+        sessionToken: rawToken,
+        user: {
+          id: userId,
+          username,
+          email,
+          chessComUsername,
+          createdAt: now,
+        },
+      });
+    } catch {
+      res.status(500).json({ error: 'REGISTER_FAILED' });
+    }
+  });
+
+  app.post('/api/auth/login', async (req: Request, res: Response) => {
+    try {
+      const identifier = String(req.body?.identifier || '').trim();
+      const password = String(req.body?.password || '');
+      if (!identifier || !password) {
+        res.status(400).json({ error: 'INVALID_CREDENTIALS' });
+        return;
+      }
+
+      const row = await d1.first<any>(
+        'SELECT id, username, email, password_hash, chesscom_username, created_at FROM users WHERE lower(email) = lower(?) OR lower(username) = lower(?) LIMIT 1',
+        [identifier, identifier]
+      );
+
+      if (!row || !verifyPassword(password, String(row.password_hash))) {
+        res.status(401).json({ error: 'INVALID_CREDENTIALS' });
+        return;
+      }
+
+      const now = Date.now();
+      const rawToken = crypto.randomBytes(32).toString('hex');
+      const tokenHash = sha256Hex(rawToken);
+      await d1.query(
+        'INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)',
+        [tokenHash, String(row.id), now + SESSION_TTL_MS, now]
+      );
+
+      // Opportunistically purge expired sessions for this user
+      await d1.query('DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?', [
+        String(row.id),
+        now,
+      ]);
+
+      setSessionCookie(res, req, rawToken, Math.floor(SESSION_TTL_MS / 1000));
+      res.json({
+        provider: d1.mode,
+        sessionToken: rawToken,
+        user: {
+          id: String(row.id),
+          username: String(row.username),
+          email: String(row.email),
+          chessComUsername: String(row.chesscom_username || ''),
+          createdAt: Number(row.created_at || 0),
+        },
+      });
+    } catch {
+      res.status(500).json({ error: 'LOGIN_FAILED' });
+    }
+  });
+
+  app.post('/api/auth/logout', async (req: Request, res: Response) => {
+    try {
+      const user = await resolveAuthUser(req);
+      if (user) {
+        await d1.query('DELETE FROM sessions WHERE token_hash = ?', [user.tokenHash]);
+      }
+      setSessionCookie(res, req, '', 0);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'LOGOUT_FAILED' });
+    }
+  });
+
+  // --- User Database Sync Endpoints (All protected by requireAuth + server-verified userId) ---
+  app.get('/api/user/sync', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.authUser!;
+      const matchRes = await d1.query<any>(
+        'SELECT payload_json FROM match_records WHERE user_id = ? ORDER BY timestamp DESC LIMIT 50',
+        [user.id]
+      );
+      const badgeRes = await d1.query<any>(
+        'SELECT badge_id, unlocked_at, elo FROM unlocked_badges WHERE user_id = ? ORDER BY unlocked_at ASC',
+        [user.id]
+      );
+      const coachRow = await d1.first<any>(
+        'SELECT report_json FROM coach_reports WHERE user_id = ? LIMIT 1',
+        [user.id]
+      );
+
+      const matches = matchRes.results
+        .map((r) => {
+          try {
+            return JSON.parse(String(r.payload_json));
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean);
+
+      const badges = badgeRes.results.map((b) => ({
+        id: String(b.badge_id),
+        unlockedAt: Number(b.unlocked_at),
+        elo: Number(b.elo),
+      }));
+
+      let coachReport = null;
+      if (coachRow?.report_json) {
+        try {
+          coachReport = JSON.parse(String(coachRow.report_json));
+        } catch {
+          coachReport = null;
+        }
+      }
+
+      res.json({
+        provider: d1.mode,
+        user: {
+          id: user.id,
+          username: user.username,
+          email: user.email,
+          chessComUsername: user.chessComUsername,
+          createdAt: user.createdAt,
+        },
+        matches,
+        badges,
+        coachReport,
+      });
+    } catch {
+      res.status(500).json({ error: 'SYNC_FAILED' });
+    }
+  });
+
+  app.post('/api/user/matches', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.authUser!;
+      const list = Array.isArray(req.body?.matches)
+        ? req.body.matches.slice(0, 50)
+        : req.body?.match
+        ? [req.body.match]
+        : [];
+
+      let saved = 0;
+      for (const m of list) {
+        if (!m || typeof m.id !== 'string' || m.id.length > 80) continue;
+        await d1.query(
+          `INSERT INTO match_records (id, user_id, timestamp, result, player_color, ai_elo, payload_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(user_id, id) DO UPDATE SET payload_json = excluded.payload_json`,
+          [
+            m.id,
+            user.id,
+            Number(m.timestamp || Date.now()),
+            String(m.result || 'draw').slice(0, 16),
+            String(m.playerColor || 'w').slice(0, 4),
+            Number(m.aiElo || 1200),
+            JSON.stringify(m),
+          ]
+        );
+        saved++;
+      }
+      res.json({ ok: true, saved });
+    } catch {
+      res.status(500).json({ error: 'SAVE_MATCH_FAILED' });
+    }
+  });
+
+  app.delete('/api/user/matches', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      await d1.query('DELETE FROM match_records WHERE user_id = ?', [req.authUser!.id]);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'DELETE_MATCHES_FAILED' });
+    }
+  });
+
+  app.post('/api/user/badges', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.authUser!;
+      const list = Array.isArray(req.body?.badges) ? req.body.badges.slice(0, 32) : [];
+      for (const b of list) {
+        if (!b || typeof b.id !== 'string' || b.id.length > 64) continue;
+        await d1.query(
+          `INSERT INTO unlocked_badges (user_id, badge_id, unlocked_at, elo)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(user_id, badge_id) DO NOTHING`,
+          [user.id, b.id, Number(b.unlockedAt || Date.now()), Number(b.elo || 1200)]
+        );
+      }
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'SAVE_BADGES_FAILED' });
+    }
+  });
+
+  app.post('/api/user/coach-report', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.authUser!;
+      const report = req.body?.report;
+      if (!report || typeof report.username !== 'string') {
+        res.status(400).json({ error: 'INVALID_REPORT' });
+        return;
+      }
+      await d1.query(
+        `INSERT INTO coach_reports (user_id, chesscom_username, updated_at, report_json)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           chesscom_username = excluded.chesscom_username,
+           updated_at = excluded.updated_at,
+           report_json = excluded.report_json`,
+        [user.id, String(report.username).slice(0, 40), Date.now(), JSON.stringify(report)]
+      );
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'SAVE_COACH_FAILED' });
+    }
+  });
+
+  app.patch('/api/user/profile', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.authUser!;
+      const chessComUsername = String(req.body?.chessComUsername || '')
+        .trim()
+        .toLowerCase()
+        .slice(0, 32);
+      if (chessComUsername && !/^[a-z0-9_-]{3,25}$/.test(chessComUsername)) {
+        res.status(400).json({ error: 'INVALID_CHESSCOM_USERNAME' });
+        return;
+      }
+      await d1.query('UPDATE users SET chesscom_username = ?, updated_at = ? WHERE id = ?', [
+        chessComUsername,
+        Date.now(),
+        user.id,
+      ]);
+      res.json({ ok: true, chessComUsername });
+    } catch {
+      res.status(500).json({ error: 'UPDATE_PROFILE_FAILED' });
+    }
+  });
+
+  // --- Frontend Serving (Vite Dev Middleware or Static Dist) ---
+  if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      `[Wizard Chess Server] listening on http://0.0.0.0:${PORT} (DB: ${d1.mode})`
+    );
+  });
+}
+
+startServer().catch((err) => {
+  console.error('[Wizard Chess Server] startup error:', err);
+  process.exit(1);
+});

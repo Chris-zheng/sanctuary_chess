@@ -1,0 +1,1322 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { initWizardChess } from './wizardChessEngine.js';
+import { SanctumDrawer, EngineConfigState } from './components/SanctumDrawer';
+import { HomeOverlay } from './components/HomeOverlay';
+import { HistoryAnalysisModal, HistoryModalTab } from './components/HistoryAnalysisModal';
+import { BoardMinimap, BoardMinimapState } from './components/BoardMinimap';
+import { AuthAccountModal } from './components/AuthAccountModal';
+import {
+  TrainingScheduleDay,
+  loadSavedCoachReport,
+  saveCoachReport,
+} from './ai/chessComCoach';
+import { ENDGAME_DRILLS, TrainingGoalId, TrainingModeId } from './ai/trainingData';
+import {
+  MatchRecord,
+  TROPHY_BADGES,
+  computeStreakStats,
+  loadMatchHistory,
+  loadUnlockedBadges,
+  replaceLocalMatchHistory,
+  replaceLocalUnlockedBadges,
+} from './data/matchRecords';
+import {
+  CloudAccountState,
+  fetchSessionStatus,
+  getCloudAccountState,
+  pullCloudDatabase,
+  pushBadgesToCloud,
+  pushCoachReportToCloud,
+  pushMatchesToCloud,
+  subscribeCloudAccount,
+} from './data/cloudAccount';
+import { PieceBadgeMode, getStoredBadgeMode } from './vfx/pieceReadability';
+import { ChronicleMode, getStoredChronicleMode } from './ai/moveChronicle';
+import {
+  BADGE_EN,
+  ENDGAME_DRILL_EN,
+  Locale,
+  TRAINING_GOAL_EN,
+  TRAINING_MODE_EN,
+  UI_TEXT,
+  getStoredLocale,
+  localizeOpeningName,
+  setStoredLocale,
+} from './i18n/locale';
+
+interface WizardChessApi {
+  toggleUI?: (force?: boolean) => void;
+  setCameraPreset?: (preset: string) => void;
+  toggleSide?: () => void;
+  triggerAIMoveNow?: () => Promise<boolean>;
+  setPieceTheme?: (themeId: string) => void;
+  setAiElo?: (elo: number) => void;
+  setTrainingMode?: (modeId: TrainingModeId) => void;
+  setTrainingGoal?: (goalId: TrainingGoalId) => void;
+  setLocale?: (locale: Locale) => void;
+  setTimeControl?: (tcId: string) => void;
+  loadEndgameDrill?: (drillId: string) => boolean;
+  resetChessBoard?: (orientCamera?: boolean, preserveScript?: boolean) => void;
+  startMatch?: (opts: {
+    side?: 'w' | 'b';
+    elo?: number;
+    mode?: TrainingModeId;
+    trainingGoal?: TrainingGoalId;
+    timeControlId?: string;
+    themeId?: string;
+  }) => void;
+  resignCurrentMatch?: () => void;
+  abandonToHome?: () => void;
+  enterTrophyWallView?: () => void;
+  exitTrophyWallView?: (returnToHome?: boolean) => void;
+  dismissEndBanner?: () => void;
+  clearAllMatchHistory?: () => void;
+  refreshExternalProgress?: () => void;
+  setAudioEnabled?: (enabled: boolean) => void;
+  setAudioVolume?: (volume: number) => void;
+  setVfxEnabled?: (enabled: boolean) => void;
+  setLockGlobalView?: (enabled: boolean) => void;
+  resetCameraView?: () => void;
+  setPieceBadgeMode?: (mode: PieceBadgeMode) => void;
+  setPieceBadgesEnabled?: (enabled: boolean) => void;
+  setChronicleMode?: (mode: ChronicleMode) => void;
+  handleBoardSquareClick?: (r: number, c: number) => boolean;
+  getConfig?: () => EngineConfigState;
+  subscribeConfig?: (fn: (cfg: EngineConfigState) => void) => () => void;
+}
+
+const AUTO_SKIP_HOME =
+  typeof navigator !== 'undefined' &&
+  (Boolean(navigator.webdriver) ||
+    (typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('autotest') === '1'));
+
+const INITIAL_LOCALE = getStoredLocale();
+
+const EMPTY_MINIMAP: BoardMinimapState = {
+  cells: Array.from({ length: 8 }, () => Array(8).fill(null)),
+  selectedSquare: null,
+  validMoves: [],
+  lastMove: null,
+  checkedKing: null,
+};
+
+const DEFAULT_CONFIG: EngineConfigState = {
+  aiElo: 1200,
+  aiEloLabel: '1200',
+  aiEloTier: '俱乐部级',
+  aiTrainingMode: 'balanced',
+  aiTrainingName: '均衡实战',
+  aiTrainingGoal: 'adaptive_mix',
+  aiTrainingGoalName: '自由混合',
+  locale: INITIAL_LOCALE,
+  pieceBadgeMode: getStoredBadgeMode(),
+  pieceBadgesEnabled: getStoredBadgeMode() !== 'off',
+  chronicleMode: getStoredChronicleMode(),
+  moveChronicle: null,
+  liveEval: { cpWhite: 20, isMate: false, mateWhite: null, winPctWhite: 52 },
+  materialDiff: { whiteAdvantage: 0, whiteScore: 39, blackScore: 39 },
+  activeCameraPreset: 'player',
+  lockGlobalView: false,
+  aiThinking: false,
+  activeThemeId: 'sanctum',
+  audioEnabled: true,
+  audioVolume: 0.7,
+  vfxEnabled: true,
+  detectedOpening: null,
+  activeDrillId: null,
+  playerColor: 'w',
+  currentTurn: 'w',
+  timeControlId: '15+10',
+  inHomeScreen: !AUTO_SKIP_HOME,
+  viewingTrophyWall: false,
+  gameOver: false,
+  moveCount: 0,
+  unlockedBadgeIds: [],
+  lastRecordedMatch: null,
+  lastNewlyUnlockedBadges: [],
+  gameEndMeta: null,
+  boardMinimap: EMPTY_MINIMAP,
+};
+
+function getEngineApi(): WizardChessApi | undefined {
+  return (window as unknown as { wizardChess?: WizardChessApi }).wizardChess;
+}
+
+function formatEvalLabel(evalState: EngineConfigState['liveEval'], equalText: string): string {
+  if (!evalState) return '0.0';
+  if (evalState.isMate && evalState.mateWhite !== null) {
+    if (evalState.mateWhite === 0) return '#';
+    const sign = evalState.mateWhite > 0 ? '+' : '-';
+    return `${sign}M${Math.abs(evalState.mateWhite)}`;
+  }
+  const pawns = evalState.cpWhite / 100;
+  if (Math.abs(pawns) < 0.15) return equalText;
+  return `${pawns > 0 ? '+' : ''}${pawns.toFixed(1)}`;
+}
+
+export default function App() {
+  const initializedRef = useRef(false);
+  const hudRightRef = useRef<HTMLDivElement | null>(null);
+  const hintWrapRef = useRef<HTMLDivElement | null>(null);
+  const chronicleTimerRef = useRef<number | null>(null);
+  const lastChronicleSeqRef = useRef<number>(0);
+
+  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [openMenu, setOpenMenu] = useState<'view' | 'more' | null>(null);
+  const [hintOpen, setHintOpen] = useState(false);
+  const [chronicleBanner, setChronicleBanner] = useState<{ text: string; visible: boolean }>({
+    text: '',
+    visible: false,
+  });
+
+  const [locale, setLocaleState] = useState<Locale>(INITIAL_LOCALE);
+  const [config, setConfig] = useState<EngineConfigState>(DEFAULT_CONFIG);
+  const [matches, setMatches] = useState<MatchRecord[]>(() => loadMatchHistory());
+  const [account, setAccount] = useState<CloudAccountState>(() => getCloudAccountState());
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [historySelectedId, setHistorySelectedId] = useState<string | null>(null);
+  const [historyAutoAnalyze, setHistoryAutoAnalyze] = useState(false);
+  const [historyInitialTab, setHistoryInitialTab] = useState<HistoryModalTab>('history');
+  const [exitModalOpen, setExitModalOpen] = useState(false);
+  const [wallCameFromHome, setWallCameFromHome] = useState(false);
+  const [minimapOpen, setMinimapOpen] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('wizard_chess_minimap_open');
+      if (saved === '0') return false;
+      if (saved === '1') return true;
+    } catch {
+      // ignore
+    }
+    return typeof window !== 'undefined' ? window.innerWidth > 768 : true;
+  });
+
+  const handleToggleMinimap = useCallback(() => {
+    setMinimapOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('wizard_chess_minimap_open', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const isEn = locale === 'en';
+  const t = UI_TEXT[locale];
+
+  const handleChangeLocale = useCallback((next: Locale) => {
+    setLocaleState(next);
+    setStoredLocale(next);
+    getEngineApi()?.setLocale?.(next);
+  }, []);
+
+  const refreshMatches = useCallback(() => {
+    setMatches(loadMatchHistory());
+  }, []);
+
+  const hydrateFromCloud = useCallback(async () => {
+    const payload = await pullCloudDatabase();
+    replaceLocalMatchHistory(payload.matches || []);
+    replaceLocalUnlockedBadges(payload.badges || []);
+    if (payload.coachReport) {
+      saveCoachReport(payload.coachReport, true);
+    }
+    setMatches(loadMatchHistory());
+    getEngineApi()?.refreshExternalProgress?.();
+  }, []);
+
+  const handleAuthSuccess = useCallback(
+    async (mode: 'login' | 'register') => {
+      if (mode === 'register') {
+        const localMatches = loadMatchHistory();
+        const localBadges = loadUnlockedBadges();
+        const localReport = loadSavedCoachReport();
+        if (localMatches.length > 0) await pushMatchesToCloud(localMatches);
+        if (localBadges.length > 0) await pushBadgesToCloud(localBadges);
+        if (localReport) await pushCoachReportToCloud(localReport);
+      }
+      await hydrateFromCloud();
+    },
+    [hydrateFromCloud]
+  );
+
+  const handleManualSync = useCallback(async () => {
+    const localMatches = loadMatchHistory();
+    const localBadges = loadUnlockedBadges();
+    const localReport = loadSavedCoachReport();
+    if (localMatches.length > 0) await pushMatchesToCloud(localMatches);
+    if (localBadges.length > 0) await pushBadgesToCloud(localBadges);
+    if (localReport) await pushCoachReportToCloud(localReport);
+    await hydrateFromCloud();
+  }, [hydrateFromCloud]);
+
+  const handleLoggedOut = useCallback(() => {
+    setMatches(loadMatchHistory());
+    getEngineApi()?.refreshExternalProgress?.();
+  }, []);
+
+  useEffect(() => {
+    const unsubAcc = subscribeCloudAccount(setAccount);
+    fetchSessionStatus()
+      .then((status) => {
+        if (status.authenticated) {
+          hydrateFromCloud().catch(() => {});
+        }
+      })
+      .catch(() => {});
+    return () => {
+      unsubAcc();
+    };
+  }, [hydrateFromCloud]);
+
+  useEffect(() => {
+    if (!initializedRef.current) {
+      initializedRef.current = true;
+      initWizardChess();
+    }
+    const api = getEngineApi();
+    let unsub: (() => void) | undefined;
+    if (api?.subscribeConfig) {
+      unsub = api.subscribeConfig((snap) => {
+        setConfig(snap);
+        if (snap.locale && (snap.locale === 'zh' || snap.locale === 'en')) {
+          setLocaleState(snap.locale);
+        }
+        setMatches(loadMatchHistory());
+      });
+    }
+    return () => {
+      if (unsub) unsub();
+    };
+  }, []);
+
+  // Show calm factual Move Chronicle subtitle for ~3.2s when a new move event arrives
+  useEffect(() => {
+    const mc = config.moveChronicle;
+    if (!mc || !mc.text || config.inHomeScreen || config.viewingTrophyWall) {
+      if (!mc) {
+        setChronicleBanner((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      }
+      return;
+    }
+    if (mc.seq === lastChronicleSeqRef.current) return;
+    lastChronicleSeqRef.current = mc.seq;
+    setChronicleBanner({ text: mc.text, visible: true });
+    if (chronicleTimerRef.current !== null) {
+      window.clearTimeout(chronicleTimerRef.current);
+    }
+    chronicleTimerRef.current = window.setTimeout(() => {
+      setChronicleBanner((prev) => ({ ...prev, visible: false }));
+      chronicleTimerRef.current = null;
+    }, 3200);
+  }, [config.moveChronicle, config.inHomeScreen, config.viewingTrophyWall]);
+
+  useEffect(() => {
+    return () => {
+      if (chronicleTimerRef.current !== null) {
+        window.clearTimeout(chronicleTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileSheetOpen(false);
+        setDrawerOpen(false);
+        setHistoryModalOpen(false);
+        setAuthModalOpen(false);
+        setExitModalOpen(false);
+        setOpenMenu(null);
+        setHintOpen(false);
+      }
+    };
+    const handleResize = () => {
+      if (window.innerWidth > 768) {
+        setMobileSheetOpen(false);
+      }
+    };
+    const handleDocPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (openMenu && hudRightRef.current && target && !hudRightRef.current.contains(target)) {
+        setOpenMenu(null);
+      }
+      if (hintOpen && hintWrapRef.current && target && !hintWrapRef.current.contains(target)) {
+        setHintOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', handleResize);
+    document.addEventListener('mousedown', handleDocPointerDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', handleResize);
+      document.removeEventListener('mousedown', handleDocPointerDown);
+    };
+  }, [openMenu, hintOpen]);
+
+  const handleRestoreUI = () => {
+    const api = getEngineApi();
+    if (api?.toggleUI) {
+      api.toggleUI(false);
+    } else {
+      document.body.classList.remove('cinematic-ui-hidden');
+    }
+  };
+
+  const openHistoryModal = (
+    matchId: string | null = null,
+    autoAnalyze = false,
+    initialTab: HistoryModalTab = matchId ? 'analysis' : 'history'
+  ) => {
+    refreshMatches();
+    setHistorySelectedId(matchId);
+    setHistoryAutoAnalyze(autoAnalyze);
+    setHistoryInitialTab(initialTab);
+    setHistoryModalOpen(true);
+  };
+
+  const handleLaunchScheduleDay = (day: TrainingScheduleDay) => {
+    const api = getEngineApi();
+    setHistoryModalOpen(false);
+    setHistoryAutoAnalyze(false);
+    setWallCameFromHome(false);
+    if (!api) return;
+    if (day.launchConfig.kind === 'drill') {
+      api.setAiElo?.(day.launchConfig.elo);
+      api.loadEndgameDrill?.(day.launchConfig.drillId);
+    } else {
+      api.startMatch?.({
+        side: day.launchConfig.side,
+        elo: day.launchConfig.elo,
+        mode: day.launchConfig.mode,
+        trainingGoal: day.launchConfig.trainingGoal,
+        timeControlId: day.launchConfig.timeControlId,
+        themeId: config.activeThemeId,
+      });
+    }
+  };
+
+  const handleRequestHomeOrResign = () => {
+    setMobileSheetOpen(false);
+    setOpenMenu(null);
+    if (config.gameOver || config.moveCount === 0) {
+      getEngineApi()?.abandonToHome?.();
+    } else {
+      setExitModalOpen(true);
+    }
+  };
+
+  const activeDrill = config.activeDrillId
+    ? ENDGAME_DRILLS.find((d) => d.id === config.activeDrillId)
+    : null;
+
+  const activeDrillLabel = activeDrill
+    ? isEn
+      ? ENDGAME_DRILL_EN[activeDrill.id]?.name || activeDrill.name
+      : activeDrill.name
+    : null;
+
+  const localizedOpening = localizeOpeningName(config.detectedOpening, locale);
+
+  const newlyUnlockedDefs = (config.lastNewlyUnlockedBadges || [])
+    .map((id) => TROPHY_BADGES.find((b) => b.id === id))
+    .filter(Boolean);
+
+  const hideInGameHud = config.inHomeScreen || config.viewingTrophyWall;
+
+  const localizedModeBadge = (() => {
+    const modeName = isEn
+      ? TRAINING_MODE_EN[config.aiTrainingMode]?.name || config.aiTrainingName
+      : config.aiTrainingName;
+    const goalName =
+      config.aiTrainingGoal && config.aiTrainingGoal !== 'adaptive_mix'
+        ? isEn
+          ? TRAINING_GOAL_EN[config.aiTrainingGoal]?.name || config.aiTrainingGoalName
+          : config.aiTrainingGoalName
+        : '';
+    return `ELO ${config.aiEloLabel} · ${modeName}${goalName ? ` · ${goalName}` : ''}`;
+  })();
+
+  const evalState = config.liveEval || DEFAULT_CONFIG.liveEval;
+  const matDiff = config.materialDiff?.whiteAdvantage ?? 0;
+  const streakStats = computeStreakStats(matches);
+  const evalLabel = formatEvalLabel(evalState, t.evalEqual);
+  const evalTone =
+    evalState.cpWhite >= 75 ? 'white-lead' : evalState.cpWhite <= -75 ? 'black-lead' : 'even';
+
+  const cameraOptions = [
+    { id: 'player', label: t.camPlayer },
+    { id: 'top', label: t.camTop },
+    { id: 'side', label: t.camSide },
+    { id: 'wide', label: t.camWide },
+  ] as const;
+
+  const badgeModeOptions: Array<{ id: PieceBadgeMode; label: string }> = [
+    { id: 'off', label: t.badgeModeOff },
+    { id: 'hover', label: t.badgeModeHover },
+    { id: 'always', label: t.badgeModeAlways },
+  ];
+
+  const chronicleModeOptions: Array<{ id: ChronicleMode; label: string }> = [
+    { id: 'off', label: t.chronicleModeOff },
+    { id: 'key', label: t.chronicleModeKey },
+    { id: 'all', label: t.chronicleModeAll },
+  ];
+
+  return (
+    <>
+      <div id="loading-overlay">
+        <div className="loader-title">{t.loaderTitle}</div>
+        <div className="loader-bar-wrap">
+          <div className="loader-bar" id="loader-bar"></div>
+        </div>
+        <div id="loader-text">{t.loaderSub}</div>
+      </div>
+
+      <div id="canvas-container"></div>
+
+      {/* Home Screen Overlay over Live 3D Cathedral */}
+      {config.inHomeScreen && (
+        <HomeOverlay
+          config={config}
+          locale={locale}
+          onChangeLocale={handleChangeLocale}
+          account={account}
+          onOpenAccount={() => setAuthModalOpen(true)}
+          matchCount={matches.length}
+          streakStats={streakStats}
+          onStartMatch={(opts) => {
+            setWallCameFromHome(false);
+            getEngineApi()?.startMatch?.(opts);
+          }}
+          onPreviewTheme={(themeId) => getEngineApi()?.setPieceTheme?.(themeId)}
+          onOpenHistory={() => openHistoryModal(null, false, 'history')}
+          onOpenChessComCoach={() => openHistoryModal(null, false, 'chesscom')}
+          onEnterTrophyWall={() => {
+            setWallCameFromHome(true);
+            getEngineApi()?.enterTrophyWallView?.();
+          }}
+        />
+      )}
+
+      {/* Cathedral Trophy Wall Gallery HUD */}
+      {config.viewingTrophyWall && (
+        <>
+          <div className="trophy-wall-topbar">
+            <div className="trophy-wall-title-group">
+              <span className="trophy-wall-heading">{t.trophyHeading}</span>
+              <span className="trophy-wall-count">
+                {t.trophyUnlockedCount(config.unlockedBadgeIds.length, TROPHY_BADGES.length)}
+              </span>
+            </div>
+            <div className="trophy-wall-actions">
+              {!wallCameFromHome && (
+                <button
+                  type="button"
+                  className="hud-btn primary"
+                  onClick={() => getEngineApi()?.exitTrophyWallView?.(false)}
+                >
+                  {t.backToBoard}
+                </button>
+              )}
+              <button
+                type="button"
+                className="hud-btn"
+                onClick={() => {
+                  setWallCameFromHome(false);
+                  getEngineApi()?.exitTrophyWallView?.(true);
+                }}
+              >
+                {t.backToHome}
+              </button>
+            </div>
+          </div>
+
+          <div className="trophy-wall-legend">
+            {TROPHY_BADGES.map((badge) => {
+              const unlocked = config.unlockedBadgeIds.includes(badge.id);
+              const bTitle = isEn ? BADGE_EN[badge.id]?.title || badge.title : badge.title;
+              const bCond = isEn
+                ? BADGE_EN[badge.id]?.conditionText || badge.conditionText
+                : badge.conditionText;
+              return (
+                <div key={badge.id} className={`trophy-legend-item ${unlocked ? 'unlocked' : ''}`}>
+                  <span
+                    className="trophy-legend-dot"
+                    style={{ backgroundColor: unlocked ? badge.rimHex : 'rgba(130,136,150,0.4)' }}
+                  />
+                  <div className="trophy-legend-text">
+                    <span className="trophy-legend-name">{bTitle}</span>
+                    <span className="trophy-legend-cond">
+                      {unlocked ? t.badgeMounted : bCond}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      <button
+        type="button"
+        className="hud-btn mobile-only-restore-ui"
+        id="btn-mobile-show-ui"
+        onClick={handleRestoreUI}
+        title={t.showUi}
+      >
+        {t.showUi}
+      </button>
+
+      {/* Top-Center Visual Focal Stack: Enlarged Dual Clocks + Live Eval Bar & Material Diff + Calm Move Chronicle */}
+      <div id="top-center-hud" className={hideInGameHud ? 'hud-suppressed' : ''}>
+        <div id="chess-clocks-bar" aria-label="Chess Clocks">
+          <div className="chess-clock-box" id="clock-white">
+            <span className="chess-clock-side">{t.clockWhite}</span>
+            <span className="chess-clock-time" id="clock-white-time">15:00</span>
+          </div>
+          <div className="chess-clock-box" id="clock-black">
+            <span className="chess-clock-side">{t.clockBlack}</span>
+            <span className="chess-clock-time" id="clock-black-time">15:00</span>
+          </div>
+        </div>
+
+        <div className="live-eval-wrap" aria-label={t.evalLabel}>
+          <span className={`live-eval-score ${evalTone}`}>{evalLabel}</span>
+          <div className="live-eval-bar" role="progressbar" aria-valuenow={evalState.winPctWhite} aria-valuemin={0} aria-valuemax={100}>
+            <div
+              className="live-eval-white"
+              style={{ width: `${evalState.winPctWhite}%` }}
+            />
+            <span className="live-eval-mid-tick" aria-hidden="true" />
+          </div>
+          <span
+            className={`live-eval-material ${
+              matDiff > 0 ? 'white-mat' : matDiff < 0 ? 'black-mat' : ''
+            }`}
+          >
+            {matDiff > 0 ? `♔ +${matDiff}` : matDiff < 0 ? `♚ +${Math.abs(matDiff)}` : '—'}
+          </span>
+        </div>
+
+        {chronicleBanner.text && (
+          <div
+            className={`move-chronicle-pill ${chronicleBanner.visible ? 'visible' : ''}`}
+            role="status"
+            aria-live="polite"
+          >
+            {chronicleBanner.text}
+          </div>
+        )}
+      </div>
+
+      {/* Decluttered Top HUD: Left Info Pill + Right 4-Entry Action Bar */}
+      <div id="hud-top" className={hideInGameHud ? 'hud-suppressed' : ''}>
+        <div className="hud-group" id="hud-left">
+          <div className="brand-pill">
+            <span className="brand-title">{t.brand}</span>
+          </div>
+          <div className="status-pill" id="status-pill">
+            <span className="turn-dot" id="turn-dot"></span>
+            <span id="turn-text">{isEn ? 'White to Move' : '白方走棋'}</span>
+            <span className="mode-badge" id="mode-badge">
+              {localizedModeBadge}
+            </span>
+          </div>
+          {(localizedOpening || activeDrillLabel || streakStats.currentCount >= 2) && (
+            <div className="hud-meta-row">
+              {(localizedOpening || activeDrillLabel) && (
+                <div className="opening-meta" id="opening-meta">
+                  {activeDrillLabel ? `${t.drillPrefix} · ${activeDrillLabel}` : localizedOpening}
+                </div>
+              )}
+              {streakStats.currentType === 'win' && streakStats.currentCount >= 2 && (
+                <span className="streak-pill streak-win hud-streak-pill">
+                  {t.winStreakBadge(streakStats.currentCount)}
+                </span>
+              )}
+              {streakStats.currentType === 'loss' && streakStats.currentCount >= 2 && (
+                <span className="streak-pill streak-loss hud-streak-pill">
+                  {t.lossStreakBadge(streakStats.currentCount)}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className={`hud-btn mobile-controls-trigger ${mobileSheetOpen ? 'active' : ''}`}
+          id="btn-mobile-controls"
+          aria-expanded={mobileSheetOpen}
+          aria-controls="hud-right"
+          onClick={() => setMobileSheetOpen((prev) => !prev)}
+        >
+          {mobileSheetOpen ? t.close : t.controls}
+        </button>
+
+        <div
+          className={`mobile-sheet-backdrop ${mobileSheetOpen ? 'open' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            setMobileSheetOpen(false);
+          }}
+          aria-hidden="true"
+        ></div>
+
+        <div
+          ref={hudRightRef}
+          className={`hud-group ${mobileSheetOpen ? 'mobile-sheet-open' : ''}`}
+          id="hud-right"
+        >
+          {/* Mobile Sheet Header */}
+          <div
+            className="mobile-sheet-handle-wrap"
+            onClick={(e) => {
+              e.stopPropagation();
+              setMobileSheetOpen(false);
+            }}
+            aria-hidden="true"
+          >
+            <div className="mobile-sheet-handle"></div>
+          </div>
+
+          <div className="mobile-sheet-header">
+            <span className="mobile-sheet-title">{t.controls}</span>
+            <button
+              type="button"
+              className="mobile-sheet-close"
+              id="btn-mobile-sheet-close"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMobileSheetOpen(false);
+              }}
+              aria-label={t.close}
+            >
+              {t.close} ✕
+            </button>
+          </div>
+
+          {/* DESKTOP 4-ENTRY COMPACT ACTION BAR */}
+          <div className="desktop-action-bar">
+            {/* 1. AI Sanctum Drawer */}
+            <button
+              type="button"
+              className={`hud-btn primary ${drawerOpen ? 'active' : ''}`}
+              id="btn-open-sanctum"
+              onClick={() => {
+                setOpenMenu(null);
+                setDrawerOpen((prev) => !prev);
+              }}
+            >
+              {t.btnSanctum}
+            </button>
+
+            {/* 2. View ▾ Dropdown (Camera Presets + 3-Mode Floating Piece Badge) */}
+            <div className="hud-dropdown-wrap">
+              <button
+                type="button"
+                className={`hud-btn ${openMenu === 'view' ? 'active' : ''}`}
+                aria-expanded={openMenu === 'view'}
+                onClick={() => setOpenMenu((prev) => (prev === 'view' ? null : 'view'))}
+              >
+                {t.btnViewMenu} ▾
+              </button>
+              {openMenu === 'view' && (
+                <div className="hud-dropdown-menu" role="menu">
+                  <div className="hud-dropdown-section-title">{t.secCameraViews}</div>
+                  {cameraOptions.map((cam) => (
+                    <button
+                      key={cam.id}
+                      type="button"
+                      role="menuitem"
+                      className={`hud-dropdown-item ${
+                        config.activeCameraPreset === cam.id ? 'active' : ''
+                      }`}
+                      onClick={() => {
+                        getEngineApi()?.setCameraPreset?.(cam.id);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span>{cam.label}</span>
+                      {config.activeCameraPreset === cam.id && <span className="hud-check">●</span>}
+                    </button>
+                  ))}
+
+                  <div className="hud-dropdown-divider" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={`hud-dropdown-item ${config.lockGlobalView ? 'active' : ''}`}
+                    onClick={() => getEngineApi()?.setLockGlobalView?.(!config.lockGlobalView)}
+                  >
+                    <span>{t.camLockGlobal}</span>
+                    {config.lockGlobalView && <span className="hud-check">✓</span>}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="hud-dropdown-item"
+                    onClick={() => {
+                      getEngineApi()?.resetCameraView?.();
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <span>{t.camResetView}</span>
+                  </button>
+
+                  <div className="hud-dropdown-divider" />
+                  <div className="hud-dropdown-section-title">{t.badgeMenuTitle}</div>
+                  <div className="hud-dropdown-seg">
+                    {badgeModeOptions.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`hud-dropdown-seg-btn ${
+                          config.pieceBadgeMode === opt.id ? 'active' : ''
+                        }`}
+                        onClick={() => getEngineApi()?.setPieceBadgeMode?.(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 3. More ▾ Dropdown (Switch Side, AI Move, New Game, Analysis, Trophy Wall, Audio, Chronicle, Lang, Hide UI) */}
+            <div className="hud-dropdown-wrap">
+              <button
+                type="button"
+                className={`hud-btn ${openMenu === 'more' ? 'active' : ''}`}
+                aria-expanded={openMenu === 'more'}
+                onClick={() => setOpenMenu((prev) => (prev === 'more' ? null : 'more'))}
+              >
+                {t.btnMoreMenu} ▾
+              </button>
+              {openMenu === 'more' && (
+                <div className="hud-dropdown-menu hud-dropdown-menu-wide" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="hud-dropdown-item"
+                    onClick={() => {
+                      getEngineApi()?.toggleSide?.();
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <span>{config.playerColor === 'w' ? t.btnSwitchToBlack : t.btnSwitchToWhite}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="hud-dropdown-item"
+                    onClick={() => {
+                      getEngineApi()?.triggerAIMoveNow?.();
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <span>{t.btnAiMove}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="hud-dropdown-item"
+                    onClick={() => {
+                      getEngineApi()?.resetChessBoard?.(true, false);
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <span>{t.btnNewGame}</span>
+                  </button>
+
+                  <div className="hud-dropdown-divider" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="hud-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      setAuthModalOpen(true);
+                    }}
+                  >
+                    <span>
+                      {account.authenticated && account.user
+                        ? account.user.username
+                        : t.authBtnMenu}
+                    </span>
+                    <span className="hud-item-meta">
+                      {account.authenticated ? 'D1' : t.authBtnLogin}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="hud-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      openHistoryModal(null, false, 'history');
+                    }}
+                  >
+                    <span>{t.btnHistory}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="hud-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      openHistoryModal(null, false, 'chesscom');
+                    }}
+                  >
+                    <span>{t.homeChessComBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="hud-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      setWallCameFromHome(false);
+                      getEngineApi()?.enterTrophyWallView?.();
+                    }}
+                  >
+                    <span>{t.btnTrophy}</span>
+                    <span className="hud-item-meta">
+                      {config.unlockedBadgeIds.length}/{TROPHY_BADGES.length}
+                    </span>
+                  </button>
+
+                  <div className="hud-dropdown-divider" />
+
+                  <div className="hud-dropdown-section-title">{t.chronicleMenuTitle}</div>
+                  <div className="hud-dropdown-seg">
+                    {chronicleModeOptions.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`hud-dropdown-seg-btn ${
+                          config.chronicleMode === opt.id ? 'active' : ''
+                        }`}
+                        onClick={() => getEngineApi()?.setChronicleMode?.(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="hud-dropdown-divider" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="hud-dropdown-item"
+                    onClick={() => getEngineApi()?.setAudioEnabled?.(!config.audioEnabled)}
+                  >
+                    <span>{config.audioEnabled ? t.btnAudioOn : t.btnAudioOff}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="hud-dropdown-item"
+                    onClick={() => handleChangeLocale(isEn ? 'zh' : 'en')}
+                  >
+                    <span>{isEn ? '语言：切换为中文' : 'Language: English'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="hud-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      getEngineApi()?.toggleUI?.();
+                    }}
+                  >
+                    <span>{t.hideUi}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* 4. Compact Exit / Resign Button */}
+            <button
+              type="button"
+              className="hud-btn danger"
+              id="btn-resign-home"
+              onClick={handleRequestHomeOrResign}
+            >
+              {t.btnExitCompact}
+            </button>
+          </div>
+
+          {/* MOBILE BOTTOM SHEET CONTROLS (<= 768px only) */}
+          <div className="mobile-sheet-section-label">{t.secAiSanctum}</div>
+          <button
+            type="button"
+            className="hud-btn primary mobile-only-sheet-btn"
+            onClick={() => {
+              setMobileSheetOpen(false);
+              setDrawerOpen(true);
+            }}
+          >
+            {t.btnSanctum}
+          </button>
+          <button
+            type="button"
+            className="hud-btn mobile-only-sheet-btn"
+            onClick={() => {
+              setMobileSheetOpen(false);
+              setAuthModalOpen(true);
+            }}
+          >
+            {account.authenticated && account.user
+              ? `${account.user.username} (D1)`
+              : t.authBtnLogin}
+          </button>
+          <button
+            type="button"
+            className="hud-btn mobile-only-sheet-btn"
+            onClick={() => {
+              setMobileSheetOpen(false);
+              openHistoryModal(null, false);
+            }}
+          >
+            {t.btnHistory}
+          </button>
+          <button
+            type="button"
+            className="hud-btn mobile-only-sheet-btn"
+            onClick={() => {
+              setMobileSheetOpen(false);
+              setWallCameFromHome(false);
+              getEngineApi()?.enterTrophyWallView?.();
+            }}
+          >
+            {t.btnTrophy} ({config.unlockedBadgeIds.length}/{TROPHY_BADGES.length})
+          </button>
+
+          <div className="mobile-sheet-section-label">{t.secGameActions}</div>
+          <button
+            type="button"
+            className="hud-btn mobile-only-sheet-btn"
+            onClick={() => {
+              setMobileSheetOpen(false);
+              getEngineApi()?.toggleSide?.();
+            }}
+          >
+            {config.playerColor === 'w' ? t.btnSwitchToBlack : t.btnSwitchToWhite}
+          </button>
+          <button
+            type="button"
+            className="hud-btn mobile-only-sheet-btn"
+            onClick={() => {
+              setMobileSheetOpen(false);
+              getEngineApi()?.triggerAIMoveNow?.();
+            }}
+          >
+            {t.btnAiMove}
+          </button>
+          <button
+            type="button"
+            className="hud-btn mobile-only-sheet-btn"
+            onClick={() => {
+              setMobileSheetOpen(false);
+              getEngineApi()?.resetChessBoard?.(true, false);
+            }}
+          >
+            {t.btnNewGame}
+          </button>
+          <button
+            type="button"
+            className="hud-btn danger mobile-only-sheet-btn"
+            onClick={handleRequestHomeOrResign}
+          >
+            {t.btnResignHome}
+          </button>
+
+          <div className="mobile-sheet-section-label">
+            <span>{t.secCameraViews}</span>
+            <span className="mobile-sheet-section-sub">{t.secCameraSub}</span>
+          </div>
+          {cameraOptions.map((cam) => (
+            <button
+              key={cam.id}
+              type="button"
+              className={`hud-btn mobile-only-sheet-btn ${
+                config.activeCameraPreset === cam.id ? 'active' : ''
+              }`}
+              onClick={() => {
+                getEngineApi()?.setCameraPreset?.(cam.id);
+                setMobileSheetOpen(false);
+              }}
+            >
+              {cam.label}
+            </button>
+          ))}
+
+          <div className="mobile-sheet-section-label">{t.secDisplay}</div>
+          <button
+            type="button"
+            className={`hud-btn mobile-only-sheet-btn ${config.audioEnabled ? 'active' : ''}`}
+            onClick={() => getEngineApi()?.setAudioEnabled?.(!config.audioEnabled)}
+          >
+            {config.audioEnabled ? t.btnAudioOn : t.btnAudioOff}
+          </button>
+          <button
+            type="button"
+            className="hud-btn mobile-only-sheet-btn"
+            onClick={() => handleChangeLocale(isEn ? 'zh' : 'en')}
+          >
+            {isEn ? '中文' : 'EN'}
+          </button>
+          <button
+            type="button"
+            className="hud-btn mobile-only-sheet-btn"
+            onClick={() => {
+              setMobileSheetOpen(false);
+              getEngineApi()?.toggleUI?.();
+            }}
+          >
+            {t.hideUi}
+          </button>
+
+          <div className="mobile-sheet-hint">
+            <strong>{t.touchHintTitle}</strong> {t.touchHintBody}
+          </div>
+        </div>
+      </div>
+
+      <SanctumDrawer
+        open={drawerOpen}
+        locale={locale}
+        config={config}
+        onClose={() => setDrawerOpen(false)}
+        onSelectElo={(elo) => getEngineApi()?.setAiElo?.(elo)}
+        onSelectMode={(mode) => getEngineApi()?.setTrainingMode?.(mode)}
+        onSelectTrainingGoal={(goal) => getEngineApi()?.setTrainingGoal?.(goal)}
+        onSelectTimeControl={(tcId) => getEngineApi()?.setTimeControl?.(tcId)}
+        onLoadDrill={(drillId) => getEngineApi()?.loadEndgameDrill?.(drillId)}
+        onResetStandard={() => getEngineApi()?.resetChessBoard?.(true, false)}
+        onSelectTheme={(themeId) => getEngineApi()?.setPieceTheme?.(themeId)}
+        onToggleAudio={(enabled) => getEngineApi()?.setAudioEnabled?.(enabled)}
+        onChangeVolume={(vol) => getEngineApi()?.setAudioVolume?.(vol)}
+        onToggleVfx={(enabled) => getEngineApi()?.setVfxEnabled?.(enabled)}
+        onSelectBadgeMode={(mode) => getEngineApi()?.setPieceBadgeMode?.(mode)}
+        onSelectChronicleMode={(mode) => getEngineApi()?.setChronicleMode?.(mode)}
+      />
+
+      <HistoryAnalysisModal
+        open={historyModalOpen}
+        locale={locale}
+        matches={matches}
+        initialSelectedMatchId={historySelectedId}
+        initialTab={historyInitialTab}
+        autoAnalyze={historyAutoAnalyze}
+        onClose={() => {
+          setHistoryModalOpen(false);
+          setHistoryAutoAnalyze(false);
+        }}
+        onMatchesChanged={refreshMatches}
+        onClearHistory={() => {
+          getEngineApi()?.clearAllMatchHistory?.();
+          refreshMatches();
+        }}
+        onLaunchScheduleDay={handleLaunchScheduleDay}
+        onApplyCoachAction={(actionType, payload) => {
+          const api = getEngineApi();
+          if (!api) return;
+          if (actionType === 'set_goal') {
+            api.setTrainingGoal?.(payload as TrainingGoalId);
+            setDrawerOpen(true);
+          } else if (actionType === 'set_mode') {
+            api.setTrainingMode?.(payload as TrainingModeId);
+            setDrawerOpen(true);
+          } else if (actionType === 'step_elo') {
+            api.setAiElo?.(Number(payload));
+            setDrawerOpen(true);
+          }
+        }}
+      />
+
+      <AuthAccountModal
+        open={authModalOpen}
+        locale={locale}
+        account={account}
+        matchCount={matches.length}
+        badgeCount={config.unlockedBadgeIds.length}
+        hasCoachPlan={Boolean(loadSavedCoachReport())}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthSuccess={handleAuthSuccess}
+        onManualSync={handleManualSync}
+        onLoggedOut={handleLoggedOut}
+      />
+
+      {/* Mid-Game Resign / Abandon-to-Home Confirmation Modal */}
+      {exitModalOpen && (
+        <div className="modal-backdrop open" onClick={() => setExitModalOpen(false)}>
+          <div
+            className="exit-confirm-modal"
+            role="dialog"
+            aria-label={t.exitTitle}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="exit-modal-title">{t.exitTitle}</h3>
+            <p className="exit-modal-desc">{t.exitDesc}</p>
+            <div className="exit-modal-actions">
+              <button
+                type="button"
+                className="hud-btn danger"
+                onClick={() => {
+                  setExitModalOpen(false);
+                  getEngineApi()?.resignCurrentMatch?.();
+                }}
+              >
+                {t.exitResignSave}
+              </button>
+              <button
+                type="button"
+                className="hud-btn"
+                onClick={() => {
+                  setExitModalOpen(false);
+                  getEngineApi()?.abandonToHome?.();
+                }}
+              >
+                {t.exitAbandonHome}
+              </button>
+              <button
+                type="button"
+                className="hud-btn primary"
+                onClick={() => setExitModalOpen(false)}
+              >
+                {t.exitContinue}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Hold-Space Overhead Peek Indicator & Hover Piece Name Pill (DOM-driven for zero churn) */}
+      <div id="space-peek-indicator" role="status" aria-live="polite">
+        {t.spacePeekNotice}
+      </div>
+      <div id="piece-hover-tip" aria-hidden="true"></div>
+
+      {/* Collapsible & Draggable Interactive 2D Tactical Minimap */}
+      {!hideInGameHud && (
+        <BoardMinimap
+          visible={minimapOpen}
+          locale={locale}
+          playerColor={config.playerColor}
+          board={config.boardMinimap || EMPTY_MINIMAP}
+          onSquareClick={(r, c) => getEngineApi()?.handleBoardSquareClick?.(r, c)}
+          onToggleOpen={handleToggleMinimap}
+        />
+      )}
+
+      {/* Minimal Bottom HUD: Captured Tray + Collapsible Shortcut Hint Icon */}
+      <div id="hud-bottom" className={hideInGameHud ? 'hud-suppressed' : ''}>
+        <div className="captured-pill" id="captured-tray"></div>
+
+        <div className="controls-hint-wrap" ref={hintWrapRef}>
+          {hintOpen && (
+            <div className="controls-hint-popover" role="tooltip">
+              <strong>{t.controlsHintTitle}</strong> {t.controlsHintBody}
+            </div>
+          )}
+          <button
+            type="button"
+            className={`controls-hint-toggle ${hintOpen ? 'active' : ''}`}
+            onClick={() => setHintOpen((prev) => !prev)}
+            aria-expanded={hintOpen}
+            aria-label={t.controlsHintToggle}
+            title={t.controlsHintToggle}
+          >
+            ⌨
+          </button>
+        </div>
+      </div>
+
+      <div id="checkmate-overlay" role="status" aria-live="polite">
+        <div className="checkmate-banner">
+          <div className="checkmate-ornament">{t.ornament}</div>
+          <div className="checkmate-crown" id="checkmate-crown">♔</div>
+          <div className="checkmate-title" id="checkmate-title">
+            {isEn ? 'Checkmate' : '将杀'}
+          </div>
+          <div className="checkmate-rule"></div>
+          <div className="checkmate-subtitle" id="checkmate-subtitle">
+            {isEn ? 'White Triumphs · The Black King Has Fallen' : '白方获胜 · 黑王已陨落'}
+          </div>
+
+          {newlyUnlockedDefs.length > 0 && (
+            <div className="checkmate-badge-toast">
+              <div className="checkmate-badge-head">
+                {t.newBadgeToast}
+                {newlyUnlockedDefs
+                  .map((b) => (isEn ? BADGE_EN[b!.id]?.title || b!.title : b!.title))
+                  .join(' · ')}
+              </div>
+              <button
+                type="button"
+                className="checkmate-badge-link"
+                onClick={() => {
+                  setWallCameFromHome(false);
+                  getEngineApi()?.enterTrophyWallView?.();
+                }}
+              >
+                {t.viewTrophyWall}
+              </button>
+            </div>
+          )}
+
+          <div className="checkmate-actions">
+            {config.lastRecordedMatch && (
+              <button
+                type="button"
+                className="checkmate-btn"
+                onClick={() => {
+                  getEngineApi()?.dismissEndBanner?.();
+                  openHistoryModal(config.lastRecordedMatch!.id, true);
+                }}
+              >
+                {t.reviewMyMoves}
+              </button>
+            )}
+            <button
+              className="checkmate-btn"
+              id="btn-checkmate-replay"
+              style={{
+                display:
+                  !config.gameEndMeta || config.gameEndMeta.termination === 'checkmate'
+                    ? 'inline-flex'
+                    : 'none',
+              }}
+            >
+              {t.replayFall}
+            </button>
+            <button className="checkmate-btn" id="btn-checkmate-newgame">
+              {t.playAgain}
+            </button>
+            <button
+              type="button"
+              className="checkmate-btn secondary"
+              onClick={() => getEngineApi()?.abandonToHome?.()}
+            >
+              {t.backToHome}
+            </button>
+            <button className="checkmate-btn secondary" id="btn-checkmate-dismiss">
+              {t.close}
+            </button>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}

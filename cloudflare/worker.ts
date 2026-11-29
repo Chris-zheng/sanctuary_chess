@@ -1,0 +1,419 @@
+/**
+ * Cloudflare Worker API for Wizard Chess 3D
+ * Native Cloudflare D1 (env.DB) + Web Crypto PBKDF2 password hashing + SHA-256 session tokens.
+ * Supports direct login/registration and optional Cloudflare Zero Trust Access header lookup.
+ */
+
+export interface Env {
+  DB: D1Database;
+  ASSETS?: Fetcher;
+}
+
+interface D1PreparedStatement {
+  bind(...values: unknown[]): D1PreparedStatement;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
+  run(): Promise<{ success: boolean }>;
+}
+
+interface D1Database {
+  prepare(query: string): D1PreparedStatement;
+}
+
+interface Fetcher {
+  fetch(request: Request): Promise<Response>;
+}
+
+const SESSION_COOKIE_NAME = 'wc_cf_session';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function hexFromBytes(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function bytesFromHex(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return hexFromBytes(new Uint8Array(digest));
+}
+
+async function hashPasswordWebCrypto(password: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const derived = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  return `pbkdf2_sha256$100000$${hexFromBytes(salt)}$${hexFromBytes(new Uint8Array(derived))}`;
+}
+
+async function verifyPasswordWebCrypto(password: string, stored: string): Promise<boolean> {
+  const parts = stored.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2_sha256') return false;
+  const iterations = parseInt(parts[1], 10);
+  const salt = bytesFromHex(parts[2]);
+  const expected = bytesFromHex(parts[3]);
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const derived = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    keyMaterial,
+    expected.length * 8
+  );
+  return constantTimeEqual(new Uint8Array(derived), expected);
+}
+
+function jsonResp(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...(extraHeaders || {}),
+    },
+  });
+}
+
+function parseSessionToken(req: Request): string | null {
+  const auth = req.headers.get('Authorization') || '';
+  if (auth.startsWith('Bearer ')) {
+    const t = auth.slice(7).trim();
+    if (t.length >= 24) return t;
+  }
+  const cookie = req.headers.get('Cookie') || '';
+  for (const part of cookie.split(';')) {
+    const [k, ...rest] = part.trim().split('=');
+    if (k === SESSION_COOKIE_NAME) {
+      return decodeURIComponent(rest.join('='));
+    }
+  }
+  return null;
+}
+
+function verifyMutationCsrf(req: Request): boolean {
+  if (req.headers.get('X-Requested-With') === 'WizardChess') return true;
+  const origin = req.headers.get('Origin');
+  const host = req.headers.get('Host');
+  if (!origin || !host) return false;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
+function buildSessionCookie(token: string, maxAgeSec: number): string {
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=None; Partitioned`;
+}
+
+async function getAuthenticatedUser(req: Request, env: Env) {
+  const token = parseSessionToken(req);
+  if (token) {
+    const tokenHash = await sha256Hex(token);
+    const now = Date.now();
+    const row = await env.DB.prepare(
+      `SELECT u.id, u.username, u.email, u.chesscom_username, u.created_at
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = ? AND s.expires_at > ?`
+    )
+      .bind(tokenHash, now)
+      .first<any>();
+    if (row) {
+      return {
+        id: String(row.id),
+        username: String(row.username),
+        email: String(row.email),
+        chessComUsername: String(row.chesscom_username || ''),
+        createdAt: Number(row.created_at || 0),
+        tokenHash,
+      };
+    }
+  }
+  return null;
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith('/api/')) {
+      if (env.ASSETS) return env.ASSETS.fetch(request);
+      return new Response('Not Found', { status: 404 });
+    }
+
+    const method = request.method.toUpperCase();
+    if ((method === 'POST' || method === 'PATCH' || method === 'DELETE') && !verifyMutationCsrf(request)) {
+      return jsonResp({ error: 'CSRF_CHECK_FAILED' }, 403);
+    }
+
+    if (url.pathname === '/api/auth/me' && method === 'GET') {
+      const user = await getAuthenticatedUser(request, env);
+      return jsonResp({
+        authenticated: Boolean(user),
+        provider: 'cloudflare_d1',
+        user: user
+          ? {
+              id: user.id,
+              username: user.username,
+              email: user.email,
+              chessComUsername: user.chessComUsername,
+              createdAt: user.createdAt,
+            }
+          : null,
+      });
+    }
+
+    if (url.pathname === '/api/auth/register' && method === 'POST') {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const username = String(body?.username || '').trim();
+      const email = String(body?.email || '').trim().toLowerCase();
+      const password = String(body?.password || '');
+      const chessComUsername = String(body?.chessComUsername || '').trim().toLowerCase().slice(0, 32);
+
+      if (!/^[a-zA-Z0-9_-]{3,24}$/.test(username)) return jsonResp({ error: 'INVALID_USERNAME' }, 400);
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 120) {
+        return jsonResp({ error: 'INVALID_EMAIL' }, 400);
+      }
+      if (password.length < 8 || password.length > 128) return jsonResp({ error: 'WEAK_PASSWORD' }, 400);
+
+      const existing = await env.DB.prepare(
+        'SELECT id FROM users WHERE lower(username) = lower(?) OR lower(email) = lower(?) LIMIT 1'
+      )
+        .bind(username, email)
+        .first();
+      if (existing) return jsonResp({ error: 'ACCOUNT_EXISTS' }, 409);
+
+      const now = Date.now();
+      const userId = crypto.randomUUID();
+      const passwordHash = await hashPasswordWebCrypto(password);
+      await env.DB.prepare(
+        'INSERT INTO users (id, username, email, password_hash, chesscom_username, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+        .bind(userId, username, email, passwordHash, chessComUsername, now, now)
+        .run();
+
+      const rawToken = hexFromBytes(crypto.getRandomValues(new Uint8Array(32)));
+      const tokenHash = await sha256Hex(rawToken);
+      await env.DB.prepare(
+        'INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
+      )
+        .bind(tokenHash, userId, now + SESSION_TTL_MS, now)
+        .run();
+
+      return jsonResp(
+        {
+          provider: 'cloudflare_d1',
+          sessionToken: rawToken,
+          user: { id: userId, username, email, chessComUsername, createdAt: now },
+        },
+        201,
+        { 'Set-Cookie': buildSessionCookie(rawToken, Math.floor(SESSION_TTL_MS / 1000)) }
+      );
+    }
+
+    if (url.pathname === '/api/auth/login' && method === 'POST') {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const identifier = String(body?.identifier || '').trim();
+      const password = String(body?.password || '');
+      if (!identifier || !password) return jsonResp({ error: 'INVALID_CREDENTIALS' }, 400);
+
+      const row = await env.DB.prepare(
+        'SELECT id, username, email, password_hash, chesscom_username, created_at FROM users WHERE lower(email) = lower(?) OR lower(username) = lower(?) LIMIT 1'
+      )
+        .bind(identifier, identifier)
+        .first<any>();
+
+      if (!row || !(await verifyPasswordWebCrypto(password, String(row.password_hash)))) {
+        return jsonResp({ error: 'INVALID_CREDENTIALS' }, 401);
+      }
+
+      const now = Date.now();
+      const rawToken = hexFromBytes(crypto.getRandomValues(new Uint8Array(32)));
+      const tokenHash = await sha256Hex(rawToken);
+      await env.DB.prepare(
+        'INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
+      )
+        .bind(tokenHash, String(row.id), now + SESSION_TTL_MS, now)
+        .run();
+
+      return jsonResp(
+        {
+          provider: 'cloudflare_d1',
+          sessionToken: rawToken,
+          user: {
+            id: String(row.id),
+            username: String(row.username),
+            email: String(row.email),
+            chessComUsername: String(row.chesscom_username || ''),
+            createdAt: Number(row.created_at || 0),
+          },
+        },
+        200,
+        { 'Set-Cookie': buildSessionCookie(rawToken, Math.floor(SESSION_TTL_MS / 1000)) }
+      );
+    }
+
+    if (url.pathname === '/api/auth/logout' && method === 'POST') {
+      const user = await getAuthenticatedUser(request, env);
+      if (user) {
+        await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(user.tokenHash).run();
+      }
+      return jsonResp({ ok: true }, 200, { 'Set-Cookie': buildSessionCookie('', 0) });
+    }
+
+    // All /api/user/* routes require verified authentication
+    const authUser = await getAuthenticatedUser(request, env);
+    if (!authUser) {
+      return jsonResp({ error: 'UNAUTHORIZED' }, 401);
+    }
+
+    if (url.pathname === '/api/user/sync' && method === 'GET') {
+      const matchRows = await env.DB.prepare(
+        'SELECT payload_json FROM match_records WHERE user_id = ? ORDER BY timestamp DESC LIMIT 50'
+      )
+        .bind(authUser.id)
+        .all<any>();
+      const badgeRows = await env.DB.prepare(
+        'SELECT badge_id, unlocked_at, elo FROM unlocked_badges WHERE user_id = ? ORDER BY unlocked_at ASC'
+      )
+        .bind(authUser.id)
+        .all<any>();
+      const coachRow = await env.DB.prepare(
+        'SELECT report_json FROM coach_reports WHERE user_id = ? LIMIT 1'
+      )
+        .bind(authUser.id)
+        .first<any>();
+
+      const matches = (matchRows.results || [])
+        .map((r) => {
+          try {
+            return JSON.parse(String(r.payload_json));
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean);
+      const badges = (badgeRows.results || []).map((b) => ({
+        id: String(b.badge_id),
+        unlockedAt: Number(b.unlocked_at),
+        elo: Number(b.elo),
+      }));
+      let coachReport = null;
+      if (coachRow?.report_json) {
+        try {
+          coachReport = JSON.parse(String(coachRow.report_json));
+        } catch {
+          coachReport = null;
+        }
+      }
+      return jsonResp({ provider: 'cloudflare_d1', user: authUser, matches, badges, coachReport });
+    }
+
+    if (url.pathname === '/api/user/matches' && method === 'POST') {
+      const body = (await request.json().catch(() => null)) as any;
+      const list = Array.isArray(body?.matches) ? body.matches.slice(0, 50) : body?.match ? [body.match] : [];
+      for (const m of list) {
+        if (!m || typeof m.id !== 'string') continue;
+        await env.DB.prepare(
+          `INSERT INTO match_records (id, user_id, timestamp, result, player_color, ai_elo, payload_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(user_id, id) DO UPDATE SET payload_json = excluded.payload_json`
+        )
+          .bind(
+            String(m.id).slice(0, 80),
+            authUser.id,
+            Number(m.timestamp || Date.now()),
+            String(m.result || 'draw').slice(0, 16),
+            String(m.playerColor || 'w').slice(0, 4),
+            Number(m.aiElo || 1200),
+            JSON.stringify(m)
+          )
+          .run();
+      }
+      return jsonResp({ ok: true, count: list.length });
+    }
+
+    if (url.pathname === '/api/user/matches' && method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM match_records WHERE user_id = ?').bind(authUser.id).run();
+      return jsonResp({ ok: true });
+    }
+
+    if (url.pathname === '/api/user/badges' && method === 'POST') {
+      const body = (await request.json().catch(() => null)) as any;
+      const list = Array.isArray(body?.badges) ? body.badges.slice(0, 32) : [];
+      for (const b of list) {
+        if (!b || typeof b.id !== 'string') continue;
+        await env.DB.prepare(
+          `INSERT INTO unlocked_badges (user_id, badge_id, unlocked_at, elo)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(user_id, badge_id) DO NOTHING`
+        )
+          .bind(authUser.id, String(b.id).slice(0, 64), Number(b.unlockedAt || Date.now()), Number(b.elo || 1200))
+          .run();
+      }
+      return jsonResp({ ok: true });
+    }
+
+    if (url.pathname === '/api/user/coach-report' && method === 'POST') {
+      const body = (await request.json().catch(() => null)) as any;
+      if (!body?.report || typeof body.report.username !== 'string') {
+        return jsonResp({ error: 'INVALID_REPORT' }, 400);
+      }
+      await env.DB.prepare(
+        `INSERT INTO coach_reports (user_id, chesscom_username, updated_at, report_json)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           chesscom_username = excluded.chesscom_username,
+           updated_at = excluded.updated_at,
+           report_json = excluded.report_json`
+      )
+        .bind(authUser.id, String(body.report.username).slice(0, 40), Date.now(), JSON.stringify(body.report))
+        .run();
+      return jsonResp({ ok: true });
+    }
+
+    if (url.pathname === '/api/user/profile' && method === 'PATCH') {
+      const body = (await request.json().catch(() => null)) as any;
+      const chessComUsername = String(body?.chessComUsername || '').trim().toLowerCase().slice(0, 32);
+      if (chessComUsername && !/^[a-z0-9_-]{3,25}$/.test(chessComUsername)) {
+        return jsonResp({ error: 'INVALID_CHESSCOM_USERNAME' }, 400);
+      }
+      await env.DB.prepare('UPDATE users SET chesscom_username = ?, updated_at = ? WHERE id = ?')
+        .bind(chessComUsername, Date.now(), authUser.id)
+        .run();
+      return jsonResp({ ok: true, chessComUsername });
+    }
+
+    return jsonResp({ error: 'NOT_FOUND' }, 404);
+  },
+};
