@@ -4,6 +4,11 @@
  * Supports direct login/registration and optional Cloudflare Zero Trust Access header lookup.
  */
 import { ChessComError, fetchRecentGames } from '../shared/chesscom.ts';
+import { generateWeeklyReport, ReportValidationError } from '../shared/weeklyReport.ts';
+import type { Locale, PlanItem, RunStatus, WeeklyStore } from '../shared/weeklyReport.ts';
+import type { StoredGame } from '../shared/week.ts';
+import { previousWeekStartMs, weekStartMs } from '../shared/week.ts';
+import { llmConfigFromEnv, LlmError } from '../shared/llm.ts';
 
 export interface Env {
   DB: D1Database;
@@ -12,6 +17,12 @@ export interface Env {
   // runs and older deployments degrade to "unlimited" instead of failing shut.
   AUTH_RATE_LIMITER?: RateLimitBinding;
   API_RATE_LIMITER?: RateLimitBinding;
+  // Report generation credentials (wrangler secret / .dev.vars). Absent means the
+  // generate endpoint reports LLM_NOT_CONFIGURED and cron stays ingest-only.
+  LLM_API_KEY?: string;
+  LLM_BASE_URL?: string;
+  LLM_MODEL?: string;
+  LLM_TIMEOUT_MS?: string;
 }
 
 interface RateLimitBinding {
@@ -42,7 +53,9 @@ function hexFromBytes(bytes: Uint8Array): string {
     .join('');
 }
 
-function bytesFromHex(hex: string): Uint8Array {
+// Explicit ArrayBuffer (not ArrayBufferLike) so the result is accepted as a
+// BufferSource by WebCrypto under TypeScript's generic Uint8Array.
+function bytesFromHex(hex: string): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(hex.length / 2);
   for (let i = 0; i < out.length; i++) {
     out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
@@ -270,6 +283,138 @@ async function ingestChessComGames(
     fetched: result.games.length,
     inserted,
     skipped: result.games.length - inserted,
+  };
+}
+
+interface GameRow {
+  external_id: string;
+  end_time: number;
+  time_class: string;
+  player_color: string;
+  result: string;
+  player_rating: number | null;
+  opponent_rating: number | null;
+  pgn: string;
+}
+
+function toStoredGame(row: GameRow): StoredGame {
+  return {
+    externalId: String(row.external_id),
+    endTime: Number(row.end_time),
+    timeClass: String(row.time_class),
+    playerColor: row.player_color === 'black' ? 'black' : 'white',
+    result: row.result === 'win' ? 'win' : row.result === 'loss' ? 'loss' : 'draw',
+    playerRating: row.player_rating === null ? null : Number(row.player_rating),
+    opponentRating: row.opponent_rating === null ? null : Number(row.opponent_rating),
+    pgn: String(row.pgn),
+  };
+}
+
+/**
+ * D1-binding implementation of the weekly-report store. Mirrors
+ * server/weeklyStore.ts; the orchestration, prompting and validation are shared.
+ */
+function createWorkerWeeklyStore(db: D1Database): WeeklyStore {
+  return {
+    async loadGames(userId, fromMs, toMs) {
+      const rows = await db
+        .prepare(
+          `SELECT external_id, end_time, time_class, player_color, result,
+                  player_rating, opponent_rating, pgn
+             FROM external_games
+            WHERE user_id = ? AND source = 'chesscom'
+              AND end_time >= ? AND end_time < ?
+            ORDER BY end_time ASC`,
+        )
+        .bind(userId, fromMs, toMs)
+        .all<GameRow>();
+      return rows.results.map(toStoredGame);
+    },
+
+    async saveReport(input) {
+      const now = Date.now();
+      await db
+        .prepare(
+          `INSERT INTO weekly_reports
+             (id, user_id, week_start, source, facts_json, report_json, model, prompt_version,
+              tokens_in, tokens_out, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(user_id, week_start) DO UPDATE SET
+             source = excluded.source,
+             facts_json = excluded.facts_json,
+             report_json = excluded.report_json,
+             model = excluded.model,
+             prompt_version = excluded.prompt_version,
+             tokens_in = excluded.tokens_in,
+             tokens_out = excluded.tokens_out`,
+        )
+        .bind(
+          crypto.randomUUID(),
+          input.userId,
+          input.weekStart,
+          input.source,
+          JSON.stringify(input.facts),
+          JSON.stringify(input.report),
+          input.model,
+          input.promptVersion,
+          input.tokensIn,
+          input.tokensOut,
+          now,
+        )
+        .run();
+
+      const row = await db
+        .prepare('SELECT id FROM weekly_reports WHERE user_id = ? AND week_start = ?')
+        .bind(input.userId, input.weekStart)
+        .first<{ id: string }>();
+      return { reportId: String(row?.id ?? '') };
+    },
+
+    async savePlanItems(reportId, userId, weekStart, items: PlanItem[]) {
+      await db
+        .prepare('DELETE FROM weekly_plan_items WHERE user_id = ? AND week_start = ?')
+        .bind(userId, weekStart)
+        .run();
+
+      for (const [position, item] of items.entries()) {
+        await db
+          .prepare(
+            `INSERT INTO weekly_plan_items
+               (id, report_id, user_id, week_start, position, kind, title, detail, target_ref, target_value)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            crypto.randomUUID(),
+            reportId,
+            userId,
+            weekStart,
+            position,
+            item.kind,
+            item.title,
+            item.detail,
+            item.targetRef,
+            item.targetValue,
+          )
+          .run();
+      }
+    },
+
+    async markRun(userId, weekStart, status: RunStatus, error) {
+      const now = Date.now();
+      const bump = status === 'failed' ? 1 : 0;
+      await db
+        .prepare(
+          `INSERT INTO weekly_runs (user_id, week_start, status, attempts, last_error, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(user_id, week_start) DO UPDATE SET
+             status = excluded.status,
+             attempts = weekly_runs.attempts + ?,
+             last_error = excluded.last_error,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(userId, weekStart, status, bump, error ?? null, now, now, bump)
+        .run();
+    },
   };
 }
 
@@ -573,6 +718,73 @@ export default {
           return jsonResp({ error: 'CHESSCOM_UPSTREAM_ERROR' }, 502);
         }
         return jsonResp({ error: 'CHESSCOM_SYNC_FAILED' }, 500);
+      }
+    }
+
+    if (url.pathname === '/api/user/weekly/generate' && method === 'POST') {
+      const authUser = await getAuthenticatedUser(request, env);
+      if (!authUser) return jsonResp({ error: 'UNAUTHORIZED' }, 401);
+
+      const llm = llmConfigFromEnv({
+        LLM_API_KEY: env.LLM_API_KEY,
+        LLM_BASE_URL: env.LLM_BASE_URL,
+        LLM_MODEL: env.LLM_MODEL,
+        LLM_TIMEOUT_MS: env.LLM_TIMEOUT_MS,
+      });
+      if (!llm) return jsonResp({ error: 'LLM_NOT_CONFIGURED' }, 503);
+
+      const prefs = await env.DB.prepare(
+        'SELECT * FROM user_preferences WHERE user_id = ?',
+      )
+        .bind(authUser.id)
+        .first<{ timezone: string; locale: string }>();
+      const timezone = prefs?.timezone || 'Asia/Shanghai';
+      const locale: Locale = prefs?.locale === 'en' ? 'en' : 'zh';
+
+      const body = (await request.json().catch(() => null)) as { weekStart?: unknown } | null;
+      const requested = Number(body?.weekStart);
+      const now = new Date();
+      const currentWeekStart = weekStartMs(now, timezone);
+      const weekStart =
+        Number.isFinite(requested) && requested > 0
+          ? weekStartMs(new Date(requested), timezone)
+          : previousWeekStartMs(now, timezone);
+
+      if (weekStart >= currentWeekStart) {
+        return jsonResp({ error: 'INVALID_WEEK_START' }, 400);
+      }
+
+      try {
+        const result = await generateWeeklyReport({
+          fetchImpl: fetch,
+          llm,
+          store: createWorkerWeeklyStore(env.DB),
+          userId: authUser.id,
+          weekStart,
+          timezone,
+          locale,
+        });
+
+        return jsonResp({
+          ok: true,
+          weekStart,
+          timezone,
+          locale,
+          reportId: result.reportId,
+          model: result.model,
+          tokensIn: result.tokensIn,
+          tokensOut: result.tokensOut,
+          facts: result.facts,
+          report: result.report,
+        });
+      } catch (err) {
+        if (err instanceof LlmError) {
+          return jsonResp({ error: 'LLM_REQUEST_FAILED', code: err.code }, 502);
+        }
+        if (err instanceof ReportValidationError) {
+          return jsonResp({ error: 'REPORT_INVALID', issues: err.issues }, 502);
+        }
+        return jsonResp({ error: 'WEEKLY_GENERATE_FAILED' }, 500);
       }
     }
 

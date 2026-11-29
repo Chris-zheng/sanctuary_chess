@@ -1,0 +1,299 @@
+// Weekly report generation: prompt construction, strict output validation, and the
+// orchestration shared by both runtimes.
+//
+// The model is a *narrator* over deterministic statistics. There is no engine
+// evaluation in the server path, so the prompt forbids tactical/accuracy claims and
+// the validator enforces the structure the UI and the plan tracker rely on.
+import { completeJson } from './llm.ts';
+import type { FetchLike, LlmConfig, LlmResult } from './llm.ts';
+import { computeFacts } from './week.ts';
+import type { StoredGame, WeeklyFacts } from './week.ts';
+
+export const PROMPT_VERSION = 'weekly-v1';
+export const REPORT_VERSION = 1;
+export const WEEK_MS = 7 * 86_400_000;
+
+export type Locale = 'zh' | 'en';
+export type RunStatus = 'queued' | 'fetching' | 'analyzing' | 'delivered' | 'failed';
+export type PlanKind = 'drill' | 'opening' | 'puzzle' | 'game' | 'study';
+
+const PLAN_KINDS: PlanKind[] = ['drill', 'opening', 'puzzle', 'game', 'study'];
+
+export interface PlanItem {
+  kind: PlanKind;
+  title: string;
+  detail: string;
+  targetRef: string | null;
+  targetValue: number | null;
+}
+
+export interface WeeklyReport {
+  version: number;
+  headline: string;
+  summary: string;
+  strengths: Array<{ title: string; evidence: string }>;
+  weaknesses: Array<{ title: string; evidence: string }>;
+  trainingPlan: PlanItem[];
+  encouragement: string;
+}
+
+export class ReportValidationError extends Error {
+  readonly issues: string[];
+
+  constructor(issues: string[]) {
+    super(`invalid weekly report: ${issues.join('; ')}`);
+    this.name = 'ReportValidationError';
+    this.issues = issues;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
+
+function requiredString(value: unknown, field: string, maxLength: number, issues: string[]): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    issues.push(`${field} must be a non-empty string`);
+    return '';
+  }
+  const trimmed = value.trim();
+  if (trimmed.length > maxLength) return trimmed.slice(0, maxLength);
+  return trimmed;
+}
+
+function optionalString(value: unknown, maxLength: number): string {
+  return typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
+}
+
+function itemList(
+  value: unknown,
+  field: string,
+  maxItems: number,
+  issues: string[],
+): Array<{ title: string; evidence: string }> {
+  if (!Array.isArray(value)) {
+    issues.push(`${field} must be an array`);
+    return [];
+  }
+  return value.slice(0, maxItems).map((entry, index) => {
+    const record = (entry ?? {}) as Record<string, unknown>;
+    return {
+      title: requiredString(record.title, `${field}[${index}].title`, 80, issues),
+      evidence: requiredString(record.evidence, `${field}[${index}].evidence`, 240, issues),
+    };
+  });
+}
+
+function planItems(value: unknown, issues: string[]): PlanItem[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    issues.push('trainingPlan must be a non-empty array');
+    return [];
+  }
+
+  return value.slice(0, 4).map((entry, index) => {
+    const record = (entry ?? {}) as Record<string, unknown>;
+    const rawKind = String(record.kind ?? '').trim().toLowerCase();
+    const kind = (PLAN_KINDS as string[]).includes(rawKind) ? (rawKind as PlanKind) : 'study';
+    const targetValue = Number(record.targetValue);
+
+    return {
+      kind,
+      title: requiredString(record.title, `trainingPlan[${index}].title`, 80, issues),
+      detail: requiredString(record.detail, `trainingPlan[${index}].detail`, 240, issues),
+      targetRef: optionalString(record.targetRef, 80) || null,
+      targetValue: Number.isFinite(targetValue) ? Math.trunc(targetValue) : null,
+    };
+  });
+}
+
+/** Validates and normalises model output into the stored report shape. */
+export function parseWeeklyReport(raw: unknown): WeeklyReport {
+  const issues: string[] = [];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ReportValidationError(['output must be a JSON object']);
+  }
+  const value = raw as Record<string, unknown>;
+
+  const report: WeeklyReport = {
+    version: REPORT_VERSION,
+    headline: requiredString(value.headline, 'headline', 60, issues),
+    summary: requiredString(value.summary, 'summary', 400, issues),
+    strengths: itemList(value.strengths, 'strengths', 3, issues),
+    weaknesses: itemList(value.weaknesses, 'weaknesses', 3, issues),
+    trainingPlan: planItems(value.trainingPlan, issues),
+    encouragement: optionalString(value.encouragement, 80),
+  };
+
+  if (issues.length > 0) throw new ReportValidationError(issues);
+  return report;
+}
+
+// ---------------------------------------------------------------------------
+// Prompt
+// ---------------------------------------------------------------------------
+
+const SYSTEM_PROMPT: Record<Locale, string> = {
+  zh: [
+    '你是一位严谨、务实的国际象棋教练。你会收到一位业余棋手过去一周的对局统计（JSON）。',
+    '硬性约束：',
+    '1. 只能引用 JSON 中存在的数字、开局名和着法序列。不得编造准确率、失误率、引擎评估或具体战术，因为本次分析没有引擎数据。',
+    '2. 结论要能追溯到给定数据；证据里尽量带上数字（例如“黑方 2 胜 5 负”“对 1.e4 的 5 局只赢 1 局”）。',
+    '3. 训练计划必须具体、可在下周执行：写清做什么、做多少（盘数/题数/分钟）。优先针对本周暴露的薄弱点。',
+    '4. 语气直接但不打击人，像真实教练。',
+    '5. 只输出一个 JSON 对象，不要任何解释性文字或 Markdown。',
+  ].join('\n'),
+  en: [
+    'You are a rigorous, pragmatic chess coach. You receive a JSON summary of an amateur player’s games over one week.',
+    'Hard constraints:',
+    '1. Use only the numbers, opening names and move sequences present in the JSON. Do not invent accuracy, blunder rates, engine evaluations or specific tactics — no engine data was computed.',
+    '2. Every claim must trace back to the data; include the numbers in the evidence (e.g. "2W-5L as Black", "1/5 against 1.e4").',
+    '3. The training plan must be concrete and doable next week: what to do and how much (games/puzzles/minutes). Target this week’s weaknesses.',
+    '4. Be direct but not discouraging, like a real coach.',
+    '5. Output a single JSON object with no prose and no Markdown.',
+  ].join('\n'),
+};
+
+const OUTPUT_SHAPE = `{
+  "headline": "one short sentence, max 60 chars",
+  "summary": "2-4 sentences, max 400 chars",
+  "strengths": [{ "title": "max 80 chars", "evidence": "max 240 chars, cite numbers" }],
+  "weaknesses": [{ "title": "max 80 chars", "evidence": "max 240 chars, cite numbers" }],
+  "trainingPlan": [{
+    "kind": "drill | opening | puzzle | game | study",
+    "title": "max 80 chars",
+    "detail": "max 240 chars, include a quantity and a deadline",
+    "targetRef": "optional short reference, e.g. an opening name or drill id, or null",
+    "targetValue": 0
+  }],
+  "encouragement": "one short sentence, max 80 chars"
+}`;
+
+export function buildReportMessages(
+  facts: WeeklyFacts,
+  locale: Locale,
+): { system: string; user: string } {
+  const noGames = facts.totals.games === 0;
+  const languageRule =
+    locale === 'en' ? 'Write the JSON string values in English.' : 'JSON 的字符串内容用简体中文书写。';
+
+  const noGamesRule = noGames
+    ? locale === 'en'
+      ? 'The player played no games this week. Say so plainly, do not invent results or weaknesses, and make the training plan a maintenance plan (e.g. review one opening, solve a set number of puzzles, play N games).'
+      : '该玩家本周没有对局。如实说明，不要编造战绩或弱点；训练计划给一份“保持手感”的方案（例如复习一个开局、做固定数量的战术题、下 N 盘棋）。'
+    : '';
+
+  const user = [
+    `Week start (epoch ms): ${facts.weekStart}`,
+    `Timezone: ${facts.timezone}`,
+    '',
+    'Facts JSON:',
+    JSON.stringify(facts),
+    '',
+    'Produce exactly this JSON shape:',
+    OUTPUT_SHAPE,
+    '',
+    languageRule,
+    noGamesRule,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return { system: SYSTEM_PROMPT[locale], user };
+}
+
+// ---------------------------------------------------------------------------
+// Orchestration
+// ---------------------------------------------------------------------------
+
+export interface SaveReportInput {
+  userId: string;
+  weekStart: number;
+  source: string;
+  facts: WeeklyFacts;
+  report: WeeklyReport;
+  model: string;
+  promptVersion: string;
+  tokensIn: number;
+  tokensOut: number;
+}
+
+export interface WeeklyStore {
+  loadGames(userId: string, fromMs: number, toMs: number): Promise<StoredGame[]>;
+  saveReport(input: SaveReportInput): Promise<{ reportId: string }>;
+  savePlanItems(reportId: string, userId: string, weekStart: number, items: PlanItem[]): Promise<void>;
+  markRun(userId: string, weekStart: number, status: RunStatus, error?: string | null): Promise<void>;
+}
+
+export interface GenerateOptions {
+  fetchImpl: FetchLike;
+  llm: LlmConfig;
+  store: WeeklyStore;
+  userId: string;
+  weekStart: number;
+  timezone: string;
+  locale: Locale;
+}
+
+export interface GenerateResult {
+  reportId: string;
+  report: WeeklyReport;
+  facts: WeeklyFacts;
+  model: string;
+  tokensIn: number;
+  tokensOut: number;
+}
+
+/**
+ * Produces and stores one weekly report.
+ *
+ * The run row is driven through `analyzing -> delivered|failed` so a stuck or failed
+ * generation is visible in `weekly_runs` instead of silently disappearing, and a
+ * retry does not need to guess how far a previous attempt got.
+ */
+export async function generateWeeklyReport(options: GenerateOptions): Promise<GenerateResult> {
+  const { store, userId, weekStart } = options;
+
+  await store.markRun(userId, weekStart, 'analyzing');
+
+  try {
+    const games = await store.loadGames(userId, weekStart, weekStart + WEEK_MS);
+    const facts = computeFacts(games, weekStart, options.timezone);
+    const messages = buildReportMessages(facts, options.locale);
+
+    const completion: LlmResult = await completeJson(options.fetchImpl, options.llm, {
+      system: messages.system,
+      user: messages.user,
+      maxTokens: 900,
+    });
+
+    const report = parseWeeklyReport(completion.data);
+
+    const { reportId } = await store.saveReport({
+      userId,
+      weekStart,
+      source: games.length > 0 ? 'chesscom' : 'none',
+      facts,
+      report,
+      model: completion.model,
+      promptVersion: PROMPT_VERSION,
+      tokensIn: completion.tokensIn,
+      tokensOut: completion.tokensOut,
+    });
+
+    await store.savePlanItems(reportId, userId, weekStart, report.trainingPlan);
+    await store.markRun(userId, weekStart, 'delivered');
+
+    return {
+      reportId,
+      report,
+      facts,
+      model: completion.model,
+      tokensIn: completion.tokensIn,
+      tokensOut: completion.tokensOut,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await store.markRun(userId, weekStart, 'failed', message).catch(() => {});
+    throw err;
+  }
+}

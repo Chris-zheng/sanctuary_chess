@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS user_preferences (
   user_id TEXT PRIMARY KEY,
   -- IANA zone; decides which local Monday starts a reporting week.
   timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+  -- Language of generated reports: 'zh' | 'en'. Follows the user's app setting.
+  locale TEXT NOT NULL DEFAULT 'zh',
   -- 1 = include this user in the weekly cron fan-out.
   weekly_report_enabled INTEGER NOT NULL DEFAULT 1,
   -- How many training days next week's plan should fill.

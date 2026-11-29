@@ -43,6 +43,10 @@ instead of the local SQLite file:
 | `CLOUDFLARE_D1_DATABASE_ID` | Target D1 database id |
 | `PORT` | Dev/production server port (default `3000`) |
 | `WIZARD_CHESS_DATA_DIR` | Override the local SQLite directory (used by tests) |
+| `LLM_API_KEY` | Enables weekly report generation. Without it the generate endpoint returns `503 LLM_NOT_CONFIGURED`. |
+| `LLM_BASE_URL` | OpenAI-compatible base URL (default `https://api.openai.com/v1`; DeepSeek: `https://api.deepseek.com/v1`) |
+| `LLM_MODEL` | Model id (default `gpt-4o-mini`) |
+| `LLM_TIMEOUT_MS` | Per-request timeout (default `45000`) |
 
 The three `CLOUDFLARE_*` values are server-side only. Never prefix them with `VITE_` — anything
 prefixed that way is bundled into client JavaScript.
@@ -165,6 +169,37 @@ one at a time. One player's failure is logged and does not abort the rest. This 
 ingests** — analysis and report generation are deliberately separate, so a slow or failing model
 call can never stop data from accumulating.
 
+## Weekly report generation
+
+`POST /api/user/weekly/generate` (authenticated) turns one week of imported games into a stored
+report plus an actionable plan. Body is optional: `{ "weekStart": <epoch ms> }` snaps to the Monday
+that starts that local week; the default is the previous week. The current and future weeks are
+rejected with `400 INVALID_WEEK_START`.
+
+The pipeline is split so each step is inspectable:
+
+1. **Facts** (`shared/week.ts`) — deterministic statistics only: totals, win rate, per-colour and
+   per-time-class splits, rating delta, opening distribution, recent form, and the first plies of up
+   to two losses. No engine evaluation runs server-side, so no accuracy or blunder numbers exist.
+2. **Prompt** (`shared/weeklyReport.ts`) — the facts JSON plus explicit constraints: use only the
+   provided numbers, do not invent tactics or evaluations, make the plan concrete and dated. A week
+   with no games is not skipped — it produces a maintenance plan, per an explicit product decision.
+3. **Model** (`shared/llm.ts`) — any OpenAI-compatible provider. `response_format: json_object` is
+   attempted first and dropped once if the provider rejects it; fenced replies are unwrapped.
+4. **Validation** — required fields, length caps, plan item count and `kind` enum are enforced
+   before anything is written. Invalid output returns `502 REPORT_INVALID` with the issue list and
+   persists nothing.
+5. **Storage** — `weekly_reports` (facts + report + model + prompt version + token counts),
+   `weekly_plan_items` (the plan, for next week's follow-through check), and `weekly_runs`
+   (`analyzing → delivered | failed`, with the error message and an attempt counter).
+
+Report language follows `user_preferences.locale` (`zh` default, `en` supported); the timezone for
+the week boundary comes from `user_preferences.timezone`.
+
+Known limits, stated plainly: the report reasons over statistics and opening lines, not engine
+evaluations, so its tactical claims are deliberately generic. Wiring generation into the weekly cron
+is a separate step from the manual endpoint — today the cron only ingests.
+
 ## Testing
 
 ```bash
@@ -183,6 +218,11 @@ npm test
   error mapping.
 - `test/chesscom-sync.test.mjs` drives the sync endpoint end to end with `globalThis.fetch` swapped
   for a chess.com stub (dedupe, stored row shape, 404/429/502 paths, User-Agent on the wire).
+- `test/weekly-unit.test.mjs` covers week boundaries across timezones, fact aggregation, PGN
+  parsing, prompt branches (including the no-games case) and report validation.
+- `test/weekly-generate.test.mjs` generates reports end to end with the model provider stubbed:
+  persistence, plan rows, run state, locale/timezone preference, refusal of future weeks, invalid
+  output, provider failure, and the missing-key path.
 
 Tests deliberately assert behaviour (HTTP requests/responses) rather than UI structure, so
 interface refactors do not break them.
@@ -232,13 +272,15 @@ Not implemented yet, in rough dependency order:
    /api/user/chesscom/sync`, and a weekly Worker cron writing games into D1. Still open: the in-app
    coach (`src/ai/chessComCoach.ts`) fetches its own copy in the browser for interactive use, so
    the same games exist in two places for now.
-2. **Generated analysis** — current "AI" analysis is Stockfish evaluation plus hand-written
-   heuristics (`postGameAnalyzer.ts`, `chessComCoach.ts`). An LLM pass over the evaluated games is
-   what turns numbers into a readable diagnosis.
-3. **Weekly report + training plan** — tables for report history, a generation job, and a delivery
-   channel (in-app page and/or email).
-4. **Worker-side job execution** — cron + Queues/Durable Objects so per-user AI calls survive the
-   Workers request lifetime.
+2. **Generated analysis** — partially done: an LLM now narrates the weekly statistics and writes a
+   plan. Still missing: engine-based evaluation (accuracy, blunders) computed server-side, which is
+   what would let the report make tactical claims instead of only statistical ones.
+3. **Weekly report UI + delivery** — the report exists in the database and can be generated on
+   demand, but there is no page to read it, no history view, and no delivery channel (in-app or
+   email). The plan items also have no completion tracking UI yet.
+4. **Scheduled analysis** — the weekly cron currently only ingests games. Generation runs on the
+   manual endpoint; scheduling it needs either sequential LLM calls inside `scheduled()` (risking
+   the cron CPU budget at 10 users) or Queues/Durable Objects with one user per invocation.
 5. **Hardening for real users** — rate limiting on auth, password reset, account deletion,
    observability, and D1 backups.
 

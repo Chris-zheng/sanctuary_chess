@@ -10,6 +10,11 @@ import { D1Client } from './server/d1Client.ts';
 import { createRateLimiters, rateLimitOptionsFromEnv } from './server/rateLimit.ts';
 import type { RateLimitOptions } from './server/rateLimit.ts';
 import { ChessComError, fetchRecentGames } from './shared/chesscom.ts';
+import { createWeeklyStore } from './server/weeklyStore.ts';
+import { generateWeeklyReport, ReportValidationError } from './shared/weeklyReport.ts';
+import type { Locale } from './shared/weeklyReport.ts';
+import { llmConfigFromEnv, LlmError } from './shared/llm.ts';
+import { previousWeekStartMs, weekStartMs } from './shared/week.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -112,6 +117,7 @@ export interface ServerOptions {
 export async function createServerApp(options: ServerOptions = {}): Promise<WizardChessApp> {
   const d1 = new D1Client();
   await d1.ensureSchema();
+  const weeklyStore = createWeeklyStore(d1);
 
   const app = express();
   app.set('trust proxy', 1);
@@ -573,6 +579,78 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
         return;
       }
       res.status(500).json({ error: 'CHESSCOM_SYNC_FAILED' });
+    }
+  });
+
+  app.post('/api/user/weekly/generate', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.authUser!;
+      const llm = llmConfigFromEnv(process.env);
+      if (!llm) {
+        res.status(503).json({ error: 'LLM_NOT_CONFIGURED' });
+        return;
+      }
+
+      const prefs = await d1.first<{ timezone?: string; locale?: string }>(
+        // SELECT * tolerates databases created before a column was added (there is
+        // no migration runner yet); missing values fall back to defaults below.
+        'SELECT * FROM user_preferences WHERE user_id = ?',
+        [user.id]
+      );
+      const timezone = prefs?.timezone || 'Asia/Shanghai';
+      const locale: Locale = prefs?.locale === 'en' ? 'en' : 'zh';
+
+      const now = new Date();
+      const currentWeekStart = weekStartMs(now, timezone);
+      const requested = Number((req.body as { weekStart?: unknown } | undefined)?.weekStart);
+      // Snap any supplied timestamp to the Monday that starts its local week, so a
+      // caller cannot ask for an arbitrary range.
+      const weekStart =
+        Number.isFinite(requested) && requested > 0
+          ? weekStartMs(new Date(requested), timezone)
+          : previousWeekStartMs(now, timezone);
+
+      if (weekStart >= currentWeekStart) {
+        res.status(400).json({ error: 'INVALID_WEEK_START' });
+        return;
+      }
+
+      const result = await generateWeeklyReport({
+        fetchImpl: fetch,
+        llm,
+        store: weeklyStore,
+        userId: user.id,
+        weekStart,
+        timezone,
+        locale,
+      });
+
+      res.json({
+        ok: true,
+        weekStart,
+        timezone,
+        locale,
+        reportId: result.reportId,
+        model: result.model,
+        tokensIn: result.tokensIn,
+        tokensOut: result.tokensOut,
+        facts: result.facts,
+        report: result.report,
+      });
+    } catch (err) {
+      if (err instanceof LlmError) {
+        if (err.code === 'not_configured') {
+          res.status(503).json({ error: 'LLM_NOT_CONFIGURED' });
+          return;
+        }
+        res.status(502).json({ error: 'LLM_REQUEST_FAILED', code: err.code });
+        return;
+      }
+      if (err instanceof ReportValidationError) {
+        res.status(502).json({ error: 'REPORT_INVALID', issues: err.issues });
+        return;
+      }
+      res.status(500).json({ error: 'WEEKLY_GENERATE_FAILED' });
     }
   });
 
