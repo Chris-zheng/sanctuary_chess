@@ -721,6 +721,129 @@ export default {
       }
     }
 
+    if (url.pathname === '/api/user/weekly/reports' && method === 'GET') {
+      const authUser = await getAuthenticatedUser(request, env);
+      if (!authUser) return jsonResp({ error: 'UNAUTHORIZED' }, 401);
+
+      const rows = await env.DB.prepare(
+        `SELECT week_start, created_at, report_json, model, source
+           FROM weekly_reports
+          WHERE user_id = ?
+          ORDER BY week_start DESC
+          LIMIT 12`,
+      )
+        .bind(authUser.id)
+        .all<{ week_start: number; created_at: number; report_json: string; model: string | null; source: string }>();
+
+      const reports = rows.results.map((row) => {
+        let headline = '';
+        try {
+          headline = String(JSON.parse(String(row.report_json))?.headline ?? '');
+        } catch {
+          headline = '';
+        }
+        return {
+          weekStart: Number(row.week_start),
+          createdAt: Number(row.created_at),
+          headline,
+          model: row.model,
+          source: String(row.source),
+        };
+      });
+
+      return jsonResp({
+        reports,
+        generationEnabled:
+          llmConfigFromEnv({
+            LLM_API_KEY: env.LLM_API_KEY,
+            LLM_BASE_URL: env.LLM_BASE_URL,
+            LLM_MODEL: env.LLM_MODEL,
+          }) !== null,
+      });
+    }
+
+    if (url.pathname === '/api/user/weekly/report' && method === 'GET') {
+      const authUser = await getAuthenticatedUser(request, env);
+      if (!authUser) return jsonResp({ error: 'UNAUTHORIZED' }, 401);
+
+      const requested = Number(url.searchParams.get('weekStart'));
+      const hasWeek = Number.isFinite(requested) && requested > 0;
+
+      const row = hasWeek
+        ? await env.DB.prepare(
+            `SELECT week_start, created_at, source, facts_json, report_json, model
+               FROM weekly_reports WHERE user_id = ? AND week_start = ?`,
+          )
+            .bind(authUser.id, Math.trunc(requested))
+            .first<any>()
+        : await env.DB.prepare(
+            `SELECT week_start, created_at, source, facts_json, report_json, model
+               FROM weekly_reports WHERE user_id = ?
+               ORDER BY week_start DESC LIMIT 1`,
+          )
+            .bind(authUser.id)
+            .first<any>();
+
+      if (!row) return jsonResp({ error: 'REPORT_NOT_FOUND' }, 404);
+
+      const items = await env.DB.prepare(
+        `SELECT id, position, kind, title, detail, target_ref, target_value, status, completed_at
+           FROM weekly_plan_items
+          WHERE user_id = ? AND week_start = ?
+          ORDER BY position ASC`,
+      )
+        .bind(authUser.id, Number(row.week_start))
+        .all<any>();
+
+      return jsonResp({
+        weekStart: Number(row.week_start),
+        createdAt: Number(row.created_at),
+        source: String(row.source),
+        model: row.model,
+        facts: JSON.parse(String(row.facts_json)),
+        report: JSON.parse(String(row.report_json)),
+        planItems: items.results.map((item: any) => ({
+          id: String(item.id),
+          position: Number(item.position),
+          kind: String(item.kind),
+          title: String(item.title),
+          detail: item.detail === null ? null : String(item.detail),
+          targetRef: item.target_ref === null ? null : String(item.target_ref),
+          targetValue: item.target_value === null ? null : Number(item.target_value),
+          status: String(item.status),
+          completedAt: item.completed_at === null ? null : Number(item.completed_at),
+        })),
+      });
+    }
+
+    if (url.pathname === '/api/user/weekly/plan' && method === 'PATCH') {
+      const authUser = await getAuthenticatedUser(request, env);
+      if (!authUser) return jsonResp({ error: 'UNAUTHORIZED' }, 401);
+
+      const body = (await request.json().catch(() => null)) as { itemId?: unknown; status?: unknown } | null;
+      const itemId = String(body?.itemId ?? '').trim();
+      const status = String(body?.status ?? '').trim();
+
+      if (!itemId || !['pending', 'done', 'skipped'].includes(status)) {
+        return jsonResp({ error: 'INVALID_PLAN_UPDATE' }, 400);
+      }
+
+      const existing = await env.DB.prepare(
+        'SELECT id FROM weekly_plan_items WHERE id = ? AND user_id = ?',
+      )
+        .bind(itemId, authUser.id)
+        .first<{ id: string }>();
+      if (!existing) return jsonResp({ error: 'PLAN_ITEM_NOT_FOUND' }, 404);
+
+      await env.DB.prepare(
+        'UPDATE weekly_plan_items SET status = ?, completed_at = ? WHERE id = ? AND user_id = ?',
+      )
+        .bind(status, status === 'done' ? Date.now() : null, itemId, authUser.id)
+        .run();
+
+      return jsonResp({ ok: true, status });
+    }
+
     if (url.pathname === '/api/user/weekly/generate' && method === 'POST') {
       const authUser = await getAuthenticatedUser(request, env);
       if (!authUser) return jsonResp({ error: 'UNAUTHORIZED' }, 401);

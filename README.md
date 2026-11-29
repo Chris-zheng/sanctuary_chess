@@ -200,6 +200,24 @@ Known limits, stated plainly: the report reasons over statistics and opening lin
 evaluations, so its tactical claims are deliberately generic. Wiring generation into the weekly cron
 is a separate step from the manual endpoint — today the cron only ingests.
 
+### Reading reports
+
+`/report` is a separate entry point. `src/main.tsx` lazily imports the page only for that path, so
+opening a report loads the shell, React and ~10 kB of page code — not the ~1.1 MB engine bundle or
+the 17 MB of chess assets. (The app-wide stylesheet is still imported by the shell; splitting CSS per
+entry is a follow-up.)
+
+- `GET /api/user/weekly/reports` — the last 12 weeks (week, headline, model) plus
+  `generationEnabled`, so the page can hide the generate button when no key is configured.
+- `GET /api/user/weekly/report[?weekStart=…]` — facts, report and plan items for one week;
+  defaults to the latest.
+- `PATCH /api/user/weekly/plan` — `{ itemId, status }` with `pending | done | skipped`, scoped to
+  the signed-in user so an item id from another account cannot be touched.
+
+The page chrome is Chinese (matching the default locale); the report body follows
+`user_preferences.locale`. The plan checklist writes through immediately, which is what makes next
+week's follow-through measurable.
+
 ## Testing
 
 ```bash
@@ -275,9 +293,9 @@ Not implemented yet, in rough dependency order:
 2. **Generated analysis** — partially done: an LLM now narrates the weekly statistics and writes a
    plan. Still missing: engine-based evaluation (accuracy, blunders) computed server-side, which is
    what would let the report make tactical claims instead of only statistical ones.
-3. **Weekly report UI + delivery** — the report exists in the database and can be generated on
-   demand, but there is no page to read it, no history view, and no delivery channel (in-app or
-   email). The plan items also have no completion tracking UI yet.
+3. **Weekly report delivery** — the report and plan now have a page (`/report`) with history and
+   completion tracking. Still missing: pushing it to the user (email or notification) so they do not
+   have to remember to open it, and any analysis of whether plans get followed through.
 4. **Scheduled analysis** — the weekly cron currently only ingests games. Generation runs on the
    manual endpoint; scheduling it needs either sequential LLM calls inside `scheduled()` (risking
    the cron CPU budget at 10 users) or Queues/Durable Objects with one user per invocation.

@@ -654,6 +654,152 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
     }
   });
 
+  app.get('/api/user/weekly/reports', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.authUser!;
+      const rows = await d1.query<{
+        week_start: number;
+        created_at: number;
+        report_json: string;
+        model: string | null;
+        source: string;
+      }>(
+        `SELECT week_start, created_at, report_json, model, source
+           FROM weekly_reports
+          WHERE user_id = ?
+          ORDER BY week_start DESC
+          LIMIT 12`,
+        [user.id]
+      );
+
+      const reports = rows.results.map((row) => {
+        let headline = '';
+        try {
+          headline = String(JSON.parse(String(row.report_json))?.headline ?? '');
+        } catch {
+          headline = '';
+        }
+        return {
+          weekStart: Number(row.week_start),
+          createdAt: Number(row.created_at),
+          headline,
+          model: row.model,
+          source: String(row.source),
+        };
+      });
+
+      res.json({
+        reports,
+        generationEnabled: llmConfigFromEnv(process.env) !== null,
+      });
+    } catch {
+      res.status(500).json({ error: 'WEEKLY_LIST_FAILED' });
+    }
+  });
+
+  app.get('/api/user/weekly/report', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.authUser!;
+      const requested = Number(req.query?.weekStart);
+      const hasWeek = Number.isFinite(requested) && requested > 0;
+
+      const row = await d1.first<{
+        week_start: number;
+        created_at: number;
+        source: string;
+        facts_json: string;
+        report_json: string;
+        model: string | null;
+      }>(
+        hasWeek
+          ? `SELECT week_start, created_at, source, facts_json, report_json, model
+               FROM weekly_reports WHERE user_id = ? AND week_start = ?`
+          : `SELECT week_start, created_at, source, facts_json, report_json, model
+               FROM weekly_reports WHERE user_id = ?
+               ORDER BY week_start DESC LIMIT 1`,
+        hasWeek ? [user.id, Math.trunc(requested)] : [user.id]
+      );
+
+      if (!row) {
+        res.status(404).json({ error: 'REPORT_NOT_FOUND' });
+        return;
+      }
+
+      const items = await d1.query<{
+        id: string;
+        position: number;
+        kind: string;
+        title: string;
+        detail: string | null;
+        target_ref: string | null;
+        target_value: number | null;
+        status: string;
+        completed_at: number | null;
+      }>(
+        `SELECT id, position, kind, title, detail, target_ref, target_value, status, completed_at
+           FROM weekly_plan_items
+          WHERE user_id = ? AND week_start = ?
+          ORDER BY position ASC`,
+        [user.id, Number(row.week_start)]
+      );
+
+      res.json({
+        weekStart: Number(row.week_start),
+        createdAt: Number(row.created_at),
+        source: String(row.source),
+        model: row.model,
+        facts: JSON.parse(String(row.facts_json)),
+        report: JSON.parse(String(row.report_json)),
+        planItems: items.results.map((item) => ({
+          id: String(item.id),
+          position: Number(item.position),
+          kind: String(item.kind),
+          title: String(item.title),
+          detail: item.detail === null ? null : String(item.detail),
+          targetRef: item.target_ref === null ? null : String(item.target_ref),
+          targetValue: item.target_value === null ? null : Number(item.target_value),
+          status: String(item.status),
+          completedAt: item.completed_at === null ? null : Number(item.completed_at),
+        })),
+      });
+    } catch {
+      res.status(500).json({ error: 'WEEKLY_REPORT_FAILED' });
+    }
+  });
+
+  app.patch('/api/user/weekly/plan', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.authUser!;
+      const body = (req.body ?? {}) as { itemId?: unknown; status?: unknown };
+      const itemId = String(body.itemId ?? '').trim();
+      const status = String(body.status ?? '').trim();
+
+      if (!itemId || !['pending', 'done', 'skipped'].includes(status)) {
+        res.status(400).json({ error: 'INVALID_PLAN_UPDATE' });
+        return;
+      }
+
+      // Scope by user_id so an item id from another account cannot be touched.
+      const existing = await d1.first<{ id: string }>(
+        'SELECT id FROM weekly_plan_items WHERE id = ? AND user_id = ?',
+        [itemId, user.id]
+      );
+      if (!existing) {
+        res.status(404).json({ error: 'PLAN_ITEM_NOT_FOUND' });
+        return;
+      }
+
+      await d1.query(
+        'UPDATE weekly_plan_items SET status = ?, completed_at = ? WHERE id = ? AND user_id = ?',
+        [status, status === 'done' ? Date.now() : null, itemId, user.id]
+      );
+
+      res.json({ ok: true, status });
+    } catch {
+      res.status(500).json({ error: 'PLAN_UPDATE_FAILED' });
+    }
+  });
+
   app.patch('/api/user/profile', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.authUser!;
