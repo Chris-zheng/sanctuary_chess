@@ -3,6 +3,7 @@
  * Native Cloudflare D1 (env.DB) + Web Crypto PBKDF2 password hashing + SHA-256 session tokens.
  * Supports direct login/registration and optional Cloudflare Zero Trust Access header lookup.
  */
+import { ChessComError, fetchRecentGames } from '../shared/chesscom.ts';
 
 export interface Env {
   DB: D1Database;
@@ -193,6 +194,83 @@ async function rateLimitExceeded(
   } catch {
     return false;
   }
+}
+
+interface IngestSummary {
+  months: string[];
+  requests: number;
+  fetched: number;
+  inserted: number;
+  skipped: number;
+}
+
+/**
+ * Imports one player's recent chess.com games into `external_games`.
+ *
+ * Idempotent by construction: the table is keyed on (source, external_id) and the
+ * insert uses ON CONFLICT DO NOTHING, so a repeated or overlapping run adds nothing.
+ * Inserted counts come from a before/after COUNT rather than per-statement metadata,
+ * because D1's per-statement result shape differs from the local node:sqlite one.
+ */
+async function ingestChessComGames(
+  env: Env,
+  userId: string,
+  username: string,
+): Promise<IngestSummary> {
+  const stats = await env.DB.prepare(
+    `SELECT COUNT(*) AS n, MAX(end_time) AS last
+       FROM external_games
+      WHERE user_id = ? AND source = 'chesscom'`,
+  )
+    .bind(userId)
+    .first<{ n: number; last: number | null }>();
+
+  const before = Number(stats?.n ?? 0);
+
+  const result = await fetchRecentGames(fetch, username, {
+    now: new Date(),
+    lastSyncedEndTimeMs: stats?.last ?? null,
+  });
+
+  const ingestedAt = Date.now();
+  for (const game of result.games) {
+    await env.DB.prepare(
+      `INSERT INTO external_games
+         (source, external_id, user_id, end_time, time_class, player_color, result,
+          player_rating, opponent_rating, pgn, ingested_at)
+       VALUES ('chesscom', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(source, external_id) DO NOTHING`,
+    )
+      .bind(
+        game.externalId,
+        userId,
+        game.endTime,
+        game.timeClass,
+        game.playerColor,
+        game.result,
+        game.playerRating,
+        game.opponentRating,
+        game.pgn,
+        ingestedAt,
+      )
+      .run();
+  }
+
+  const afterRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM external_games WHERE user_id = ? AND source = 'chesscom'`,
+  )
+    .bind(userId)
+    .first<{ n: number }>();
+
+  const inserted = Number(afterRow?.n ?? 0) - before;
+
+  return {
+    months: result.months,
+    requests: result.requestCount,
+    fetched: result.games.length,
+    inserted,
+    skipped: result.games.length - inserted,
+  };
 }
 
 export default {
@@ -478,6 +556,59 @@ export default {
       return jsonResp({ ok: true, chessComUsername });
     }
 
+    if (url.pathname === '/api/user/chesscom/sync' && method === 'POST') {
+      const authUser = await getAuthenticatedUser(request, env);
+      if (!authUser) return jsonResp({ error: 'UNAUTHORIZED' }, 401);
+
+      const username = authUser.chessComUsername.trim().toLowerCase();
+      if (!username) return jsonResp({ error: 'CHESSCOM_USERNAME_MISSING' }, 400);
+
+      try {
+        const summary = await ingestChessComGames(env, authUser.id, username);
+        return jsonResp({ ok: true, username, ...summary });
+      } catch (err) {
+        if (err instanceof ChessComError) {
+          if (err.code === 'not_found') return jsonResp({ error: 'CHESSCOM_USER_NOT_FOUND' }, 404);
+          if (err.code === 'rate_limited') return jsonResp({ error: 'CHESSCOM_RATE_LIMITED' }, 429);
+          return jsonResp({ error: 'CHESSCOM_UPSTREAM_ERROR' }, 502);
+        }
+        return jsonResp({ error: 'CHESSCOM_SYNC_FAILED' }, 500);
+      }
+    }
+
     return jsonResp({ error: 'NOT_FOUND' }, 404);
+  },
+
+  /**
+   * Weekly fan-out: import games for every enabled player, one at a time.
+   *
+   * Ingestion only — analysis is a separate job. Keeping them apart means a slow or
+   * failing model call can never stop data from accumulating, and this handler stays
+   * far inside the cron CPU budget (a couple of HTTP requests per user).
+   */
+  async scheduled(_controller: unknown, env: Env): Promise<void> {
+    const rows = await env.DB.prepare(
+      `SELECT u.id, u.chesscom_username
+         FROM users u
+         LEFT JOIN user_preferences p ON p.user_id = u.id
+        WHERE u.chesscom_username != ''
+          AND COALESCE(p.weekly_report_enabled, 1) = 1
+        ORDER BY u.created_at ASC
+        LIMIT 25`,
+    ).all<{ id: string; chesscom_username: string }>();
+
+    for (const row of rows.results) {
+      try {
+        const summary = await ingestChessComGames(env, row.id, row.chesscom_username.trim().toLowerCase());
+        console.log(
+          `[weekly-ingest] user=${row.id} fetched=${summary.fetched} inserted=${summary.inserted} months=${summary.months.join(',')}`,
+        );
+      } catch (err) {
+        // One player's failure must not abort the rest of the fan-out.
+        console.error(
+          `[weekly-ingest] user=${row.id} failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
   },
 };

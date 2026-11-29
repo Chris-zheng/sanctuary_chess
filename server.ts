@@ -9,6 +9,7 @@ import type { Express, NextFunction, Request, Response } from 'express';
 import { D1Client } from './server/d1Client.ts';
 import { createRateLimiters, rateLimitOptionsFromEnv } from './server/rateLimit.ts';
 import type { RateLimitOptions } from './server/rateLimit.ts';
+import { ChessComError, fetchRecentGames } from './shared/chesscom.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -491,6 +492,87 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'SAVE_COACH_FAILED' });
+    }
+  });
+
+  app.post('/api/user/chesscom/sync', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.authUser!;
+      // Always the stored username, never a client-supplied one: the request must
+      // not be able to make us fetch an arbitrary account.
+      const username = String(user.chessComUsername || '')
+        .trim()
+        .toLowerCase();
+      if (!username) {
+        res.status(400).json({ error: 'CHESSCOM_USERNAME_MISSING' });
+        return;
+      }
+
+      const stats = await d1.first<{ n: number; last: number | null }>(
+        `SELECT COUNT(*) AS n, MAX(end_time) AS last
+           FROM external_games
+          WHERE user_id = ? AND source = 'chesscom'`,
+        [user.id]
+      );
+      const before = Number(stats?.n ?? 0);
+
+      const result = await fetchRecentGames(fetch, username, {
+        now: new Date(),
+        lastSyncedEndTimeMs: stats?.last ?? null,
+      });
+
+      const ingestedAt = Date.now();
+      for (const game of result.games) {
+        await d1.query(
+          `INSERT INTO external_games
+             (source, external_id, user_id, end_time, time_class, player_color, result,
+              player_rating, opponent_rating, pgn, ingested_at)
+           VALUES ('chesscom', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(source, external_id) DO NOTHING`,
+          [
+            game.externalId,
+            user.id,
+            game.endTime,
+            game.timeClass,
+            game.playerColor,
+            game.result,
+            game.playerRating,
+            game.opponentRating,
+            game.pgn,
+            ingestedAt,
+          ]
+        );
+      }
+
+      const afterRow = await d1.first<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM external_games WHERE user_id = ? AND source = 'chesscom'`,
+        [user.id]
+      );
+      const inserted = Number(afterRow?.n ?? 0) - before;
+
+      res.json({
+        ok: true,
+        username,
+        months: result.months,
+        requests: result.requestCount,
+        fetched: result.games.length,
+        inserted,
+        skipped: result.games.length - inserted,
+      });
+    } catch (err) {
+      if (err instanceof ChessComError) {
+        if (err.code === 'not_found') {
+          res.status(404).json({ error: 'CHESSCOM_USER_NOT_FOUND' });
+          return;
+        }
+        if (err.code === 'rate_limited') {
+          res.status(429).json({ error: 'CHESSCOM_RATE_LIMITED' });
+          return;
+        }
+        res.status(502).json({ error: 'CHESSCOM_UPSTREAM_ERROR' });
+        return;
+      }
+      res.status(500).json({ error: 'CHESSCOM_SYNC_FAILED' });
     }
   });
 

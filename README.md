@@ -140,6 +140,31 @@ Caveats worth knowing:
   for the window. At this user count that is a better failure mode than unlimited guessing, but it
   is a deliberate trade-off.
 
+## Weekly chess.com ingestion
+
+`POST /api/user/chesscom/sync` imports the signed-in player's recent chess.com games into
+`external_games`. It uses the username stored on the profile (never one supplied in the request),
+so a caller cannot make the server fetch an arbitrary account.
+
+- **Window.** The first sync fetches the last two monthly archives; later syncs start at the month
+  of the most recent stored game. The window is clamped to 12 months so a stale or clock-skewed
+  timestamp cannot fan out into an unbounded loop.
+- **Idempotent.** Rows are keyed on `(source, external_id)` and inserted with
+  `ON CONFLICT DO NOTHING`, so re-running a sync — or overlapping with the cron — adds nothing.
+  The response reports `fetched` / `inserted` / `skipped` for the batch.
+- **Filtered.** Non-standard variants (`rules != "chess"`), games that do not include the player,
+  and games without a PGN are skipped.
+- **User-Agent.** Requests carry `SanctuaryChess/0.1 (+repo)`; chess.com answers `403` without it.
+  See [scripts/ua-spike](scripts/ua-spike).
+- **Errors map to** `400 CHESSCOM_USERNAME_MISSING`, `404 CHESSCOM_USER_NOT_FOUND`,
+  `429 CHESSCOM_RATE_LIMITED`, `502 CHESSCOM_UPSTREAM_ERROR`.
+
+The Worker additionally runs `scheduled()` on the cron in `wrangler.toml`
+(`0 18 * * 0`, i.e. Monday 02:00 in Asia/Shanghai) and imports games for up to 25 enabled players,
+one at a time. One player's failure is logged and does not abort the rest. This job **only
+ingests** — analysis and report generation are deliberately separate, so a slow or failing model
+call can never stop data from accumulating.
+
 ## Testing
 
 ```bash
@@ -154,6 +179,10 @@ npm test
 - `test/schema.test.mjs` applies `cloudflare/schema.sql` from scratch and pins its integrity rules
   (status enum, one report per user/week, cascading deletes, idempotent re-ingest).
 - `test/rate-limit.test.mjs` exercises the Express limiter with tiny thresholds.
+- `test/chesscom.test.mjs` covers month planning, result derivation, variant filtering and upstream
+  error mapping.
+- `test/chesscom-sync.test.mjs` drives the sync endpoint end to end with `globalThis.fetch` swapped
+  for a chess.com stub (dedupe, stored row shape, 404/429/502 paths, User-Agent on the wire).
 
 Tests deliberately assert behaviour (HTTP requests/responses) rather than UI structure, so
 interface refactors do not break them.
@@ -199,9 +228,10 @@ endpoint returns `200`; with no header it returns `403`. Any ingestion code must
 
 Not implemented yet, in rough dependency order:
 
-1. **Server-side chess.com ingestion** — today `src/ai/chessComCoach.ts` fetches the public
-   chess.com archives *in the browser* and caches them in `localStorage`. Weekly automation needs a
-   Worker cron trigger writing games into D1.
+1. ~~**Server-side chess.com ingestion**~~ — done: `shared/chesscom.ts`, `POST
+   /api/user/chesscom/sync`, and a weekly Worker cron writing games into D1. Still open: the in-app
+   coach (`src/ai/chessComCoach.ts`) fetches its own copy in the browser for interactive use, so
+   the same games exist in two places for now.
 2. **Generated analysis** — current "AI" analysis is Stockfish evaluation plus hand-written
    heuristics (`postGameAnalyzer.ts`, `chessComCoach.ts`). An LLM pass over the evaluated games is
    what turns numbers into a readable diagnosis.

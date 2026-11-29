@@ -29,3 +29,8 @@ simple = { limit = 10, period = 60 }
 name = "API_RATE_LIMITER"
 namespace_id = "1002"
 simple = { limit = 120, period = 60 }
+
+# Weekly chess.com import. 18:00 UTC Sunday == 02:00 Monday in Asia/Shanghai.
+# The handler only ingests games; analysis/report generation is a separate job.
+[triggers]
+crons = ["0 18 * * 0"]
