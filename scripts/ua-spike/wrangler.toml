@@ -1,0 +1,6 @@
+# Local-only config for the User-Agent spike worker. Not deployed.
+name = "ua-spike"
+main = "index.ts"
+compatibility_date = "2026-01-01"
+
+# Keep this worker isolated from the real project's assets/D1 bindings.

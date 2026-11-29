@@ -90,10 +90,24 @@ development and self-hosting, and the Cloudflare Worker for production. `server/
 
 ### Data model
 
-`users`, `sessions`, `match_records`, `unlocked_badges`, `coach_reports` — see
-[`cloudflare/schema.sql`](cloudflare/schema.sql). Sessions are SHA-256-hashed bearer tokens, also
-set as an `HttpOnly` cookie; passwords are scrypt (Express) or PBKDF2 (Worker). Mutating `/api`
-routes require a CSRF signal (`X-Requested-With: WizardChess` or a same-origin `Origin`).
+[`cloudflare/schema.sql`](cloudflare/schema.sql) is the single source of truth: wrangler applies it
+to D1 and `server/d1Client.ts` executes the same file onto `node:sqlite`, so the two runtimes cannot
+drift. Tables:
+
+| Table | Purpose |
+| --- | --- |
+| `users`, `sessions` | accounts and SHA-256-hashed session tokens |
+| `user_preferences` | timezone, weekly-report opt-in, training days per week |
+| `match_records` | games played on this site (JSON payload per game) |
+| `external_games` | imported chess.com games, keyed by `(source, external_id)` for idempotent re-ingest |
+| `weekly_runs` | one row per user/week: the pipeline's idempotency key and status |
+| `weekly_reports` | generated report history (`facts_json` inputs + `report_json` output) |
+| `weekly_plan_items` | the actionable items of a report, with completion tracking |
+| `unlocked_badges`, `coach_reports` | trophy wall, and the legacy one-shot coach cache |
+
+Sessions are SHA-256-hashed bearer tokens, also set as an `HttpOnly` cookie; passwords are scrypt
+(Express) or PBKDF2 (Worker). Mutating `/api` routes require a CSRF signal
+(`X-Requested-With: WizardChess` or a same-origin `Origin`).
 
 ## Testing
 
@@ -127,8 +141,14 @@ npm run build
 npx wrangler deploy
 ```
 
-`wrangler` is not a declared dependency; `npx` fetches it on demand. For local Worker testing use
-`npx wrangler dev` (it reads `.dev.vars`, which is gitignored).
+`wrangler` is pinned in `devDependencies`, so `npx wrangler` uses the repo's version. For local
+Worker testing use `npx wrangler dev` (it reads `.dev.vars`, which is gitignored).
+
+**chess.com requires a `User-Agent`.** Without one the API answers `403`, and the Workers runtime
+sends none by default. Setting it explicitly works and is verified by
+[`scripts/ua-spike`](scripts/ua-spike): with
+`User-Agent: SanctuaryChess/0.1 (+https://github.com/Chris-zheng/sanctuary_chess)` the archives
+endpoint returns `200`; with no header it returns `403`. Any ingestion code must set that header.
 
 ## Roadmap
 

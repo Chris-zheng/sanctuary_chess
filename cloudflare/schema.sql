@@ -1,6 +1,25 @@
--- Cloudflare D1 SQLite Schema for Wizard Chess 3D User Accounts & Persistent Records
--- Deploy with: npx wrangler d1 execute wizard-chess-db --file=cloudflare/schema.sql
+-- Sanctuary Chess — Cloudflare D1 schema.
+--
+-- This file is the single source of truth for both runtimes:
+--   * production/Worker: applied to D1 with
+--       npx wrangler d1 execute wizard-chess-db --remote --file=cloudflare/schema.sql
+--   * local/dev/test: parsed and executed by server/d1Client.ts onto node:sqlite.
+--
+-- Conventions
+--   * Every timestamp is epoch milliseconds in UTC.
+--   * `week_start` is the Monday 00:00 of the user's local week (per
+--     user_preferences.timezone) expressed as epoch ms, so a report window is
+--     [week_start, week_start + 7 days).
+--   * Foreign keys use ON DELETE CASCADE so deleting a user removes their games,
+--     runs, reports and plan items in one statement.
+--
+-- There is no migration runner yet: `CREATE TABLE IF NOT EXISTS` will not add
+-- columns to an existing table. Changing an existing table requires an explicit
+-- `ALTER TABLE` here (idempotency is the author's responsibility) — see README.
 
+-- ---------------------------------------------------------------------------
+-- Accounts
+-- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -18,10 +37,26 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at INTEGER NOT NULL,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
-
 CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 
+-- Per-user settings the weekly pipeline needs. Kept separate from `users` so the
+-- ingest code can read it without touching the credential row.
+CREATE TABLE IF NOT EXISTS user_preferences (
+  user_id TEXT PRIMARY KEY,
+  -- IANA zone; decides which local Monday starts a reporting week.
+  timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+  -- 1 = include this user in the weekly cron fan-out.
+  weekly_report_enabled INTEGER NOT NULL DEFAULT 1,
+  -- How many training days next week's plan should fill.
+  training_days_per_week INTEGER NOT NULL DEFAULT 3,
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+-- ---------------------------------------------------------------------------
+-- Games played on this site
+-- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS match_records (
   id TEXT NOT NULL,
   user_id TEXT NOT NULL,
@@ -33,9 +68,103 @@ CREATE TABLE IF NOT EXISTS match_records (
   PRIMARY KEY (user_id, id),
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
-
 CREATE INDEX IF NOT EXISTS idx_match_records_user_ts ON match_records(user_id, timestamp DESC);
 
+-- ---------------------------------------------------------------------------
+-- Games imported from chess.com
+-- ---------------------------------------------------------------------------
+-- One row per imported game. Primary key is (source, external_id) rather than a
+-- synthetic id so re-running an ingest is idempotent: INSERT ... ON CONFLICT DO
+-- NOTHING dedupes on chess.com's stable game uuid.
+CREATE TABLE IF NOT EXISTS external_games (
+  source TEXT NOT NULL,             -- 'chesscom'
+  external_id TEXT NOT NULL,        -- chess.com game uuid
+  user_id TEXT NOT NULL,
+  end_time INTEGER NOT NULL,
+  time_class TEXT NOT NULL,         -- bullet | blitz | rapid | daily
+  player_color TEXT NOT NULL,       -- white | black
+  result TEXT NOT NULL,             -- win | loss | draw
+  player_rating INTEGER,
+  opponent_rating INTEGER,
+  -- Raw PGN. Needed later for openings/clock reconstruction, so it is stored
+  -- rather than only a derived summary.
+  pgn TEXT NOT NULL,
+  ingested_at INTEGER NOT NULL,
+  PRIMARY KEY (source, external_id),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_external_games_user_end
+  ON external_games(user_id, end_time DESC);
+
+-- ---------------------------------------------------------------------------
+-- Weekly pipeline
+-- ---------------------------------------------------------------------------
+-- One row per (user, week) is the idempotency key for the cron/queue fan-out and
+-- the report generator. status transitions:
+--   queued -> fetching -> analyzing -> delivered
+--   any    -> failed (attempts incremented; an operator or a retry can requeue)
+CREATE TABLE IF NOT EXISTS weekly_runs (
+  user_id TEXT NOT NULL,
+  week_start INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued'
+    CHECK (status IN ('queued', 'fetching', 'analyzing', 'delivered', 'failed')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, week_start),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_weekly_runs_status ON weekly_runs(status, updated_at);
+
+-- Generated report. `facts_json` is the deterministic evidence bundle (numbers the
+-- model was given), `report_json` is the model's structured output. Keeping both
+-- lets you re-render or re-grade a report without re-running analysis, and lets a
+-- prompt/model change be measured against the same inputs.
+CREATE TABLE IF NOT EXISTS weekly_reports (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  week_start INTEGER NOT NULL,
+  source TEXT NOT NULL,             -- chesscom | platform | both
+  facts_json TEXT NOT NULL,
+  report_json TEXT NOT NULL,
+  model TEXT,
+  prompt_version TEXT,
+  tokens_in INTEGER,
+  tokens_out INTEGER,
+  created_at INTEGER NOT NULL,
+  UNIQUE (user_id, week_start),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_weekly_reports_user_week
+  ON weekly_reports(user_id, week_start DESC);
+
+-- Actionable items extracted from a report. Separate from report_json so next
+-- week's run can measure completion instead of re-parsing prose.
+CREATE TABLE IF NOT EXISTS weekly_plan_items (
+  id TEXT PRIMARY KEY,
+  report_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  week_start INTEGER NOT NULL,
+  position INTEGER NOT NULL,        -- display order within the plan
+  kind TEXT NOT NULL,               -- drill | opening | puzzle | game | study
+  title TEXT NOT NULL,
+  detail TEXT,
+  -- Pointer into existing app data: ENDGAME_DRILLS id, opening name, Elo target.
+  target_ref TEXT,
+  target_value INTEGER,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'done', 'skipped')),
+  completed_at INTEGER,
+  FOREIGN KEY (report_id) REFERENCES weekly_reports(id) ON DELETE CASCADE,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_plan_items_user_week
+  ON weekly_plan_items(user_id, week_start);
+
+-- ---------------------------------------------------------------------------
+-- Badges + legacy one-shot coach cache
+-- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS unlocked_badges (
   user_id TEXT NOT NULL,
   badge_id TEXT NOT NULL,
@@ -45,6 +174,8 @@ CREATE TABLE IF NOT EXISTS unlocked_badges (
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+-- Legacy: single row per user, overwritten by the in-browser coach. Superseded by
+-- weekly_reports; keep until the client stops calling /api/user/coach-report.
 CREATE TABLE IF NOT EXISTS coach_reports (
   user_id TEXT PRIMARY KEY,
   chesscom_username TEXT NOT NULL,

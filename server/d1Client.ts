@@ -9,53 +9,64 @@ export interface D1QueryResult<T = Record<string, unknown>> {
   success: boolean;
 }
 
-const SCHEMA_STATEMENTS: string[] = [
-  `CREATE TABLE IF NOT EXISTS users (
-    id TEXT PRIMARY KEY,
-    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    password_hash TEXT NOT NULL,
-    chesscom_username TEXT DEFAULT '',
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS sessions (
-    token_hash TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    expires_at INTEGER NOT NULL,
-    created_at INTEGER NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)`,
-  `CREATE TABLE IF NOT EXISTS match_records (
-    id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    timestamp INTEGER NOT NULL,
-    result TEXT NOT NULL,
-    player_color TEXT NOT NULL,
-    ai_elo INTEGER NOT NULL,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (user_id, id),
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_match_records_user_ts ON match_records(user_id, timestamp DESC)`,
-  `CREATE TABLE IF NOT EXISTS unlocked_badges (
-    user_id TEXT NOT NULL,
-    badge_id TEXT NOT NULL,
-    unlocked_at INTEGER NOT NULL,
-    elo INTEGER NOT NULL,
-    PRIMARY KEY (user_id, badge_id),
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-  )`,
-  `CREATE TABLE IF NOT EXISTS coach_reports (
-    user_id TEXT PRIMARY KEY,
-    chesscom_username TEXT NOT NULL,
-    updated_at INTEGER NOT NULL,
-    report_json TEXT NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-  )`,
-];
+/**
+ * `cloudflare/schema.sql` is the single source of truth for both runtimes: wrangler
+ * applies it to D1, and this module executes the same file onto node:sqlite, so local
+ * development, tests and production can never drift apart.
+ */
+const SCHEMA_FILE = new URL('../cloudflare/schema.sql', import.meta.url);
+
+/**
+ * Splits a SQL script into individual statements. `--` line comments and single-quoted
+ * string literals are respected, so a semicolon inside either cannot split a statement
+ * early.
+ */
+export function splitSqlStatements(script: string): string[] {
+  const statements: string[] = [];
+  let current = '';
+  let inString = false;
+  let inLineComment = false;
+
+  for (let i = 0; i < script.length; i += 1) {
+    const ch = script[i];
+    const next = script[i + 1];
+
+    if (inLineComment) {
+      if (ch === '\n') {
+        inLineComment = false;
+        current += ch;
+      }
+      continue;
+    }
+
+    if (!inString && ch === '-' && next === '-') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "'") {
+      inString = !inString;
+    }
+
+    if (ch === ';' && !inString) {
+      const statement = current.trim();
+      if (statement) statements.push(statement);
+      current = '';
+      continue;
+    }
+
+    current += ch;
+  }
+
+  const trailing = current.trim();
+  if (trailing) statements.push(trailing);
+  return statements;
+}
+
+function readSchemaStatements(): string[] {
+  return splitSqlStatements(fs.readFileSync(SCHEMA_FILE, 'utf8'));
+}
 
 const ID_PATTERN = /^[a-fA-F0-9-]{16,64}$/;
 
@@ -109,8 +120,8 @@ export class D1Client {
 
   public async ensureSchema(): Promise<void> {
     if (this.schemaReady) return;
-    for (const stmt of SCHEMA_STATEMENTS) {
-      await this.query(stmt, []);
+    for (const statement of readSchemaStatements()) {
+      await this.query(statement, []);
     }
     this.schemaReady = true;
   }
