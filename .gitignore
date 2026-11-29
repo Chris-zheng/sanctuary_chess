@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.*
+
+# Build output
+dist/
+dist-ssr/
+*.local
+
+# Local Cloudflare / Wrangler state
+.wrangler/
+.dev.vars
+
+# Local SQLite database written by server/d1Client.ts.
+# This holds real user rows (emails, password hashes, match history) — never commit it.
+.data/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Logs and OS cruft
+*.log
+npm-debug.log*
+yarn-error.log*
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.tsbuildinfo
+
+# Test / coverage output
+coverage/
+
+# Agent scratch artifacts
+.dsh-evidence*/

@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import express, { Request, Response, NextFunction } from 'express';
+import { pathToFileURL } from 'node:url';
+import express from 'express';
+// `import type` is required here: Node's native TypeScript type-stripping cannot
+// elide a type imported as a value, and `express` is CommonJS, so a plain named
+// import throws `SyntaxError: Named export 'NextFunction' not found` at startup.
+import type { Express, NextFunction, Request, Response } from 'express';
 import { D1Client } from './server/d1Client.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -87,7 +92,16 @@ function verifyCsrf(req: Request): boolean {
   }
 }
 
-async function startServer() {
+export interface WizardChessApp {
+  app: Express;
+  d1: D1Client;
+}
+
+/**
+ * Builds the Express (and, in dev, Vite middleware) app without binding a port.
+ * `node server.ts` calls this and listens; tests import it directly and listen on port 0.
+ */
+export async function createServerApp(): Promise<WizardChessApp> {
   const d1 = new D1Client();
   await d1.ensureSchema();
 
@@ -464,6 +478,11 @@ async function startServer() {
     }
   });
 
+  // Unknown /api/* must answer with JSON, never with the SPA shell.
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'NOT_FOUND' });
+  });
+
   // --- Frontend Serving (Vite Dev Middleware or Static Dist) ---
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
@@ -475,19 +494,31 @@ async function startServer() {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    // Express 5 rejects the bare '*' wildcard ("Missing parameter name at index 1"),
+    // which crashed production startup. A RegExp path works on Express 4 and 5.
+    app.get(/.*/, (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(
-      `[Wizard Chess Server] listening on http://0.0.0.0:${PORT} (DB: ${d1.mode})`
-    );
-  });
+  return { app, d1 };
 }
 
-startServer().catch((err) => {
-  console.error('[Wizard Chess Server] startup error:', err);
-  process.exit(1);
-});
+const invokedDirectly =
+  typeof process.argv[1] === 'string' &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (invokedDirectly) {
+  createServerApp()
+    .then(({ app, d1 }) => {
+      app.listen(PORT, '0.0.0.0', () => {
+        console.log(
+          `[Wizard Chess Server] listening on http://0.0.0.0:${PORT} (DB: ${d1.mode})`
+        );
+      });
+    })
+    .catch((err) => {
+      console.error('[Wizard Chess Server] startup error:', err);
+      process.exit(1);
+    });
+}

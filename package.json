@@ -4,14 +4,18 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "predev": "[ -d node_modules/.bin ] || bun install || npm install",
-    "dev": "tsx server.ts",
+    "predev": "node scripts/ensure-deps.mjs",
+    "dev": "node --watch server.ts",
     "start": "node server.ts",
-    "prebuild": "[ -d node_modules/.bin ] || bun install || npm install",
+    "prebuild": "node scripts/ensure-deps.mjs",
     "build": "vite build",
-    "prelint": "[ -d node_modules/.bin ] || bun install || npm install",
+    "prelint": "node scripts/ensure-deps.mjs",
     "lint": "tsc --noEmit",
+    "test": "node --test",
     "preview": "vite preview"
+  },
+  "engines": {
+    "node": ">=24.0.0"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

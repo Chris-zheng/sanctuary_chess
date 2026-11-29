@@ -1,0 +1,267 @@
+// End-to-end tests for the Express server: they boot the real app (no mocks) on an
+// ephemeral port against a throwaway SQLite directory, then exercise the HTTP API
+// exactly as the browser client does.
+//
+// This replaces the previous static string-matching test, which asserted that
+// specific ids existed in src/App.tsx. That test encoded UI structure rather than
+// behavior, so it broke on every redesign without catching a single real defect.
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+// The app reads these at module load, so configure them before importing it.
+const dataDir = await mkdtemp(path.join(tmpdir(), 'wizard-chess-test-'));
+process.env.WIZARD_CHESS_DATA_DIR = dataDir;
+process.env.NODE_ENV = 'production'; // skip Vite middleware; these tests only call /api
+delete process.env.CLOUDFLARE_ACCOUNT_ID;
+delete process.env.CLOUDFLARE_API_TOKEN;
+delete process.env.CLOUDFLARE_D1_DATABASE_ID;
+
+const { createServerApp } = await import('../server.ts');
+
+let server;
+let baseUrl;
+let d1;
+
+before(async () => {
+  const created = await createServerApp();
+  d1 = created.d1;
+  server = created.app.listen(0, '127.0.0.1');
+  await new Promise((resolve, reject) => {
+    server.once('listening', resolve);
+    server.once('error', reject);
+  });
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(async () => {
+  if (server) {
+    await new Promise((resolve) => server.close(resolve));
+  }
+  // Close SQLite first: Windows keeps the WAL/SHM files locked while the handle is open.
+  d1?.close();
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+const CSRF = { 'x-requested-with': 'WizardChess' };
+
+async function api(pathname, { method = 'GET', body, token, csrf = true } = {}) {
+  const headers = csrf ? { ...CSRF } : {};
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (token) headers.authorization = `Bearer ${token}`;
+
+  const res = await fetch(`${baseUrl}${pathname}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    // leave json null; callers assert on status/text for non-JSON responses
+  }
+  return { status: res.status, json, text };
+}
+
+let sequence = 0;
+
+/** Registers a fresh account and returns its raw session token + user record. */
+async function registerUser(overrides = {}) {
+  sequence += 1;
+  const username = overrides.username ?? `player_${Date.now().toString(36)}_${sequence}`;
+  const res = await api('/api/auth/register', {
+    method: 'POST',
+    body: {
+      username,
+      email: `${username}@example.com`,
+      password: 'correct-horse-9',
+      ...overrides,
+    },
+  });
+  assert.equal(res.status, 201, `registration failed: ${res.text}`);
+  return { token: res.json.sessionToken, user: res.json.user, provider: res.json.provider };
+}
+
+test('anonymous /api/auth/me reports the local SQLite provider', async () => {
+  const res = await api('/api/auth/me');
+  assert.equal(res.status, 200);
+  assert.equal(res.json.authenticated, false);
+  assert.equal(res.json.user, null);
+  assert.equal(res.json.provider, 'local_d1_sqlite');
+});
+
+test('registration issues a session token and rejects duplicates', async () => {
+  const { token, user, provider } = await registerUser();
+  assert.equal(provider, 'local_d1_sqlite');
+  assert.equal(typeof token, 'string');
+  assert.equal(token.length, 64, 'session token should be 32 random bytes as hex');
+  assert.equal(user.username.startsWith('player_'), true);
+
+  const duplicate = await api('/api/auth/register', {
+    method: 'POST',
+    body: { username: user.username, email: 'other@example.com', password: 'correct-horse-9' },
+  });
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.json.error, 'ACCOUNT_EXISTS');
+});
+
+test('registration validates username, email and password strength', async () => {
+  const cases = [
+    [{ username: 'ab', email: 'a@b.co', password: 'correct-horse-9' }, 'INVALID_USERNAME'],
+    [{ username: 'valid_name', email: 'not-an-email', password: 'correct-horse-9' }, 'INVALID_EMAIL'],
+    [{ username: 'valid_name', email: 'a@b.co', password: 'short' }, 'WEAK_PASSWORD'],
+    [{ username: 'valid_name', email: 'a@b.co', password: 'correct-horse-9', chessComUsername: 'x' }, 'INVALID_CHESSCOM_USERNAME'],
+  ];
+
+  for (const [body, expectedError] of cases) {
+    const res = await api('/api/auth/register', { method: 'POST', body });
+    assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(body)}`);
+    assert.equal(res.json.error, expectedError);
+  }
+});
+
+test('mutating routes reject requests without a CSRF signal', async () => {
+  const res = await api('/api/auth/register', {
+    method: 'POST',
+    csrf: false,
+    body: { username: 'no_csrf', email: 'no_csrf@example.com', password: 'correct-horse-9' },
+  });
+  assert.equal(res.status, 403);
+  assert.equal(res.json.error, 'CSRF_CHECK_FAILED');
+});
+
+test('protected routes reject missing and unknown session tokens', async () => {
+  const anonymous = await api('/api/user/sync');
+  assert.equal(anonymous.status, 401);
+  assert.equal(anonymous.json.error, 'UNAUTHORIZED');
+
+  const bogus = await api('/api/user/sync', { token: 'a'.repeat(64) });
+  assert.equal(bogus.status, 401);
+});
+
+test('login accepts the right password and rejects the wrong one', async () => {
+  const { user } = await registerUser();
+
+  const wrong = await api('/api/auth/login', {
+    method: 'POST',
+    body: { identifier: user.username, password: 'not-the-password' },
+  });
+  assert.equal(wrong.status, 401);
+  assert.equal(wrong.json.error, 'INVALID_CREDENTIALS');
+
+  const ok = await api('/api/auth/login', {
+    method: 'POST',
+    body: { identifier: user.username, password: 'correct-horse-9' },
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.user.id, user.id);
+  assert.equal(typeof ok.json.sessionToken, 'string');
+});
+
+test('match history round-trips and comes back newest first', async () => {
+  const { token } = await registerUser();
+
+  const saved = await api('/api/user/matches', {
+    method: 'POST',
+    token,
+    body: {
+      matches: [
+        { id: 'm1', timestamp: 1_700_000_000_000, result: 'win', playerColor: 'white', aiElo: 1200, moves: ['e4'], pgn: '1. e4' },
+        { id: 'm2', timestamp: 1_700_000_100_000, result: 'loss', playerColor: 'black', aiElo: 1500, moves: ['d4'] },
+      ],
+    },
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.json.saved, 2);
+
+  const sync = await api('/api/user/sync', { token });
+  assert.equal(sync.status, 200);
+  assert.equal(sync.json.matches.length, 2);
+  assert.deepEqual(
+    sync.json.matches.map((m) => m.id),
+    ['m2', 'm1']
+  );
+  assert.deepEqual(sync.json.matches[1].moves, ['e4']);
+});
+
+test('match payloads without a usable id are ignored instead of 500ing', async () => {
+  const { token } = await registerUser();
+
+  const res = await api('/api/user/matches', {
+    method: 'POST',
+    token,
+    body: { matches: [{ timestamp: 1 }, { id: 'ok', timestamp: 2 }, null] },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.saved, 1);
+});
+
+test('badges and the coach report are persisted and returned by sync', async () => {
+  const { token } = await registerUser();
+
+  const badges = await api('/api/user/badges', {
+    method: 'POST',
+    token,
+    body: { badges: [{ id: 'first_blood', unlockedAt: 1_700_000_000_000, elo: 1200 }] },
+  });
+  assert.equal(badges.status, 200);
+
+  const report = await api('/api/user/coach-report', {
+    method: 'POST',
+    token,
+    body: { report: { username: 'hikaru', games: 3, accuracy: 91 } },
+  });
+  assert.equal(report.status, 200);
+
+  const sync = await api('/api/user/sync', { token });
+  assert.equal(sync.json.badges.length, 1);
+  assert.equal(sync.json.badges[0].id, 'first_blood');
+  assert.equal(sync.json.coachReport.username, 'hikaru');
+
+  const invalid = await api('/api/user/coach-report', { method: 'POST', token, body: {} });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.json.error, 'INVALID_REPORT');
+});
+
+test('profile updates validate and normalise the chess.com username', async () => {
+  const { token } = await registerUser();
+
+  const invalid = await api('/api/user/profile', {
+    method: 'PATCH',
+    token,
+    body: { chessComUsername: 'x' },
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.json.error, 'INVALID_CHESSCOM_USERNAME');
+
+  const ok = await api('/api/user/profile', {
+    method: 'PATCH',
+    token,
+    body: { chessComUsername: 'Hikaru' },
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.chessComUsername, 'hikaru');
+
+  const sync = await api('/api/user/sync', { token });
+  assert.equal(sync.json.user.chessComUsername, 'hikaru');
+});
+
+test('logout invalidates the session token', async () => {
+  const { token } = await registerUser();
+
+  const out = await api('/api/auth/logout', { method: 'POST', token });
+  assert.equal(out.status, 200);
+
+  const after = await api('/api/user/sync', { token });
+  assert.equal(after.status, 401);
+});
+
+test('unknown API routes answer with JSON 404 instead of the SPA shell', async () => {
+  const res = await api('/api/does-not-exist');
+  assert.equal(res.status, 404);
+  assert.equal(res.json.error, 'NOT_FOUND');
+});

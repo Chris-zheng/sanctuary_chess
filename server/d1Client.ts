@@ -88,13 +88,23 @@ export class D1Client {
       this.cfAccountId = '';
       this.cfApiToken = '';
       this.cfDatabaseId = '';
-      const dataDir = path.resolve(process.cwd(), '.data');
+      // WIZARD_CHESS_DATA_DIR lets tests (and alternate deployments) point the
+      // local SQLite file somewhere disposable instead of the repo's .data/.
+      const dataDir = process.env.WIZARD_CHESS_DATA_DIR
+        ? path.resolve(process.env.WIZARD_CHESS_DATA_DIR)
+        : path.resolve(process.cwd(), '.data');
       fs.mkdirSync(dataDir, { recursive: true });
       const dbPath = path.join(dataDir, 'wizard-chess-d1.sqlite');
       this.localDb = new DatabaseSync(dbPath);
       this.localDb.exec('PRAGMA foreign_keys = ON;');
       this.localDb.exec('PRAGMA journal_mode = WAL;');
     }
+  }
+
+  /** Releases the local SQLite handle. Required before deleting the data directory on Windows. */
+  public close(): void {
+    this.localDb?.close();
+    this.localDb = null;
   }
 
   public async ensureSchema(): Promise<void> {
