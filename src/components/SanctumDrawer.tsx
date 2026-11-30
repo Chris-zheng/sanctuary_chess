@@ -3,17 +3,17 @@ import {
   ENDGAME_DRILLS,
   TRAINING_GOALS,
   TRAINING_MODES,
-  TrainingGoalId,
-  TrainingModeId,
+  type TrainingGoalId,
+  type TrainingModeId,
   getTrainingGoal,
   getTrainingMode,
 } from '../ai/trainingData';
 import { PIECE_THEMES } from '../themes/pieceThemes';
-import { PIECE_SETS, PieceSetId } from '../themes/pieceSets';
-import { MatchRecord, TIME_CONTROLS } from '../data/matchRecords';
+import { PIECE_SETS, type PieceSetId } from '../themes/pieceSets';
+import { type MatchRecord, TIME_CONTROLS } from '../data/matchRecords';
 import {
   ENDGAME_DRILL_EN,
-  Locale,
+  type Locale,
   THEME_EN,
   TIME_CONTROL_EN,
   TRAINING_GOAL_EN,

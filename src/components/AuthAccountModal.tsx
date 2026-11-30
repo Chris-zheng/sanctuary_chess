@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import {
-  CloudAccountState,
+  type CloudAccountState,
   loginCloudAccount,
   requestPasswordReset,
   logoutCloudAccount,
   registerCloudAccount,
   updateCloudChessComUsername,
 } from '../data/cloudAccount';
-import { Locale, UI_TEXT } from '../i18n/locale';
+import { type Locale, UI_TEXT } from '../i18n/locale';
 
 interface AuthAccountModalProps {
   open: boolean;

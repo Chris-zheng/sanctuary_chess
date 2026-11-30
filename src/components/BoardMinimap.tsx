@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Locale, UI_TEXT } from '../i18n/locale';
+import { type Locale, UI_TEXT } from '../i18n/locale';
 
 export interface MinimapCell {
   type: 'pawn' | 'rook' | 'knight' | 'bishop' | 'queen' | 'king';

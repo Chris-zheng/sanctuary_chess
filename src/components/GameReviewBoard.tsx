@@ -5,7 +5,7 @@ import type { LivePositionHint, MoveRationale } from '../ai/moveExplanation';
 import { formatEloLabel } from '../ai/trainingData';
 import { uciToCoords } from '../ai/stockfishAgent';
 import { formatEvalWhite, formatUciReadable } from '../ai/postGameAnalyzer';
-import { Locale, UI_TEXT } from '../i18n/locale';
+import { type Locale, UI_TEXT } from '../i18n/locale';
 
 interface GameReviewBoardProps {
   match: MatchRecord;

@@ -1,23 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { initWizardChess } from './wizardChessEngine.js';
-import { SanctumDrawer, EngineConfigState } from './components/SanctumDrawer';
+import { SanctumDrawer, type EngineConfigState } from './components/SanctumDrawer';
 import { HomeOverlay } from './components/HomeOverlay';
-import { HistoryAnalysisModal, HistoryModalTab } from './components/HistoryAnalysisModal';
-import { BoardMinimap, BoardMinimapState } from './components/BoardMinimap';
+import { HistoryAnalysisModal, type HistoryModalTab } from './components/HistoryAnalysisModal';
+import { BoardMinimap, type BoardMinimapState } from './components/BoardMinimap';
 import { AuthAccountModal } from './components/AuthAccountModal';
 import {
-  TrainingScheduleDay,
+  type TrainingScheduleDay,
   clearChessComSessionCache,
   clearGuestCoachReport,
   loadGuestCoachReport,
   loadSavedCoachReport,
   saveCoachReport,
 } from './ai/chessComCoach';
-import { ENDGAME_DRILLS, TrainingGoalId, TrainingModeId } from './ai/trainingData';
+import { ENDGAME_DRILLS, type TrainingGoalId, type TrainingModeId } from './ai/trainingData';
 import { analyzeMatchWithStockfish, ensureCoachingReport } from './ai/postGameAnalyzer';
 import {
-  MatchAnalysisResult,
-  MatchRecord,
+  type MatchAnalysisResult,
+  type MatchRecord,
   TROPHY_BADGES,
   clearGuestProgress,
   computeStreakStats,
@@ -30,7 +30,7 @@ import {
   updateMatchAnalysis,
 } from './data/matchRecords';
 import {
-  CloudAccountState,
+  type CloudAccountState,
   clearUserScopedCache,
   fetchSessionStatus,
   getActiveUserId,
@@ -42,13 +42,13 @@ import {
   syncChessComFromServer,
   subscribeCloudAccount,
 } from './data/cloudAccount';
-import { PieceBadgeMode, getStoredBadgeMode } from './vfx/pieceReadability';
-import { PieceSetId, getStoredPieceSetId } from './themes/pieceSets';
-import { ChronicleMode, getStoredChronicleMode } from './ai/moveChronicle';
+import { type PieceBadgeMode, getStoredBadgeMode } from './vfx/pieceReadability';
+import { type PieceSetId, getStoredPieceSetId } from './themes/pieceSets';
+import { type ChronicleMode, getStoredChronicleMode } from './ai/moveChronicle';
 import {
   BADGE_EN,
   ENDGAME_DRILL_EN,
-  Locale,
+  type Locale,
   TRAINING_GOAL_EN,
   TRAINING_MODE_EN,
   UI_TEXT,

@@ -2,18 +2,18 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   TRAINING_GOALS,
   TRAINING_MODES,
-  TrainingGoalId,
-  TrainingModeId,
+  type TrainingGoalId,
+  type TrainingModeId,
   normalizeElo,
 } from '../ai/trainingData';
 import { PIECE_THEMES } from '../themes/pieceThemes';
-import { PIECE_SETS, PieceSetId } from '../themes/pieceSets';
-import { StreakStats, TIME_CONTROLS, TROPHY_BADGES } from '../data/matchRecords';
+import { PIECE_SETS, type PieceSetId } from '../themes/pieceSets';
+import { type StreakStats, TIME_CONTROLS, TROPHY_BADGES } from '../data/matchRecords';
 import type { CloudAccountState } from '../data/cloudAccount';
 import type { EngineConfigState } from './SanctumDrawer';
 import { EloControl } from './EloControl';
 import {
-  Locale,
+  type Locale,
   THEME_EN,
   TIME_CONTROL_EN,
   TRAINING_GOAL_EN,

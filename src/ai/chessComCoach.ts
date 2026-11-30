@@ -1,6 +1,6 @@
 import { Chess } from 'chess.js';
 import { stockfishAgent } from './stockfishAgent';
-import { ENDGAME_DRILLS, TrainingGoalId, TrainingModeId, normalizeElo } from './trainingData';
+import { ENDGAME_DRILLS, type TrainingGoalId, type TrainingModeId, normalizeElo } from './trainingData';
 import type { GamePhase } from '../data/matchRecords';
 import type { Locale } from '../i18n/locale';
 import {

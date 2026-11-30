@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ChessComCoachReport,
-  ChessComTimeClass,
-  TrainingScheduleDay,
+  type ChessComCoachReport,
+  type ChessComTimeClass,
+  type TrainingScheduleDay,
   buildCoachPlan,
   fetchChessComLast30Days,
   formatChessComError,
@@ -10,8 +10,8 @@ import {
   runStockfishBatchAudit,
   saveCoachReport,
 } from '../ai/chessComCoach';
-import { CloudAccountState, getActiveUserId } from '../data/cloudAccount';
-import { Locale, UI_TEXT } from '../i18n/locale';
+import { type CloudAccountState, getActiveUserId } from '../data/cloudAccount';
+import { type Locale, UI_TEXT } from '../i18n/locale';
 
 interface ChessComCoachPanelProps {
   locale: Locale;

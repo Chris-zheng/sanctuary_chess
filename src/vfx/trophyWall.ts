@@ -1,7 +1,7 @@
 // 3D Medieval Castle Wall-Mounted Heraldic War Crests & Hanging Tapestry Banners
 // Anchored directly onto the bare West Gothic Cathedral Stone Wall (no blackboard backing).
 import * as THREE from 'three';
-import { TROPHY_BADGES, TrophyBadgeDef } from '../data/matchRecords';
+import { TROPHY_BADGES, type TrophyBadgeDef } from '../data/matchRecords';
 
 interface BannerSlotVisual {
   id: string;

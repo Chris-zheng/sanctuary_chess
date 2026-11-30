@@ -4,7 +4,7 @@
 // - Never hint at tactics, best moves, blunders, mistakes, captures-to-come, or positional advantage.
 // - Describe ONLY objective, factual board events in a composed chess-arbiter voice.
 
-import { Locale, PIECE_LABEL, localizeOpeningName } from '../i18n/locale';
+import { type Locale, PIECE_LABEL, localizeOpeningName } from '../i18n/locale';
 
 export type ChronicleMode = 'off' | 'key' | 'all';
 

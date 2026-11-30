@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ELO_MAX, ELO_MIN, ELO_STEP, normalizeElo } from '../ai/trainingData';
-import { Locale, UI_TEXT, getEloTierLabel } from '../i18n/locale';
+import { type Locale, UI_TEXT, getEloTierLabel } from '../i18n/locale';
 
 interface EloControlProps {
   value: number;

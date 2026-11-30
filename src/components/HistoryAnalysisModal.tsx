@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  MatchAnalysisResult,
-  MatchRecord,
-  MoveQuality,
+  type MatchAnalysisResult,
+  type MatchRecord,
+  type MoveQuality,
   computeStreakStats,
   updateMatchAnalysis,
 } from '../data/matchRecords';
@@ -14,13 +14,13 @@ import {
 } from '../ai/postGameAnalyzer';
 import { buildReplayTimeline } from '../ai/gameReplay';
 import {
-  LivePositionHint,
+  type LivePositionHint,
   buildMoveRationale,
 } from '../ai/moveExplanation';
 import { stockfishAgent } from '../ai/stockfishAgent';
 import { formatEloLabel, getTrainingGoal, getTrainingMode } from '../ai/trainingData';
 import {
-  Locale,
+  type Locale,
   TIME_CONTROL_EN,
   TRAINING_GOAL_EN,
   TRAINING_MODE_EN,
@@ -30,7 +30,7 @@ import {
 import { ChessComCoachPanel } from './ChessComCoachPanel';
 import { GameReviewBoard } from './GameReviewBoard';
 import type { TrainingScheduleDay } from '../ai/chessComCoach';
-import { CloudAccountState, getActiveUserId } from '../data/cloudAccount';
+import { type CloudAccountState, getActiveUserId } from '../data/cloudAccount';
 
 export type HistoryModalTab = 'history' | 'analysis' | 'chesscom';
 
