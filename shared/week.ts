@@ -142,7 +142,7 @@ export interface RecordBucket {
 }
 
 export interface WeeklyFacts {
-  version: 1;
+  version: 2;
   weekStart: number;
   weekEnd: number;
   timezone: string;
@@ -155,6 +155,37 @@ export interface WeeklyFacts {
   recentForm: string[];
   /** First plies of up to 2 recent losses, so the model can name a real line. */
   sampleLines: Array<{ label: string; plies: string[] }>;
+  /**
+   * Games played on this site against the built-in engine, which are a different
+   * population from chess.com games: no rating, no real opponent, and a much
+   * smaller sample. Kept separate so the model never adds the two together.
+   */
+  site: SiteFacts;
+}
+
+/** One finished game played in this app (see match_records). */
+export interface SiteMatch {
+  id: string;
+  timestamp: number;
+  playerColor: 'w' | 'b';
+  result: 'win' | 'loss' | 'draw';
+  aiElo: number | null;
+  timeControl: string;
+  trainingMode: string;
+  movesCount: number;
+}
+
+export interface SiteFacts {
+  games: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRate: number | null;
+  byColor: { white: RecordBucket; black: RecordBucket };
+  byTimeControl: Array<RecordBucket & { timeControl: string }>;
+  averageMoves: number | null;
+  averageAiElo: number | null;
+  recentForm: string[];
 }
 
 function emptyBucket(): RecordBucket {
@@ -173,9 +204,24 @@ function addResult(bucket: RecordBucket, result: StoredGame['result']): void {
   else bucket.draws += 1;
 }
 
+export function emptySiteFacts(): SiteFacts {
+  return {
+    games: 0,
+    wins: 0,
+    losses: 0,
+    draws: 0,
+    winRate: null,
+    byColor: { white: emptyBucket(), black: emptyBucket() },
+    byTimeControl: [],
+    averageMoves: null,
+    averageAiElo: null,
+    recentForm: [],
+  };
+}
+
 export function emptyFacts(weekStart: number, timezone: string): WeeklyFacts {
   return {
-    version: 1,
+    version: 2,
     weekStart,
     weekEnd: weekStart + 7 * 86_400_000,
     timezone,
@@ -186,11 +232,23 @@ export function emptyFacts(weekStart: number, timezone: string): WeeklyFacts {
     openings: [],
     recentForm: [],
     sampleLines: [],
+    site: emptySiteFacts(),
   };
 }
 
-/** Aggregates one week of games into the fact bundle. Input order does not matter. */
-export function computeFacts(games: StoredGame[], weekStart: number, timezone: string): WeeklyFacts {
+/**
+ * Aggregates one week into the fact bundle. Input order does not matter.
+ *
+ * `games` are imported chess.com games (the `totals` block); `siteMatches` are
+ * games played inside this app, reported separately because they are a different
+ * population — no rating, an engine opponent, and typically far fewer of them.
+ */
+export function computeFacts(
+  games: StoredGame[],
+  weekStart: number,
+  timezone: string,
+  siteMatches: SiteMatch[] = [],
+): WeeklyFacts {
   const facts = emptyFacts(weekStart, timezone);
   const ordered = [...games].sort((a, b) => a.endTime - b.endTime);
 
@@ -248,5 +306,93 @@ export function computeFacts(games: StoredGame[], weekStart: number, timezone: s
       return { label, plies: pgnMoves(g.pgn, 12) };
     });
 
+  facts.site = computeSiteFacts(siteMatches);
+
   return facts;
+}
+
+function computeSiteFacts(matches: SiteMatch[]): SiteFacts {
+  const facts = emptySiteFacts();
+  if (matches.length === 0) return facts;
+
+  const ordered = [...matches].sort((a, b) => a.timestamp - b.timestamp);
+  const byTimeControl = new Map<string, RecordBucket>();
+  const moves: number[] = [];
+  const elos: number[] = [];
+
+  for (const match of ordered) {
+    const result = match.result;
+
+    facts.games += 1;
+    if (result === 'win') facts.wins += 1;
+    else if (result === 'loss') facts.losses += 1;
+    else facts.draws += 1;
+
+    const colorBucket = match.playerColor === 'b' ? facts.byColor.black : facts.byColor.white;
+    addResult(colorBucket, result);
+
+    if (!byTimeControl.has(match.timeControl)) byTimeControl.set(match.timeControl, emptyBucket());
+    addResult(byTimeControl.get(match.timeControl)!, result);
+
+    if (Number.isFinite(match.movesCount) && match.movesCount > 0) moves.push(match.movesCount);
+    if (match.aiElo !== null && Number.isFinite(match.aiElo)) elos.push(match.aiElo);
+  }
+
+  facts.winRate = facts.games > 0 ? facts.wins / facts.games : null;
+  finalize(facts.byColor.white);
+  finalize(facts.byColor.black);
+  facts.byTimeControl = [...byTimeControl.entries()]
+    .map(([timeControl, bucket]) => ({ timeControl, ...finalize(bucket) }))
+    .sort((a, b) => b.games - a.games);
+
+  facts.averageMoves = moves.length
+    ? Math.round(moves.reduce((sum, value) => sum + value, 0) / moves.length)
+    : null;
+  facts.averageAiElo = elos.length
+    ? Math.round(elos.reduce((sum, value) => sum + value, 0) / elos.length)
+    : null;
+
+  facts.recentForm = ordered
+    .slice(-10)
+    .map((match) => (match.result === 'win' ? 'W' : match.result === 'loss' ? 'L' : 'D'));
+
+  return facts;
+}
+
+/** `match_records` row shape, identical in D1 and node:sqlite. */
+export interface SiteMatchRow {
+  id: string;
+  timestamp: number;
+  player_color: string;
+  result: string;
+  ai_elo: number | null;
+  payload_json: string;
+}
+
+/**
+ * The record payload is JSON, so descriptive fields (time control, move count)
+ * live inside it. Missing or malformed payloads degrade to defaults instead of
+ * dropping the game, because the result and timestamp columns are still valid.
+ */
+export function toSiteMatch(row: SiteMatchRow): SiteMatch {
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = JSON.parse(String(row.payload_json)) as Record<string, unknown>;
+  } catch {
+    payload = {};
+  }
+
+  const movesCount = Number(payload.movesCount);
+  const timeControl = typeof payload.timeControlLabel === 'string' ? payload.timeControlLabel : '';
+
+  return {
+    id: String(row.id),
+    timestamp: Number(row.timestamp),
+    playerColor: row.player_color === 'b' ? 'b' : 'w',
+    result: row.result === 'win' ? 'win' : row.result === 'loss' ? 'loss' : 'draw',
+    aiElo: row.ai_elo === null ? null : Number(row.ai_elo),
+    timeControl: timeControl || 'unknown',
+    trainingMode: typeof payload.trainingModeName === 'string' ? payload.trainingModeName : '',
+    movesCount: Number.isFinite(movesCount) ? movesCount : 0,
+  };
 }

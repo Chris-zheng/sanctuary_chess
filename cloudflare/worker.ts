@@ -6,7 +6,8 @@
 import { ChessComError, fetchRecentGames } from '../shared/chesscom.ts';
 import { generateWeeklyReport, ReportValidationError } from '../shared/weeklyReport.ts';
 import type { Locale, PlanItem, RunStatus, WeeklyStore } from '../shared/weeklyReport.ts';
-import type { StoredGame } from '../shared/week.ts';
+import { toSiteMatch } from '../shared/week.ts';
+import type { SiteMatchRow, StoredGame } from '../shared/week.ts';
 import { previousWeekStartMs, weekStartMs } from '../shared/week.ts';
 import { anyLlmConfigured, llmConfigFromEnv, llmProviderChain, LlmError } from '../shared/llm.ts';
 import { runWeeklyCron } from '../shared/weeklyCron.ts';
@@ -426,6 +427,19 @@ function createWorkerWeeklyStore(db: D1Database): WeeklyStore {
       return rows.results.map(toStoredGame);
     },
 
+    async loadSiteMatches(userId, fromMs, toMs) {
+      const rows = await db
+        .prepare(
+          `SELECT id, timestamp, player_color, result, ai_elo, payload_json
+             FROM match_records
+            WHERE user_id = ? AND timestamp >= ? AND timestamp < ?
+            ORDER BY timestamp ASC`,
+        )
+        .bind(userId, fromMs, toMs)
+        .all<SiteMatchRow>();
+      return rows.results.map(toSiteMatch);
+    },
+
     async saveReport(input) {
       const now = Date.now();
       await db
@@ -739,7 +753,12 @@ export default {
         await env.DB.prepare(
           `INSERT INTO match_records (id, user_id, timestamp, result, player_color, ai_elo, payload_json)
            VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(user_id, id) DO UPDATE SET payload_json = excluded.payload_json`
+           ON CONFLICT(user_id, id) DO UPDATE SET
+             timestamp = excluded.timestamp,
+             result = excluded.result,
+             player_color = excluded.player_color,
+             ai_elo = excluded.ai_elo,
+             payload_json = excluded.payload_json`
         )
           .bind(
             String(m.id).slice(0, 80),

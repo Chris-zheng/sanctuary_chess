@@ -150,6 +150,7 @@ function fakeStore() {
   return {
     state,
     loadGames: async () => [],
+    loadSiteMatches: async () => [],
     saveReport: async (input) => {
       state.saved = input;
       return { reportId: 'r1' };

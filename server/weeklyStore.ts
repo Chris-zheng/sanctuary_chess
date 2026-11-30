@@ -1,7 +1,8 @@
 // SQLite/D1 implementation of the weekly-report store used by shared/weeklyReport.ts.
 // Kept thin on purpose: the orchestration, prompting and validation live in shared/.
 import type { D1Client } from './d1Client.ts';
-import type { StoredGame } from '../shared/week.ts';
+import { toSiteMatch } from '../shared/week.ts';
+import type { SiteMatchRow, StoredGame } from '../shared/week.ts';
 import type { PlanItem, RunStatus, SaveReportInput, WeeklyStore } from '../shared/weeklyReport.ts';
 
 interface GameRow {
@@ -41,6 +42,17 @@ export function createWeeklyStore(d1: D1Client): WeeklyStore {
         [userId, fromMs, toMs]
       );
       return res.results.map(toStoredGame);
+    },
+
+    async loadSiteMatches(userId, fromMs, toMs) {
+      const res = await d1.query<SiteMatchRow>(
+        `SELECT id, timestamp, player_color, result, ai_elo, payload_json
+           FROM match_records
+          WHERE user_id = ? AND timestamp >= ? AND timestamp < ?
+          ORDER BY timestamp ASC`,
+        [userId, fromMs, toMs]
+      );
+      return res.results.map(toSiteMatch);
     },
 
     async saveReport(input: SaveReportInput) {

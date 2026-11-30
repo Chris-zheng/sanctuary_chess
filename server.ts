@@ -431,7 +431,12 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
         await d1.query(
           `INSERT INTO match_records (id, user_id, timestamp, result, player_color, ai_elo, payload_json)
            VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(user_id, id) DO UPDATE SET payload_json = excluded.payload_json`,
+           ON CONFLICT(user_id, id) DO UPDATE SET
+             timestamp = excluded.timestamp,
+             result = excluded.result,
+             player_color = excluded.player_color,
+             ai_elo = excluded.ai_elo,
+             payload_json = excluded.payload_json`,
           [
             m.id,
             user.id,

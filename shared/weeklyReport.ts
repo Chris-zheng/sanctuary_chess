@@ -7,7 +7,7 @@
 import { completeJsonAuto, LlmError } from './llm.ts';
 import type { FetchLike, LlmConfig } from './llm.ts';
 import { computeFacts } from './week.ts';
-import type { StoredGame, WeeklyFacts } from './week.ts';
+import type { SiteMatch, StoredGame, WeeklyFacts } from './week.ts';
 
 export const PROMPT_VERSION = 'weekly-v1';
 export const REPORT_VERSION = 1;
@@ -172,7 +172,8 @@ export function buildReportMessages(
   facts: WeeklyFacts,
   locale: Locale,
 ): { system: string; user: string } {
-  const noGames = facts.totals.games === 0;
+  const noGames = facts.totals.games === 0 && facts.site.games === 0;
+  const hasSite = facts.site.games > 0;
   const languageRule =
     locale === 'en' ? 'Write the JSON string values in English.' : 'JSON 的字符串内容用简体中文书写。';
 
@@ -180,6 +181,14 @@ export function buildReportMessages(
     ? locale === 'en'
       ? 'The player played no games this week. Say so plainly, do not invent results or weaknesses, and make the training plan a maintenance plan (e.g. review one opening, solve a set number of puzzles, play N games).'
       : '该玩家本周没有对局。如实说明，不要编造战绩或弱点；训练计划给一份“保持手感”的方案（例如复习一个开局、做固定数量的战术题、下 N 盘棋）。'
+    : '';
+
+  // The two populations must never be summed: facts.totals is chess.com (rated,
+  // human opponents) and facts.site is games against the built-in engine.
+  const siteRule = hasSite
+    ? locale === 'en'
+      ? `\`facts.totals\`, \`byTimeClass\`, \`byColor\`, \`rating\`, \`openings\` and \`sampleLines\` describe chess.com games. \`facts.site\` describes games the player played inside this app against the engine: different population, no rating, no real opponent. Treat them as separate evidence, never add them together, and say explicitly which group a claim comes from.`
+      : `\`facts.totals\`、\`byTimeClass\`、\`byColor\`、\`rating\`、\`openings\`、\`sampleLines\` 描述的是 chess.com 上的对局；\`facts.site\` 描述的是在本站与引擎下的对局——人群不同、没有等级分、对手是引擎。两组数据要分开引用，**绝不能相加**，并且说明某个结论来自哪一组。`
     : '';
 
   const user = [
@@ -193,6 +202,7 @@ export function buildReportMessages(
     OUTPUT_SHAPE,
     '',
     languageRule,
+    siteRule,
     noGamesRule,
   ]
     .filter(Boolean)
@@ -219,6 +229,8 @@ export interface SaveReportInput {
 
 export interface WeeklyStore {
   loadGames(userId: string, fromMs: number, toMs: number): Promise<StoredGame[]>;
+  /** Games played in this app during the window; empty when the user played none. */
+  loadSiteMatches(userId: string, fromMs: number, toMs: number): Promise<SiteMatch[]>;
   saveReport(input: SaveReportInput): Promise<{ reportId: string }>;
   savePlanItems(reportId: string, userId: string, weekStart: number, items: PlanItem[]): Promise<void>;
   markRun(userId: string, weekStart: number, status: RunStatus, error?: string | null): Promise<void>;
@@ -267,8 +279,11 @@ export async function generateWeeklyReport(options: GenerateOptions): Promise<Ge
   await store.markRun(userId, weekStart, 'analyzing');
 
   try {
-    const games = await store.loadGames(userId, weekStart, weekStart + WEEK_MS);
-    const facts = computeFacts(games, weekStart, options.timezone);
+    const [games, siteMatches] = await Promise.all([
+      store.loadGames(userId, weekStart, weekStart + WEEK_MS),
+      store.loadSiteMatches(userId, weekStart, weekStart + WEEK_MS),
+    ]);
+    const facts = computeFacts(games, weekStart, options.timezone, siteMatches);
     const messages = buildReportMessages(facts, options.locale);
 
     // Walk the provider chain. A failure — missing model, upstream error, or output
@@ -312,7 +327,14 @@ export async function generateWeeklyReport(options: GenerateOptions): Promise<Ge
     const { reportId } = await store.saveReport({
       userId,
       weekStart,
-      source: games.length > 0 ? 'chesscom' : 'none',
+      source:
+        games.length > 0 && siteMatches.length > 0
+          ? 'mixed'
+          : games.length > 0
+            ? 'chesscom'
+            : siteMatches.length > 0
+              ? 'site'
+              : 'none',
       facts,
       report,
       model: completion.model,

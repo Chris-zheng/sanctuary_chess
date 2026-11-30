@@ -266,3 +266,34 @@ test('unknown API routes answer with JSON 404 instead of the SPA shell', async (
   assert.equal(res.status, 404);
   assert.equal(res.json.error, 'NOT_FOUND');
 });
+
+test('re-uploading a match updates its metadata, not just the payload', async () => {
+  const user = await registerUser();
+
+  await api('/api/user/matches', {
+    method: 'POST',
+    token: user.token,
+    body: { matches: [{ id: 'm-upsert', timestamp: 1000, result: 'loss', playerColor: 'b', aiElo: 1200, movesCount: 10 }] },
+  });
+
+  // The client can re-push a record after it changed locally (corrected result,
+  // re-anchored timestamp); the stored row must follow.
+  await api('/api/user/matches', {
+    method: 'POST',
+    token: user.token,
+    body: { matches: [{ id: 'm-upsert', timestamp: 5000, result: 'win', playerColor: 'w', aiElo: 1500, movesCount: 30 }] },
+  });
+
+  const sync = await api('/api/user/sync', { token: user.token });
+  assert.equal(sync.json.matches.length, 1, 'the id is still unique');
+
+  const stored = await d1.first(
+    'SELECT timestamp, result, player_color, ai_elo, payload_json FROM match_records WHERE id = ?',
+    ['m-upsert'],
+  );
+  assert.equal(Number(stored.timestamp), 5000);
+  assert.equal(stored.result, 'win');
+  assert.equal(stored.player_color, 'w');
+  assert.equal(Number(stored.ai_elo), 1500);
+  assert.equal(JSON.parse(stored.payload_json).movesCount, 30);
+});

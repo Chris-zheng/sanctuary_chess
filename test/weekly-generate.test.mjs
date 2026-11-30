@@ -291,3 +291,65 @@ test('without an API key the endpoint reports LLM_NOT_CONFIGURED', async () => {
   }
 });
 
+
+test('games played in the app are analysed alongside chess.com games', async () => {
+  const user = await registerUser();
+  const playedAt = weekStart + 3_600_000;
+
+  await d1.query(
+    `INSERT INTO match_records (id, user_id, timestamp, result, player_color, ai_elo, payload_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [
+      'site-1',
+      user.id,
+      playedAt,
+      'win',
+      'w',
+      1200,
+      JSON.stringify({
+        id: 'site-1',
+        timestamp: playedAt,
+        playerColor: 'w',
+        result: 'win',
+        aiElo: 1200,
+        timeControlLabel: '5+0',
+        trainingModeName: '经典',
+        movesCount: 32,
+      }),
+    ],
+  );
+
+  const res = await api('/api/user/weekly/generate', { method: 'POST', body: {}, token: user.token });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+
+  assert.equal(res.json.facts.site.games, 1);
+  assert.equal(res.json.facts.site.winRate, 1);
+  assert.equal(res.json.facts.site.averageMoves, 32);
+  assert.equal(res.json.facts.totals.games, 0, 'chess.com totals must not include site games');
+
+  const stored = await d1.first('SELECT source, facts_json FROM weekly_reports WHERE user_id = ?', [user.id]);
+  assert.equal(stored.source, 'site');
+  assert.match(stored.facts_json, /"site":\{"games":1/);
+
+  // The prompt must have told the model these two populations are separate.
+  const prompt = llmRequests.at(-1).body.messages.map((m) => m.content).join('\n');
+  assert.match(prompt, /facts\.site/);
+});
+
+test('a week with both sources is stored as mixed', async () => {
+  const user = await registerUser();
+  await seedGames(user.id, 2);
+  await d1.query(
+    `INSERT INTO match_records (id, user_id, timestamp, result, player_color, ai_elo, payload_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ['site-2', user.id, weekStart + 7_200_000, 'loss', 'b', 1300, JSON.stringify({ movesCount: 20 })],
+  );
+
+  const res = await api('/api/user/weekly/generate', { method: 'POST', body: {}, token: user.token });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.facts.totals.games, 2);
+  assert.equal(res.json.facts.site.games, 1);
+
+  const stored = await d1.first('SELECT source FROM weekly_reports WHERE user_id = ?', [user.id]);
+  assert.equal(stored.source, 'mixed');
+});

@@ -241,3 +241,48 @@ test('rejects output that the UI could not render', () => {
     );
   }
 });
+
+// ---------------------------------------------------------------------------
+// Site games (played in this app against the engine)
+// ---------------------------------------------------------------------------
+
+const siteMatches = [
+  { id: 'm1', timestamp: 1, playerColor: 'w', result: 'win', aiElo: 1200, timeControl: '5+0', trainingMode: '经典', movesCount: 40 },
+  { id: 'm2', timestamp: 2, playerColor: 'b', result: 'loss', aiElo: 1400, timeControl: '10+0', trainingMode: '经典', movesCount: 60 },
+];
+
+test('site games are reported separately and never inflate chess.com totals', () => {
+  const facts = computeFacts([], 0, 'UTC', siteMatches);
+
+  assert.equal(facts.totals.games, 0, 'chess.com totals must stay untouched');
+  assert.equal(facts.site.games, 2);
+  assert.equal(facts.site.wins, 1);
+  assert.equal(facts.site.losses, 1);
+  assert.equal(facts.site.winRate, 0.5);
+  assert.equal(facts.site.byColor.white.games, 1);
+  assert.equal(facts.site.byColor.black.games, 1);
+  assert.equal(facts.site.byTimeControl.length, 2);
+  assert.equal(facts.site.averageMoves, 50);
+  assert.equal(facts.site.averageAiElo, 1300);
+  assert.deepEqual(facts.site.recentForm, ['W', 'L']);
+});
+
+test('a week with only site games is not treated as a week without games', () => {
+  const facts = computeFacts([], 0, 'Asia/Shanghai', siteMatches);
+  const zh = buildReportMessages(facts, 'zh');
+  const en = buildReportMessages(facts, 'en');
+
+  assert.doesNotMatch(zh.user, /本周没有对局/);
+  assert.match(zh.user, /facts\.site/);
+  assert.match(zh.user, /绝不能相加/);
+  assert.match(en.user, /facts\.site/);
+  assert.match(en.user, /never add them together/);
+});
+
+test('the site guidance is absent when the player played nothing here', () => {
+  const facts = computeFacts([storedGame()], 0, 'UTC');
+  const zh = buildReportMessages(facts, 'zh');
+  assert.doesNotMatch(zh.user, /这才是本周的数据/);
+  assert.doesNotMatch(zh.user, /绝不能相加/);
+  assert.match(zh.user, /"site":\{"games":0/, 'the block is still present, just empty');
+});

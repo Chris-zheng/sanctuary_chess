@@ -42,6 +42,19 @@ interface FactsDto {
   rating: { first: number | null; last: number | null; delta: number | null; avgOpponent: number | null };
   openings: Array<RecordBucket & { key: string; label: string }>;
   recentForm: string[];
+  /** Games played here against the engine — a separate population from chess.com. */
+  site: {
+    games: number;
+    wins: number;
+    losses: number;
+    draws: number;
+    winRate: number | null;
+    byColor: { white: RecordBucket; black: RecordBucket };
+    byTimeControl: Array<RecordBucket & { timeControl: string }>;
+    averageMoves: number | null;
+    averageAiElo: number | null;
+    recentForm: string[];
+  };
 }
 
 interface ReportDto {
@@ -341,7 +354,7 @@ export default function ReportPage() {
 
                 <section className="report-facts">
                   <div className="report-fact">
-                    <span className="report-fact-label">对局</span>
+                    <span className="report-fact-label">chess.com 对局</span>
                     <strong>{detail.facts.totals.games}</strong>
                   </div>
                   <div className="report-fact">
@@ -369,6 +382,33 @@ export default function ReportPage() {
                     <strong className="report-form">{detail.facts.recentForm.join(' ') || '—'}</strong>
                   </div>
                 </section>
+
+                {detail.facts.site.games > 0 && (
+                  <section className="report-card">
+                    <h3>站内对局</h3>
+                    <p className="report-muted">
+                      在本站与引擎下的对局，与 chess.com 数据分开统计，不合并计算。
+                    </p>
+                    <div className="report-facts" style={{ marginTop: 12 }}>
+                      <div className="report-fact">
+                        <span className="report-fact-label">对局</span>
+                        <strong>{detail.facts.site.games}</strong>
+                      </div>
+                      <div className="report-fact">
+                        <span className="report-fact-label">胜率</span>
+                        <strong>{percent(detail.facts.site.winRate)}</strong>
+                      </div>
+                      <div className="report-fact">
+                        <span className="report-fact-label">平均手数</span>
+                        <strong>{detail.facts.site.averageMoves ?? '—'}</strong>
+                      </div>
+                      <div className="report-fact">
+                        <span className="report-fact-label">平均引擎等级</span>
+                        <strong>{detail.facts.site.averageAiElo ?? '—'}</strong>
+                      </div>
+                    </div>
+                  </section>
+                )}
 
                 <div className="report-columns">
                   <section className="report-card">
