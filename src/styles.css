@@ -5292,29 +5292,30 @@ body.cinematic-ui-hidden #piece-hover-tip {
  * Captured pieces at the board edge
  * ------------------------------------------------------------------------- */
 .captured-pill {
-  /* Centred under the board rather than stuck in the bottom-left corner. */
-  position: fixed;
-  left: 50%;
-  bottom: 16px;
-  transform: translateX(-50%);
-  min-width: min(440px, 86vw);
+  /* Sits in the top-centre stack, directly under the clocks. */
+  position: relative;
+  width: max-content;
+  max-width: calc(100vw - 24px);
   justify-content: center;
+  flex-wrap: wrap;
   gap: 22px;
-  z-index: 12;
+  padding: 4px 18px;
+  background: rgba(10, 12, 18, 0.78);
 }
 
 .captured-empty {
-  color: rgba(226, 232, 240, 0.45);
+  color: rgba(226, 232, 240, 0.5);
+  font-size: 1.25rem;
 }
 
 .captured-side {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 9px;
 }
 
 .captured-side-label {
-  font-size: 0.68rem;
+  font-size: 0.76rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: rgba(226, 232, 240, 0.72);
@@ -5323,8 +5324,8 @@ body.cinematic-ui-hidden #piece-hover-tip {
 .captured-chips {
   display: inline-flex;
   align-items: center;
-  gap: 1px;
-  font-size: 1.05rem;
+  gap: 2px;
+  font-size: 1.55rem;
   line-height: 1;
 }
 
@@ -5341,6 +5342,7 @@ body.cinematic-ui-hidden #piece-hover-tip {
 
 .captured-adv {
   font-weight: 700;
+  font-size: 1rem;
   color: var(--gold-bright, #e8c15a);
 }
 

@@ -920,6 +920,9 @@ export default function App() {
           </div>
         </div>
 
+        {/* Captured pieces sit directly under the clocks, where the eye already is. */}
+        <div className="captured-pill" id="captured-tray" aria-live="polite"></div>
+
         <div className="live-eval-wrap" aria-label={t.evalLabel}>
           <span className={`live-eval-score ${evalTone}`}>{evalLabel}</span>
           <div className="live-eval-bar" role="progressbar" aria-valuenow={evalState.winPctWhite} aria-valuemin={0} aria-valuemax={100}>
@@ -1663,8 +1666,6 @@ export default function App() {
 
       {/* Minimal Bottom HUD: Captured Tray + Collapsible Shortcut Hint Icon */}
       <div id="hud-bottom" className={hideInGameHud ? 'hud-suppressed' : ''}>
-        <div className="captured-pill" id="captured-tray"></div>
-
         <div className="controls-hint-wrap" ref={hintWrapRef}>
           {hintOpen && (
             <div className="controls-hint-popover" role="tooltip">
