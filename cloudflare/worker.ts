@@ -8,6 +8,8 @@ import { generateWeeklyReport, ReportValidationError } from '../shared/weeklyRep
 import type { Locale, PlanItem, RunStatus, WeeklyStore } from '../shared/weeklyReport.ts';
 import { toSiteMatch } from '../shared/week.ts';
 import { rowsToPgn } from '../shared/pgn.ts';
+import { emailConfigFromEnv, sendEmail } from '../shared/email.ts';
+import { RESET_TTL_MS, resetEmail, resetLink } from '../shared/passwordReset.ts';
 import type { SiteMatchRow, StoredGame } from '../shared/week.ts';
 import { previousWeekStartMs, weekStartMs } from '../shared/week.ts';
 import { anyLlmConfigured, llmConfigFromEnv, llmProviderChain, LlmError } from '../shared/llm.ts';
@@ -34,6 +36,11 @@ export interface Env {
   LLM_API_KEY_EN?: string;
   LLM_BASE_URL_EN?: string;
   LLM_MODEL_EN?: string;
+  EMAIL_API_KEY?: string;
+  EMAIL_FROM?: string;
+  EMAIL_API_URL?: string;
+  /** Language for system-sent email when the user's preference is unknown. */
+  DEFAULT_LOCALE?: string;
   /** Upper bound on players handled per cron invocation (default 10, hard cap 25). */
   WEEKLY_CRON_MAX_USERS?: string;
 }
@@ -696,6 +703,84 @@ export default {
         await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(user.tokenHash).run();
       }
       return jsonResp({ ok: true }, 200, { 'Set-Cookie': buildSessionCookie('', 0) });
+    }
+
+    if (url.pathname === '/api/auth/forgot' && method === 'POST') {
+      const body = (await request.json().catch(() => null)) as { email?: unknown } | null;
+      const email = String(body?.email ?? '').trim().toLowerCase();
+
+      const mail = emailConfigFromEnv({
+        EMAIL_API_KEY: env.EMAIL_API_KEY,
+        EMAIL_FROM: env.EMAIL_FROM,
+        EMAIL_API_URL: env.EMAIL_API_URL,
+      });
+      // Without a provider nobody can receive the link, so say so plainly instead
+      // of pretending an email went out.
+      if (!mail) return jsonResp({ error: 'EMAIL_NOT_CONFIGURED' }, 503);
+
+      const now = Date.now();
+      const user = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+        ? await env.DB.prepare('SELECT id, email FROM users WHERE lower(email) = lower(?)')
+            .bind(email)
+            .first<{ id: string; email: string }>()
+        : null;
+
+      if (user) {
+        const rawToken = hexFromBytes(crypto.getRandomValues(new Uint8Array(32)));
+        const tokenHash = await sha256Hex(rawToken);
+        await env.DB.prepare(
+          'INSERT INTO password_reset_tokens (token_hash, user_id, expires_at, used_at, created_at) VALUES (?, ?, ?, NULL, ?)',
+        )
+          .bind(tokenHash, user.id, now + RESET_TTL_MS, now)
+          .run();
+
+        const link = resetLink(new URL(request.url).origin, rawToken);
+        const message = resetEmail(env.DEFAULT_LOCALE === 'en' ? 'en' : 'zh', link);
+        try {
+          await sendEmail(fetch, mail, { to: user.email, ...message });
+        } catch (err) {
+          // Never leak delivery details to the caller; log for the operator.
+          console.error(`[forgot] send failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+
+      // Same response whether or not the address exists: no account enumeration.
+      return jsonResp({ ok: true }, 202);
+    }
+
+    if (url.pathname === '/api/auth/reset' && method === 'POST') {
+      const body = (await request.json().catch(() => null)) as
+        | { token?: unknown; password?: unknown }
+        | null;
+      const token = String(body?.token ?? '').trim();
+      const password = String(body?.password ?? '');
+      if (!token || password.length < 8 || password.length > 128) {
+        return jsonResp({ error: 'INVALID_RESET' }, 400);
+      }
+
+      const tokenHash = await sha256Hex(token);
+      const row = await env.DB.prepare(
+        'SELECT user_id, expires_at, used_at FROM password_reset_tokens WHERE token_hash = ?',
+      )
+        .bind(tokenHash)
+        .first<{ user_id: string; expires_at: number; used_at: number | null }>();
+
+      if (!row || row.used_at !== null || Number(row.expires_at) < Date.now()) {
+        return jsonResp({ error: 'INVALID_RESET' }, 400);
+      }
+
+      const now = Date.now();
+      const passwordHash = await hashPasswordWebCrypto(password);
+      await env.DB.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
+        .bind(passwordHash, now, row.user_id)
+        .run();
+      await env.DB.prepare('UPDATE password_reset_tokens SET used_at = ? WHERE token_hash = ?')
+        .bind(now, tokenHash)
+        .run();
+      // A reset must not leave old sessions alive.
+      await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(row.user_id).run();
+
+      return jsonResp({ ok: true });
     }
 
     // All /api/user/* routes require verified authentication

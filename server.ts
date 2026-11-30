@@ -17,6 +17,8 @@ import { anyLlmConfigured, llmConfigFromEnv, llmProviderChain, LlmError } from '
 import { previousWeekStartMs, weekStartMs } from './shared/week.ts';
 import type { SiteMatchRow } from './shared/week.ts';
 import { rowsToPgn } from './shared/pgn.ts';
+import { emailConfigFromEnv, sendEmail } from './shared/email.ts';
+import { RESET_TTL_MS, resetEmail, resetLink } from './shared/passwordReset.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -355,6 +357,87 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'LOGOUT_FAILED' });
+    }
+  });
+
+  app.post('/api/auth/forgot', async (req: Request, res: Response) => {
+    try {
+      const email = String(req.body?.email ?? '')
+        .trim()
+        .toLowerCase();
+
+      const mail = emailConfigFromEnv(process.env);
+      // Without a provider the link cannot be delivered; say so instead of
+      // pretending an email was sent.
+      if (!mail) {
+        res.status(503).json({ error: 'EMAIL_NOT_CONFIGURED' });
+        return;
+      }
+
+      const now = Date.now();
+      const user = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+        ? await d1.first<{ id: string; email: string }>(
+            'SELECT id, email FROM users WHERE lower(email) = lower(?)',
+            [email]
+          )
+        : null;
+
+      if (user) {
+        const rawToken = crypto.randomBytes(32).toString('hex');
+        const tokenHash = sha256Hex(rawToken);
+        await d1.query(
+          'INSERT INTO password_reset_tokens (token_hash, user_id, expires_at, used_at, created_at) VALUES (?, ?, ?, NULL, ?)',
+          [tokenHash, user.id, now + RESET_TTL_MS, now]
+        );
+
+        const base = `${req.protocol}://${req.get('host')}`;
+        const message = resetEmail(process.env.DEFAULT_LOCALE === 'en' ? 'en' : 'zh', resetLink(base, rawToken));
+        try {
+          await sendEmail(fetch, mail, { to: user.email, ...message });
+        } catch (err) {
+          console.error(`[forgot] send failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+
+      // Identical response either way, so the endpoint cannot enumerate accounts.
+      res.status(202).json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'FORGOT_FAILED' });
+    }
+  });
+
+  app.post('/api/auth/reset', async (req: Request, res: Response) => {
+    try {
+      const token = String(req.body?.token ?? '').trim();
+      const password = String(req.body?.password ?? '');
+      if (!token || password.length < 8 || password.length > 128) {
+        res.status(400).json({ error: 'INVALID_RESET' });
+        return;
+      }
+
+      const tokenHash = sha256Hex(token);
+      const row = await d1.first<{ user_id: string; expires_at: number; used_at: number | null }>(
+        'SELECT user_id, expires_at, used_at FROM password_reset_tokens WHERE token_hash = ?',
+        [tokenHash]
+      );
+      if (!row || row.used_at !== null || Number(row.expires_at) < Date.now()) {
+        res.status(400).json({ error: 'INVALID_RESET' });
+        return;
+      }
+
+      const now = Date.now();
+      await d1.query('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?', [
+        hashPassword(password),
+        now,
+        row.user_id,
+      ]);
+      await d1.query('UPDATE password_reset_tokens SET used_at = ? WHERE token_hash = ?', [now, tokenHash]);
+      // A reset must not leave old sessions alive.
+      await d1.query('DELETE FROM sessions WHERE user_id = ?', [row.user_id]);
+
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'RESET_FAILED' });
     }
   });
 

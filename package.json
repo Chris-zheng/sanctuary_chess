@@ -22,6 +22,7 @@
     "worker:secret:llm-key": "wrangler secret put LLM_API_KEY",
     "worker:secret:llm-key-zh": "wrangler secret put LLM_API_KEY_ZH",
     "worker:secret:llm-key-en": "wrangler secret put LLM_API_KEY_EN",
+    "worker:secret:email-key": "wrangler secret put EMAIL_API_KEY",
     "worker:secret:list": "wrangler secret list",
     "worker:tail": "wrangler tail --format pretty",
     "worker:deployments": "wrangler deployments list",

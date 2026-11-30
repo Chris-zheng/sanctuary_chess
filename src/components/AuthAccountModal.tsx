@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   CloudAccountState,
   loginCloudAccount,
+  requestPasswordReset,
   logoutCloudAccount,
   registerCloudAccount,
   updateCloudChessComUsername,
@@ -64,7 +65,7 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
   const isEn = locale === 'en';
   const t = UI_TEXT[locale];
 
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
   const [identifier, setIdentifier] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
@@ -108,6 +109,24 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
         setPassword('');
         setInfoMsg(t.authLoginDone);
       }
+    } catch (err: any) {
+      const code = typeof err?.message === 'string' ? err.message : 'ERROR';
+      setErrorMsg(formatAuthError(code, locale));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForgot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setBusy(true);
+    try {
+      await requestPasswordReset(email.trim());
+      // Deliberately generic: the server never reveals whether the address exists.
+      setInfoMsg(t.authForgotSent);
     } catch (err: any) {
       const code = typeof err?.message === 'string' ? err.message : 'ERROR';
       setErrorMsg(formatAuthError(code, locale));
@@ -261,7 +280,7 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
               </div>
             </div>
           ) : (
-            <form className="auth-form" onSubmit={handleSubmit}>
+            <form className="auth-form" onSubmit={mode === 'forgot' ? handleForgot : handleSubmit}>
               <div className="auth-mode-tabs">
                 <button
                   type="button"
@@ -285,7 +304,28 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
                 </button>
               </div>
 
-              {mode === 'register' ? (
+              {mode === 'forgot' ? (
+                <>
+                  <p className="auth-footnote" style={{ marginBottom: 4 }}>
+                    {t.authForgotHint}
+                  </p>
+                  <div className="auth-field-group">
+                    <label className="auth-label" htmlFor="auth-forgot-email">
+                      {t.authEmailLabel}
+                    </label>
+                    <input
+                      id="auth-forgot-email"
+                      type="email"
+                      className="chesscom-input"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="player@example.com"
+                      required
+                      autoComplete="email"
+                    />
+                  </div>
+                </>
+              ) : mode === 'register' ? (
                 <>
                   <div className="auth-field-group">
                     <label className="auth-label" htmlFor="auth-username">
@@ -389,6 +429,20 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
               {errorMsg && <div className="chesscom-error">{errorMsg}</div>}
               {infoMsg && <div className="auth-info-box">{infoMsg}</div>}
 
+              {mode === 'login' && (
+                <button
+                  type="button"
+                  className="auth-forgot-link"
+                  onClick={() => {
+                    setErrorMsg(null);
+                    setInfoMsg(null);
+                    setMode('forgot');
+                  }}
+                >
+                  {t.authForgotLink}
+                </button>
+              )}
+
               <button
                 type="submit"
                 className="hud-btn primary auth-submit-btn"
@@ -396,10 +450,26 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
               >
                 {busy
                   ? t.authWorking
+                  : mode === 'forgot'
+                  ? t.authForgotSubmit
                   : mode === 'register'
                   ? t.authRegisterBtn
                   : t.authLoginBtn}
               </button>
+
+              {mode === 'forgot' && (
+                <button
+                  type="button"
+                  className="auth-forgot-link"
+                  onClick={() => {
+                    setErrorMsg(null);
+                    setInfoMsg(null);
+                    setMode('login');
+                  }}
+                >
+                  {t.authBackToLogin}
+                </button>
+              )}
 
               <p className="auth-footnote">{t.authFootnote}</p>
             </form>

@@ -4124,3 +4124,25 @@ body.cinematic-ui-hidden #piece-hover-tip {
   justify-content: center;
 }
 
+
+/* Text-only link used for "forgot password" and "back to sign in". */
+.auth-forgot-link {
+  align-self: center;
+  background: none;
+  border: 0;
+  padding: 2px 4px;
+  color: var(--gold-bright);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.auth-forgot-link:hover {
+  text-decoration: underline;
+}
+
+.auth-forgot-link:focus-visible {
+  outline: 2px solid var(--gold-bright);
+  outline-offset: 2px;
+  border-radius: 6px;
+}

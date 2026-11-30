@@ -251,3 +251,22 @@ export async function pushCoachReportToCloud(report: ChessComCoachReport): Promi
     // non-blocking
   }
 }
+
+/**
+ * Requests a password-reset email. The server answers the same way whether or not
+ * the address exists, so the UI must not read anything into success.
+ */
+export async function requestPasswordReset(email: string): Promise<void> {
+  await apiFetch('/api/auth/forgot', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  });
+}
+
+/** Consumes a reset token from the email link. */
+export async function resetPassword(token: string, password: string): Promise<void> {
+  await apiFetch('/api/auth/reset', {
+    method: 'POST',
+    body: JSON.stringify({ token, password }),
+  });
+}

@@ -109,6 +109,32 @@ npm run worker:secret:list
 
 > 没有 Key 时接口不会崩：生成接口返回 `503 LLM_NOT_CONFIGURED`，cron 只导入、不生成。
 
+### 3.1 找回密码邮件（可选，但少了它就没有找回功能）
+
+找回密码通过 Resend 发送（`shared/email.ts` 里只有一次 HTTP 调用，换供应商改这里即可）：
+
+```bash
+# 1) 在 resend.com 建 API Key，并在那边验证发信域名（需要 DNS 的 SPF/DKIM 记录）
+# 2) 写入两个变量：key 是 secret，发件地址是非敏感配置
+npm run worker:secret:email-key        # 粘贴 Resend API Key
+```
+
+```toml
+# wrangler.toml [vars]
+EMAIL_FROM = "noreply@survivalos.app"
+```
+
+校验：
+
+```bash
+curl -s -X POST https://chess.survivalos.app/api/auth/forgot \
+  -H 'content-type: application/json' -H 'x-requested-with: WizardChess' \
+  -d '{"email":"你自己的邮箱"}'
+# 已配置：202 {"ok":true}   未配置：503 {"error":"EMAIL_NOT_CONFIGURED"}
+```
+
+未配置时接口**明确返回 503**，而不是假装发信——这是有意的，否则用户永远收不到链接也没人知道。
+
 ---
 
 ## 4. 构建与部署

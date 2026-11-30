@@ -54,6 +54,9 @@ instead of the local SQLite file:
 | `LLM_API_KEY_EN` / `LLM_BASE_URL_EN` / `LLM_MODEL_EN` | Optional English-report provider, overriding the defaults for `en` |
 | `LLM_TIMEOUT_MS` | Per-request timeout (default `45000`) |
 | `WEEKLY_CRON_MAX_USERS` | Players handled per cron invocation (default `10`, hard cap `25`) |
+| `EMAIL_API_KEY` | Resend API key. Without it the forgot-password endpoint answers `503 EMAIL_NOT_CONFIGURED`. |
+| `EMAIL_FROM` | Verified sender address, e.g. `noreply@survivalos.app` |
+| `EMAIL_API_URL` | Override for a Resend-compatible provider (default `https://api.resend.com/emails`) |
 
 The three `CLOUDFLARE_*` values are server-side only. Never prefix them with `VITE_` — anything
 prefixed that way is bundled into client JavaScript.
@@ -274,6 +277,23 @@ The page chrome is Chinese (matching the default locale); the report body follow
 `user_preferences.locale`. The plan checklist writes through immediately, which is what makes next
 week's follow-through measurable.
 
+## Password reset
+
+`POST /api/auth/forgot { email }` mails a 30-minute link to `https://<host>/reset?token=…`;
+`POST /api/auth/reset { token, password }` consumes it. The pieces that matter:
+
+- **No account enumeration.** Both an existing and a missing address get `202` with the same body,
+  and an invalid address is never even looked up.
+- **Only the hash is stored** (`password_reset_tokens.token_hash`), so a database leak does not hand
+  out working links. Tokens are single-use and expire; using one drops every session for that user,
+  so a reset also signs the attacker out.
+- **Delivery is explicit.** With no `EMAIL_API_KEY` the endpoint answers `503 EMAIL_NOT_CONFIGURED`
+  rather than pretending an email went out; the operator sees it immediately instead of users
+  silently not receiving links.
+
+The email provider is a single HTTP call (`shared/email.ts`, Resend by default), so swapping
+providers does not touch the flow.
+
 ## Testing
 
 ```bash
@@ -356,8 +376,8 @@ Not implemented yet, in rough dependency order:
 4. ~~**Scheduled analysis**~~ — done: the weekly cron imports and then generates reports
    sequentially, skipping completed work. Scale path when that stops holding: Cloudflare Queues with
    one message per player, or Durable Objects for per-user serialisation.
-5. **Hardening for real users** — rate limiting on auth, password reset, account deletion,
-   observability, and D1 backups.
+5. **Hardening for real users** — rate limiting and password reset shipped; account deletion, email
+   verification, observability and D1 backups are still open.
 
 ## License
 

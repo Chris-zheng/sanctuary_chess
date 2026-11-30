@@ -20,10 +20,13 @@ async function bootstrap(): Promise<void> {
 
   const path = window.location.pathname.replace(/\/+$/, '');
   const isReport = path === '/report' || path.endsWith('/report');
+  const isReset = path === '/reset' || path.endsWith('/reset');
 
-  const { default: Page } = isReport
-    ? await import('./report/ReportPage')
-    : await import('./App');
+  const { default: Page } = isReset
+    ? await import('./reset/ResetPage')
+    : isReport
+      ? await import('./report/ReportPage')
+      : await import('./App');
 
   createRoot(rootEl).render(
     <StrictMode>
