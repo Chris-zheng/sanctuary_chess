@@ -203,11 +203,68 @@ async function rateLimitExceeded(
   binding: RateLimitBinding | undefined,
   key: string,
 ): Promise<boolean> {
-  if (!binding) return false;
+  if (!binding) {
+    console.error(`[rate-limit] binding missing for key=${key}`);
+    return false;
+  }
   try {
     const { success } = await binding.limit({ key });
     return success === false;
-  } catch {
+  } catch (err) {
+    // Fail open for availability, but never silently: a broken limiter must be
+    // visible in `wrangler tail`, otherwise rate limiting can be off in production
+    // without anyone noticing.
+    console.error(
+      `[rate-limit] binding call failed for key=${key}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return false;
+  }
+}
+
+/**
+ * Deterministic counter for credential endpoints.
+ *
+ * The platform binding above is documented as approximate and eventually
+ * consistent, and in production a 30-request burst still returned success=true for
+ * every call — so it cannot be the only defence for login/registration. This one
+ * does an atomic UPSERT in D1 and reads the value back, which is exact at the cost
+ * of two queries per attempt (acceptable: auth traffic is tiny).
+ */
+async function dbRateLimited(
+  env: Env,
+  bucket: string,
+  limit: number,
+  windowMs: number,
+): Promise<boolean> {
+  const windowStart = Math.floor(Date.now() / windowMs) * windowMs;
+  try {
+    await env.DB.prepare(
+      `INSERT INTO rate_limit_counters (bucket, window_start, count)
+       VALUES (?, ?, 1)
+       ON CONFLICT(bucket, window_start) DO UPDATE SET count = count + 1`,
+    )
+      .bind(bucket, windowStart)
+      .run();
+
+    const row = await env.DB.prepare(
+      'SELECT count FROM rate_limit_counters WHERE bucket = ? AND window_start = ?',
+    )
+      .bind(bucket, windowStart)
+      .first<{ count: number }>();
+
+    // Opportunistic cleanup so the table cannot grow forever.
+    if (Math.random() < 0.01) {
+      await env.DB.prepare('DELETE FROM rate_limit_counters WHERE window_start < ?')
+        .bind(windowStart - 86_400_000)
+        .run();
+    }
+
+    return Number(row?.count ?? 0) > limit;
+  } catch (err) {
+    // Same fail-open policy as the binding, but loud.
+    console.error(
+      `[rate-limit] db counter failed for ${bucket}: ${err instanceof Error ? err.message : String(err)}`,
+    );
     return false;
   }
 }
@@ -448,7 +505,14 @@ export default {
       const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
 
       if (url.pathname.startsWith('/api/auth/')) {
+        // Two independent checks: the platform binding (cheap, may fail open) and a
+        // deterministic D1 counter. The binding alone was observed to allow a
+        // 30-request burst in production, which is useless against credential
+        // stuffing.
         if (await rateLimitExceeded(env.AUTH_RATE_LIMITER, `ip:${clientIp}`)) {
+          return rateLimitedResponse();
+        }
+        if (await dbRateLimited(env, `auth:ip:${clientIp}`, 10, 60_000)) {
           return rateLimitedResponse();
         }
         if (url.pathname === '/api/auth/login') {
@@ -462,6 +526,9 @@ export default {
             .trim()
             .toLowerCase();
           if (await rateLimitExceeded(env.AUTH_RATE_LIMITER, `id:${identifier || 'unknown'}`)) {
+            return rateLimitedResponse(900);
+          }
+          if (await dbRateLimited(env, `login:id:${identifier || 'unknown'}`, 5, 900_000)) {
             return rateLimitedResponse(900);
           }
         }

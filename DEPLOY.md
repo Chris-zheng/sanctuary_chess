@@ -249,7 +249,11 @@ cron 是每周一次，等一周不现实。用临时高频 cron 验证一次线
    [weekly-cron] summary {"users":1,"ingested":1,"generated":1,"skipped":0,"failed":0,"generationEnabled":true}
    ```
 
-5. **改回** `crons = ["0 18 * * 0"]`，再 `npm run worker:deploy`。
+5. **改回** `crons = ["0 18 * * SUN"]`，再 `npm run worker:deploy`。
+
+> 星期几必须用 `SUN` 这类关键字。数字形式 `0 18 * * 0` 会被 API 拒绝
+> （`invalid cron string: 0 18 * * 0`，code 10100），而且此时 Worker 已经部署成功、只有触发器失败，
+> 很容易被忽略。
 
 解读 summary：
 

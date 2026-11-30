@@ -130,11 +130,11 @@ Mutating API requests are limited in both runtimes, on purpose before CSRF so ab
 rejected before any other work. Reads are not limited (a page load legitimately calls
 `/api/auth/me` more than once).
 
-| Bucket | Express (`server/rateLimit.ts`) | Worker (`wrangler.toml` bindings) |
+| Bucket | Express (`server/rateLimit.ts`) | Worker |
 | --- | --- | --- |
-| `/api/auth/*` mutations, per client IP | 10 / 60 s | `AUTH_RATE_LIMITER`, 10 / 60 s |
-| `/api/auth/login`, per submitted identifier | 5 / 15 min | same binding, key `id:<identifier>` |
-| `/api/user/*` mutations, per client IP | 120 / 60 s | `API_RATE_LIMITER`, 120 / 60 s |
+| `/api/auth/*` mutations, per client IP | 10 / 60 s | `AUTH_RATE_LIMITER` binding **and** a D1 counter, 10 / 60 s |
+| `/api/auth/login`, per submitted identifier | 5 / 15 min | key `id:<identifier>`, 5 / 15 min (binding + D1) |
+| `/api/user/*` mutations, per client IP | 120 / 60 s | `API_RATE_LIMITER` binding, 120 / 60 s |
 
 Over-limit responses are `429` with `Retry-After` and `{ "error": "RATE_LIMITED" }`. Express limits
 are overridable with `RATE_LIMIT_AUTH_MAX`, `RATE_LIMIT_LOGIN_MAX`, `RATE_LIMIT_API_MAX`, or
@@ -145,8 +145,14 @@ Caveats worth knowing:
 
 - The Express buckets live in process memory. A multi-instance deployment multiplies the effective
   limit; a restart clears it.
-- The Worker uses Cloudflare's per-location rate-limiting bindings, so the limit applies per colo
-  rather than globally. A missing binding degrades to "unlimited" instead of failing closed.
+- The Worker uses two layers because the platform one alone is not enough. Cloudflare's
+  [rate-limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
+  is documented as approximate and eventually consistent ("requests can exceed your configured limit
+  while counts update in the background"), and in production a 30-request burst still returned
+  `success: true` for every call. Credential endpoints therefore also increment a
+  `rate_limit_counters` row in D1, which is exact: the 11th auth mutation in a minute is rejected even
+  though the binding let it through. Both layers fail open so a broken limiter cannot take the site
+  down, but both log to `wrangler tail` instead of failing silently.
 - The per-identifier login bucket means an attacker who knows a username can lock that account out
   for the window. At this user count that is a better failure mode than unlimited guessing, but it
   is a deliberate trade-off.
@@ -171,7 +177,8 @@ so a caller cannot make the server fetch an arbitrary account.
   `429 CHESSCOM_RATE_LIMITED`, `502 CHESSCOM_UPSTREAM_ERROR`.
 
 The Worker additionally runs `scheduled()` on the cron in `wrangler.toml`
-(`0 18 * * 0`, i.e. Monday 02:00 in Asia/Shanghai) for up to 25 enabled players, one at a time.
+(`0 18 * * SUN`, i.e. Monday 02:00 in Asia/Shanghai) for up to 25 enabled players, one at a time.
+Cloudflare rejects a numeric day-of-week here, so the schedule uses the `SUN` keyword.
 Each run does two phases: **import first**, then **generate one report per player**. Importing first
 means a week's newest games are already stored when the report is built, and a player whose import
 fails still gets a report attempt (based on what is already stored). One player's failure never

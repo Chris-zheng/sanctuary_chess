@@ -7,6 +7,7 @@ import { after, before, test } from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { listenOnSafePort } from './listen.mjs';
 
 const dataDir = await mkdtemp(path.join(tmpdir(), 'wizard-chess-schema-'));
 process.env.WIZARD_CHESS_DATA_DIR = dataDir;
@@ -37,11 +38,8 @@ let d1;
 before(async () => {
   const created = await createServerApp();
   d1 = created.d1;
-  server = created.app.listen(0, '127.0.0.1');
-  await new Promise((resolve, reject) => {
-    server.once('listening', resolve);
-    server.once('error', reject);
-  });
+  const listening = await listenOnSafePort(created.app);
+  server = listening.server;
 });
 
 after(async () => {

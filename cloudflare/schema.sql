@@ -165,6 +165,21 @@ CREATE INDEX IF NOT EXISTS idx_plan_items_user_week
   ON weekly_plan_items(user_id, week_start);
 
 -- ---------------------------------------------------------------------------
+-- Strict rate limiting for auth mutations
+-- ---------------------------------------------------------------------------
+-- Cloudflare's rate-limiting binding is approximate and eventually consistent
+-- (counts sync in the background per colo), so a burst can pass even when far
+-- above the configured limit. This table backs a deterministic counter used for
+-- credential endpoints, where "approximate" is not good enough.
+CREATE TABLE IF NOT EXISTS rate_limit_counters (
+  bucket TEXT NOT NULL,          -- e.g. 'auth:ip:1.2.3.4' or 'login:id:alice'
+  window_start INTEGER NOT NULL, -- epoch ms, aligned to the window size
+  count INTEGER NOT NULL,
+  PRIMARY KEY (bucket, window_start)
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_window ON rate_limit_counters(window_start);
+
+-- ---------------------------------------------------------------------------
 -- Badges + legacy one-shot coach cache
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS unlocked_badges (
