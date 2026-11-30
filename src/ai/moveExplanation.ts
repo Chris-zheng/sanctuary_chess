@@ -241,7 +241,7 @@ export function buildMoveRationale(params: {
 
     const badgeMap: Record<MoveQuality, string> = isEn
       ? { best: 'Best Move', good: 'Good Move', inaccuracy: 'Inaccuracy', mistake: 'Mistake', blunder: 'Blunder' }
-      : { best: '佳着', good: '稳健', inaccuracy: '不精准', mistake: '失误', blunder: '大漏着' };
+      : { best: '最佳', good: '良好', inaccuracy: '不精确', mistake: '失误', blunder: '漏着' };
 
     const headline = `${frame.moveNumber}. ${frame.displayMove} · ${badgeMap[q]}`;
     let explanation = '';
@@ -275,7 +275,7 @@ export function buildMoveRationale(params: {
     } else if (q === 'good') {
       explanation = isEn
         ? `A solid practical move (only -${lossStr} win probability). Keeps your structure sound${bestAlt ? `; Stockfish slightly preferred ${bestAlt}` : ''}.`
-        : `稳健实用的实战着法（胜率仅微降 ${lossStr}），局面保持平衡${bestAlt ? `；引擎略偏爱 ${bestAlt}` : ''}。`;
+        : `这步棋本身不错但不够锐利（胜率仅微降 ${lossStr}），局面保持平衡${bestAlt ? `；引擎略偏爱 ${bestAlt}` : ''}。`;
     } else if (q === 'inaccuracy') {
       const benefit =
         bestAlt && prevFrame && analyzedMove.bestUci
@@ -327,7 +327,7 @@ export function buildMoveRationale(params: {
       const reason = mateSwing
         ? isEn
           ? 'This walks into a forced mate, or throws away one you had — the score no longer describes the position.'
-          : '这步直接走进强制将杀（或错失已有的杀棋），已经不是分数层面的问题了。'
+          : '这步直接走进强制将死（或错失已有的将死机会），已经不是分数层面的问题了。'
         : worst
           ? isEn
             ? `It drops the ${pNames[worst.type]} on ${worst.square}: ${worst.value} points gone with nothing in return.`
@@ -350,7 +350,7 @@ export function buildMoveRationale(params: {
         : '';
       explanation = isEn
         ? `Blunder, -${lossStr} win chance. ${reason}${fix}`
-        : `大漏着，胜率暴跌 ${lossStr}。${reason}${fix}`;
+        : `漏着，胜率暴跌 ${lossStr}。${reason}${fix}`;
     }
 
     return {

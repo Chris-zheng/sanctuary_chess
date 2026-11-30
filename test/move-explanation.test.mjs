@@ -66,7 +66,7 @@ test('a best move is labelled and justified', () => {
     prevAnalyzedMove: analyzed({ evalAfterWhiteCp: 20 }),
   });
 
-  assert.equal(r.badgeLabel, '佳着');
+  assert.equal(r.badgeLabel, '最佳');
   assert.match(r.headline, /1\./);
   assert.ok(r.explanation.length > 10);
   assert.match(r.evalDeltaText, /→/);
@@ -81,7 +81,7 @@ test('a blunder says how much it cost and what should have been played', () => {
     prevAnalyzedMove: analyzed({ evalAfterWhiteCp: 15 }),
   });
 
-  assert.equal(r.badgeLabel, '大漏着');
+  assert.equal(r.badgeLabel, '漏着');
   assert.match(r.explanation, /22\.4%/);
   assert.match(r.explanation, /g1→f3|g1f3/, 'names the recommended move');
 });
@@ -95,7 +95,7 @@ test('an inaccuracy is distinguished from a good move', () => {
     prevAnalyzedMove: analyzed({ evalAfterWhiteCp: 25 }),
   });
 
-  assert.equal(r.badgeLabel, '不精准');
+  assert.equal(r.badgeLabel, '不精确');
   assert.match(r.explanation, /7\.5%/);
 });
 
@@ -157,7 +157,7 @@ test('a blunder explains the loss and the alternative in the same breath', () =>
     prevAnalyzedMove: analyzed({ evalAfterWhiteCp: 20 }),
   });
 
-  assert.match(r.explanation, /大漏着/);
+  assert.match(r.explanation, /漏着/);
   assert.match(r.explanation, /3 分/);
   assert.match(r.explanation, /f1→c4/, 'names the move that should have been played');
 });
