@@ -4,8 +4,8 @@
 // The model is a *narrator* over deterministic statistics. There is no engine
 // evaluation in the server path, so the prompt forbids tactical/accuracy claims and
 // the validator enforces the structure the UI and the plan tracker rely on.
-import { completeJson } from './llm.ts';
-import type { FetchLike, LlmConfig, LlmResult } from './llm.ts';
+import { completeJsonAuto, LlmError } from './llm.ts';
+import type { FetchLike, LlmConfig } from './llm.ts';
 import { computeFacts } from './week.ts';
 import type { StoredGame, WeeklyFacts } from './week.ts';
 
@@ -226,7 +226,12 @@ export interface WeeklyStore {
 
 export interface GenerateOptions {
   fetchImpl: FetchLike;
-  llm: LlmConfig;
+  /**
+   * Providers in priority order. The first is the report language's own provider;
+   * the rest are backups (see llmProviderChain). Each is tried in turn until one
+   * returns a report that passes validation.
+   */
+  providers: LlmConfig[];
   store: WeeklyStore;
   userId: string;
   weekStart: number;
@@ -241,6 +246,8 @@ export interface GenerateResult {
   model: string;
   tokensIn: number;
   tokensOut: number;
+  /** Provider/model attempts that did not produce the stored report, in order. */
+  attempts: Array<{ model: string; error: string }>;
 }
 
 /**
@@ -253,6 +260,10 @@ export interface GenerateResult {
 export async function generateWeeklyReport(options: GenerateOptions): Promise<GenerateResult> {
   const { store, userId, weekStart } = options;
 
+  if (options.providers.length === 0) {
+    throw new LlmError('not_configured', 'no model provider is configured');
+  }
+
   await store.markRun(userId, weekStart, 'analyzing');
 
   try {
@@ -260,13 +271,43 @@ export async function generateWeeklyReport(options: GenerateOptions): Promise<Ge
     const facts = computeFacts(games, weekStart, options.timezone);
     const messages = buildReportMessages(facts, options.locale);
 
-    const completion: LlmResult = await completeJson(options.fetchImpl, options.llm, {
-      system: messages.system,
-      user: messages.user,
-      maxTokens: 900,
-    });
+    // Walk the provider chain. A failure — missing model, upstream error, or output
+    // that fails validation — falls through to the next provider, because a second
+    // model often follows the schema where the first did not.
+    const attempts: Array<{ model: string; error: string }> = [];
+    let completion: Awaited<ReturnType<typeof completeJsonAuto>> | null = null;
+    let report: WeeklyReport | null = null;
+    let lastError: unknown = null;
 
-    const report = parseWeeklyReport(completion.data);
+    for (const provider of options.providers) {
+      try {
+        const result = await completeJsonAuto(options.fetchImpl, provider, {
+          system: messages.system,
+          user: messages.user,
+          // Reasoning models bill thinking against this budget; 900 truncated them.
+          maxTokens: 2500,
+        });
+        report = parseWeeklyReport(result.data);
+        completion = result;
+        break;
+      } catch (err) {
+        attempts.push({
+          model: provider.model,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        lastError = err;
+      }
+    }
+
+    if (!completion || !report) {
+      // Preserve the typed error so the API can still distinguish "the model
+      // produced an unusable report" from "the provider is down".
+      if (lastError instanceof ReportValidationError || lastError instanceof LlmError) throw lastError;
+      throw new LlmError(
+        'upstream',
+        `all providers failed: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+      );
+    }
 
     const { reportId } = await store.saveReport({
       userId,
@@ -290,6 +331,7 @@ export async function generateWeeklyReport(options: GenerateOptions): Promise<Ge
       model: completion.model,
       tokensIn: completion.tokensIn,
       tokensOut: completion.tokensOut,
+      attempts,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

@@ -233,6 +233,24 @@ the week boundary comes from `user_preferences.timezone`. The **provider is chos
 independently via `LLM_*_ZH` / `LLM_*_EN` (see the configuration table). Without an override, a
 language falls back to the default `LLM_*` provider, so a single provider also works.
 
+Two resilience layers sit behind that:
+
+1. **Model auto-recovery.** Providers retire and rename models constantly — during this project's
+   own deployment DeepSeek silently dropped `deepseek-chat` and Gemini started prefixing ids with
+   `models/`. If the configured model returns "not found", the client asks the provider for
+   `GET /models`, picks the newest model of the same family *and* tier (a `flash` is never silently
+   swapped for a `pro`), and retries once. The model that actually answered is what gets stored in
+   `weekly_reports.model`.
+2. **Provider fallback.** The report language's provider is tried first and the other language's
+   provider second, so DeepSeek and Gemini cover each other. Fallback happens on any failure —
+   outage, missing model, or output that fails validation — and every failed attempt is recorded in
+   the response's `attempts` array and in `weekly_runs.last_error`.
+
+A third rule handles reasoning models: they bill their thinking against `max_tokens`, so a small
+budget yields `finish_reason: "length"` with no content. That is detected as `truncated` and retried
+once with a larger budget instead of being reported as a malformed reply. (The live Chinese report
+used 1,678 output tokens, so the original 900-token budget would have cut it off.)
+
 Known limits, stated plainly: the report reasons over statistics and opening lines, not engine
 evaluations, so its tactical claims are deliberately generic. Generation runs on the weekly cron as
 well as this endpoint; see the ingestion section above for the skip rules that keep a repeated run

@@ -78,9 +78,9 @@ user_preferences  users  weekly_plan_items  weekly_reports  weekly_runs
 
 ```toml
 LLM_BASE_URL_ZH = "https://api.deepseek.com/v1"
-LLM_MODEL_ZH    = "deepseek-chat"
+LLM_MODEL_ZH    = "deepseek-flash"
 LLM_BASE_URL_EN = "https://generativelanguage.googleapis.com/v1beta/openai/"
-LLM_MODEL_EN    = "gemini-2.5-flash"
+LLM_MODEL_EN    = "gemini-3.8-flash"
 LLM_TIMEOUT_MS  = "45000"
 ```
 

@@ -13,7 +13,7 @@ import { ChessComError, fetchRecentGames } from './shared/chesscom.ts';
 import { createWeeklyStore } from './server/weeklyStore.ts';
 import { generateWeeklyReport, ReportValidationError } from './shared/weeklyReport.ts';
 import type { Locale } from './shared/weeklyReport.ts';
-import { anyLlmConfigured, llmConfigFromEnv, LlmError } from './shared/llm.ts';
+import { anyLlmConfigured, llmConfigFromEnv, llmProviderChain, LlmError } from './shared/llm.ts';
 import { previousWeekStartMs, weekStartMs } from './shared/week.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -596,9 +596,9 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
       const locale: Locale = prefs?.locale === 'en' ? 'en' : 'zh';
 
       // Resolved after the locale is known: each report language may use a
-      // different provider.
-      const llm = llmConfigFromEnv(process.env, locale);
-      if (!llm) {
+      // different provider, and the other language's provider is the backup.
+      const providers = llmProviderChain(process.env as Record<string, string | undefined>, locale, locale === 'zh' ? 'en' : 'zh');
+      if (providers.length === 0) {
         res.status(503).json({ error: 'LLM_NOT_CONFIGURED' });
         return;
       }
@@ -620,7 +620,7 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
 
       const result = await generateWeeklyReport({
         fetchImpl: fetch,
-        llm,
+        providers,
         store: weeklyStore,
         userId: user.id,
         weekStart,
@@ -635,6 +635,7 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
         locale,
         reportId: result.reportId,
         model: result.model,
+        attempts: result.attempts,
         tokensIn: result.tokensIn,
         tokensOut: result.tokensOut,
         facts: result.facts,

@@ -15,7 +15,7 @@ export type FetchLike = (
   init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal },
 ) => Promise<FetchLikeResponse>;
 
-export type LlmErrorCode = 'not_configured' | 'upstream' | 'invalid_response';
+export type LlmErrorCode = 'not_configured' | 'invalid_model' | 'truncated' | 'upstream' | 'invalid_response';
 
 export class LlmError extends Error {
   readonly code: LlmErrorCode;
@@ -173,6 +173,12 @@ export async function completeJson(
   }
 
   if (attempt.status < 200 || attempt.status >= 300) {
+    // A retired or misspelled model is the most common failure here (providers
+    // rename and deprecate constantly), and it is recoverable by looking up what
+    // the account actually has. Distinguish it from a genuine upstream outage.
+    if (isMissingModel(attempt.status, attempt.body)) {
+      throw new LlmError('invalid_model', `model "${config.model}" is not available`, attempt.status);
+    }
     throw new LlmError('upstream', `model provider responded ${attempt.status}`, attempt.status);
   }
 
@@ -184,7 +190,14 @@ export async function completeJson(
   }
 
   const content = payload?.choices?.[0]?.message?.content;
+  const finishReason = String(payload?.choices?.[0]?.finish_reason ?? '');
   if (typeof content !== 'string' || !content.trim()) {
+    // Reasoning models bill their thinking against max_tokens, so a small budget
+    // produces an empty answer with finish_reason "length". Report that distinctly
+    // so the caller can retry with more room instead of treating it as a bad reply.
+    if (finishReason === 'length') {
+      throw new LlmError('truncated', 'model hit the token limit before answering', attempt.status);
+    }
     throw new LlmError('invalid_response', 'provider returned no message content', attempt.status);
   }
 
@@ -201,4 +214,148 @@ export async function completeJson(
     tokensIn: Number(payload?.usage?.prompt_tokens ?? 0),
     tokensOut: Number(payload?.usage?.completion_tokens ?? 0),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Model recovery and provider fallback
+// ---------------------------------------------------------------------------
+
+/** Providers retire and rename models constantly; this separates that from a real outage. */
+function isMissingModel(status: number, body: string): boolean {
+  if (status === 404) return true;
+  if (status !== 400 && status !== 422) return false;
+  return (
+    /model/i.test(body) &&
+    /(not found|does not exist|not exist|unsupported|invalid|unknown|decommission|deprecat|no such)/i.test(body)
+  );
+}
+
+const NON_CHAT_MODEL = /(embed|tts|whisper|audio|speech|image|imagen|veo|moderation|rerank|ocr|davinci|babbage|guard|classif)/i;
+
+function familyOf(model: string): string {
+  return model.toLowerCase().split(/[-_./]/)[0] ?? '';
+}
+
+function tierOf(model: string): string {
+  return model
+    .toLowerCase()
+    .split(/[-_./]/)
+    .slice(1)
+    .filter((segment) => !/^\d/.test(segment))
+    .join('-');
+}
+
+function versionScore(model: string): number {
+  let best = 0;
+  for (const segment of model.toLowerCase().split(/[-_.]/)) {
+    const match = segment.match(/^(\d+(?:\.\d+)?)/);
+    if (match) best = Math.max(best, Number(match[1]));
+  }
+  return best;
+}
+
+/**
+ * Chooses the best replacement for a model the provider no longer serves.
+ *
+ * Stays inside the same family (a Gemini model is never replaced by a DeepSeek
+ * one), prefers the same tier so a cheap "flash" is not silently upgraded to an
+ * expensive "pro", and picks the highest version among what is left. Returns null
+ * when nothing matches, which the caller treats as "do not guess".
+ */
+export function pickReplacementModel(models: string[], configured: string): string | null {
+  // Gemini's OpenAI-compatible /models returns ids like "models/gemini-3.8-flash",
+  // while the chat endpoint takes the bare id. Normalise both sides before matching.
+  const normalize = (id: string): string => (id.includes('/') ? id.slice(id.lastIndexOf('/') + 1) : id);
+
+  const family = familyOf(normalize(configured));
+  const tier = tierOf(normalize(configured));
+
+  const candidates = models
+    .map(normalize)
+    .filter((model) => model.length > 0 && !NON_CHAT_MODEL.test(model) && familyOf(model) === family);
+  if (candidates.length === 0) return null;
+
+  const sameTier = candidates.filter((model) => tierOf(model) === tier);
+  const pool = sameTier.length > 0 ? sameTier : candidates;
+
+  const sorted = [...pool].sort((a, b) => versionScore(b) - versionScore(a) || a.localeCompare(b));
+  return sorted[0] ?? null;
+}
+
+/** Lists the model ids the provider exposes to this key. Empty on any failure. */
+export async function listModels(fetchImpl: FetchLike, config: LlmConfig): Promise<string[]> {
+  try {
+    const response = await fetchImpl(`${config.baseUrl}/models`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${config.apiKey}` },
+    });
+    if (!response.ok) return [];
+
+    const payload = JSON.parse(await response.text()) as { data?: Array<{ id?: unknown }> };
+    return Array.isArray(payload?.data)
+      ? payload.data.map((entry) => String(entry?.id ?? '')).filter(Boolean)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export interface AutoResult extends LlmResult {
+  /** True when the configured model was gone and a discovered one produced the reply. */
+  substituted: boolean;
+}
+
+/**
+ * completeJson plus one self-healing step: if the provider says the model does not
+ * exist, ask what it does have and retry once with the closest match.
+ */
+export async function completeJsonAuto(
+  fetchImpl: FetchLike,
+  config: LlmConfig,
+  params: CompleteJsonParams,
+): Promise<AutoResult> {
+  try {
+    return { ...(await completeJson(fetchImpl, config, params)), substituted: false };
+  } catch (err) {
+    if (!(err instanceof LlmError)) throw err;
+
+    // Reasoning models can spend the entire budget thinking. Give them more room
+    // once before giving up on the provider.
+    if (err.code === 'truncated') {
+      const grown = Math.min((params.maxTokens ?? 900) * 3, 8000);
+      if (grown <= (params.maxTokens ?? 900)) throw err;
+      return { ...(await completeJson(fetchImpl, config, { ...params, maxTokens: grown })), substituted: false };
+    }
+
+    if (err.code !== 'invalid_model') throw err;
+
+    const replacement = pickReplacementModel(await listModels(fetchImpl, config), config.model);
+    if (!replacement || replacement === config.model) throw err;
+
+    const retried = await completeJson(fetchImpl, { ...config, model: replacement }, params);
+    return { ...retried, substituted: true };
+  }
+}
+
+/**
+ * Ordered providers for one report: the language's own provider first, then the
+ * other language's provider as a backup (so DeepSeek and Gemini cover each other).
+ * Identical configurations are collapsed so a single-provider setup does not call
+ * the same endpoint twice.
+ */
+export function llmProviderChain(
+  env: Record<string, string | undefined>,
+  locale: LlmLocale,
+  fallbackLocale?: LlmLocale,
+): LlmConfig[] {
+  const configs = [llmConfigFromEnv(env, locale), fallbackLocale ? llmConfigFromEnv(env, fallbackLocale) : null];
+
+  const seen = new Set<string>();
+  return configs.filter((config): config is LlmConfig => {
+    if (!config) return false;
+    const identity = `${config.baseUrl}|${config.model}`;
+    if (seen.has(identity)) return false;
+    seen.add(identity);
+    return true;
+  });
 }

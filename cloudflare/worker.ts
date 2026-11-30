@@ -8,7 +8,7 @@ import { generateWeeklyReport, ReportValidationError } from '../shared/weeklyRep
 import type { Locale, PlanItem, RunStatus, WeeklyStore } from '../shared/weeklyReport.ts';
 import type { StoredGame } from '../shared/week.ts';
 import { previousWeekStartMs, weekStartMs } from '../shared/week.ts';
-import { anyLlmConfigured, llmConfigFromEnv, LlmError } from '../shared/llm.ts';
+import { anyLlmConfigured, llmConfigFromEnv, llmProviderChain, LlmError } from '../shared/llm.ts';
 import { runWeeklyCron } from '../shared/weeklyCron.ts';
 
 export interface Env {
@@ -957,9 +957,9 @@ export default {
       const locale: Locale = prefs?.locale === 'en' ? 'en' : 'zh';
 
       // Resolved after the locale is known: each report language may use a
-      // different provider.
-      const llm = llmConfigFromEnv(llmEnv(env), locale);
-      if (!llm) return jsonResp({ error: 'LLM_NOT_CONFIGURED' }, 503);
+      // different provider, and the other language's provider is the backup.
+      const providers = llmProviderChain(llmEnv(env), locale, locale === 'zh' ? 'en' : 'zh');
+      if (providers.length === 0) return jsonResp({ error: 'LLM_NOT_CONFIGURED' }, 503);
 
       const body = (await request.json().catch(() => null)) as { weekStart?: unknown } | null;
       const requested = Number(body?.weekStart);
@@ -977,7 +977,7 @@ export default {
       try {
         const result = await generateWeeklyReport({
           fetchImpl: fetch,
-          llm,
+          providers,
           store: createWorkerWeeklyStore(env.DB),
           userId: authUser.id,
           weekStart,
@@ -992,6 +992,7 @@ export default {
           locale,
           reportId: result.reportId,
           model: result.model,
+          attempts: result.attempts,
           tokensIn: result.tokensIn,
           tokensOut: result.tokensOut,
           facts: result.facts,
@@ -1077,11 +1078,11 @@ export default {
         },
 
         generate: async (user, weekStart) => {
-          const config = llmConfigFromEnv(llmEnv(env), user.locale);
-          if (!config) throw new Error(`model provider not configured for ${user.locale}`);
+          const providers = llmProviderChain(llmEnv(env), user.locale, user.locale === 'zh' ? 'en' : 'zh');
+          if (providers.length === 0) throw new Error(`model provider not configured for ${user.locale}`);
           await generateWeeklyReport({
             fetchImpl: fetch,
-            llm: config,
+            providers,
             store: createWorkerWeeklyStore(env.DB),
             userId: user.id,
             weekStart,
