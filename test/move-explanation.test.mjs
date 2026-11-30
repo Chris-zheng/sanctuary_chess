@@ -125,3 +125,52 @@ test('english wording follows the locale', () => {
   assert.equal(r.badgeLabel, 'Mistake');
   assert.match(r.explanation, /12\.0?%/);
 });
+
+// ---------------------------------------------------------------------------
+// Consequence analysis: "blunder" is only coaching if it says what it cost.
+// Position after 1.e4 e5 2.Nf3 Nc6 3.Nxe5: the knight on e5 is attacked by Nc6
+// and defended by nothing.
+// ---------------------------------------------------------------------------
+function knightDroppedFrame() {
+  return frames(['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f3e5']);
+}
+
+test('a mistake names the hanging piece, its square and its value', () => {
+  const f = knightDroppedFrame();
+  const r = rationale({
+    frame: f[5],
+    prevFrame: f[4],
+    analyzedMove: analyzed({ quality: 'mistake', winLossPct: 14.2, evalAfterWhiteCp: -150, bestUci: 'f1c4' }),
+    prevAnalyzedMove: analyzed({ evalAfterWhiteCp: 20 }),
+  });
+
+  assert.match(r.explanation, /e5/, 'names the square');
+  assert.match(r.explanation, /3 分/, 'names the material cost');
+});
+
+test('a blunder explains the loss and the alternative in the same breath', () => {
+  const f = knightDroppedFrame();
+  const r = rationale({
+    frame: f[5],
+    prevFrame: f[4],
+    analyzedMove: analyzed({ quality: 'blunder', winLossPct: 21.3, evalAfterWhiteCp: -260, bestUci: 'f1c4' }),
+    prevAnalyzedMove: analyzed({ evalAfterWhiteCp: 20 }),
+  });
+
+  assert.match(r.explanation, /大漏着/);
+  assert.match(r.explanation, /3 分/);
+  assert.match(r.explanation, /f1→c4/, 'names the move that should have been played');
+});
+
+test('the suggested move is justified by what it wins', () => {
+  const f = frames(['e2e4', 'e7e5', 'g1f3', 'b8c6', 'b1c3']);
+  const r = rationale({
+    frame: f[5],
+    prevFrame: f[4],
+    analyzedMove: analyzed({ quality: 'inaccuracy', winLossPct: 8.1, evalAfterWhiteCp: -40, bestUci: 'f3e5' }),
+    prevAnalyzedMove: analyzed({ evalAfterWhiteCp: 20 }),
+  });
+
+  assert.match(r.explanation, /白吃对方兵/, 'the reason is concrete material, not a vibe');
+  assert.match(r.explanation, /\+1 分/);
+});

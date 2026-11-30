@@ -76,6 +76,67 @@ function describeUciAction(
   return { mover, captured, isCastle, isPromotion, readable };
 }
 
+const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+
+function squareLabel(r: number, c: number): string {
+  return `${FILES[c]}${8 - r}`;
+}
+
+/**
+ * Pieces of `side` that are attacked and not defended.
+ *
+ * This is what makes a bad move concrete: instead of "you weakened your position",
+ * the panel can say "your knight on f5 is hanging, that is 3 points".
+ */
+function hangingPieces(
+  board: (ReplayCell | null)[][],
+  side: 'w' | 'b',
+): { square: string; type: ReplayPieceType; value: number }[] {
+  const enemy = side === 'w' ? 'b' : 'w';
+  const found: { square: string; type: ReplayPieceType; value: number }[] = [];
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const cell = board[r]?.[c];
+      if (!cell || cell.color !== side || cell.type === 'k') continue;
+      if (isSquareAttacked(board, r, c, enemy) && !isSquareAttacked(board, r, c, side)) {
+        found.push({ square: squareLabel(r, c), type: cell.type, value: PIECE_VAL[cell.type] });
+      }
+    }
+  }
+
+  return found.sort((a, b) => b.value - a.value);
+}
+
+/**
+ * What the recommended move actually achieves, phrased from the board before it.
+ * Returns null when nothing specific can be claimed, so the caller can fall back to
+ * a neutral sentence rather than inventing a reason.
+ */
+function describeBenefit(
+  board: (ReplayCell | null)[][],
+  uci: string,
+  locale: Locale,
+): string | null {
+  const info = describeUciAction(board, uci, locale);
+  if (!info.mover) return null;
+  const pNames = PIECE_NAME[locale];
+  const isEn = locale === 'en';
+
+  if (info.captured) {
+    const name = pNames[info.captured.type];
+    const value = PIECE_VAL[info.captured.type];
+    return isEn ? `win the ${name} (+${value})` : `白吃对方${name}（+${value} 分）`;
+  }
+  if (info.isPromotion) {
+    return isEn ? 'promote the pawn' : '把兵升变，直接换成强力子力';
+  }
+  if (info.isCastle) {
+    return isEn ? 'castle the king to safety' : '完成易位，先把王放安全';
+  }
+  return null;
+}
+
 export function buildMoveRationale(params: {
   frame: ReplayFrame;
   prevFrame: ReplayFrame | null;
@@ -216,65 +277,80 @@ export function buildMoveRationale(params: {
         ? `A solid practical move (only -${lossStr} win probability). Keeps your structure sound${bestAlt ? `; Stockfish slightly preferred ${bestAlt}` : ''}.`
         : `稳健实用的实战着法（胜率仅微降 ${lossStr}），局面保持平衡${bestAlt ? `；引擎略偏爱 ${bestAlt}` : ''}。`;
     } else if (q === 'inaccuracy') {
-      const missedCap =
-        bestAltInfo?.captured && bestAlt
-          ? isEn
-            ? ` Missing ${bestAlt} (capturing the ${pNames[bestAltInfo.captured.type]}) conceded some initiative.`
-            : ` 错过了更具威胁的 ${bestAlt}（吃${pNames[bestAltInfo.captured.type]}），让出了一定先手。`
-          : bestAlt
-          ? isEn
-            ? ` Playing ${bestAlt} kept sharper control over the position.`
-            : ` 改走 ${bestAlt} 能更紧凑地保持局面压力。`
-          : '';
+      const benefit =
+        bestAlt && prevFrame && analyzedMove.bestUci
+          ? describeBenefit(prevFrame.board, analyzedMove.bestUci, locale)
+          : null;
+      const loose = landedHanging
+        ? isEn
+          ? ` It also leaves the ${pieceWord} on an attacked, undefended square.`
+          : ` 另外，这步让${pieceWord}停在受攻又没有保护的格子上。`
+        : '';
+      const fix = bestAlt
+        ? isEn
+          ? ` ${bestAlt} was more precise${benefit ? ` — it can ${benefit}` : ''}.`
+          : ` 改走 ${bestAlt} 更精确${benefit ? `：可以${benefit}` : ''}。`
+        : '';
       explanation = isEn
-        ? `Slight drop in precision (-${lossStr} win chance, ${evalDeltaText}).${missedCap}`
-        : `精准度略有下滑（胜率 -${lossStr}，评分 ${evalDeltaText}）。${missedCap}`;
+        ? `Not a mistake, but it gives up accuracy: win chance -${lossStr} (${evalDeltaText}).${loose}${fix}`
+        : `这步不算错，但不够精确：胜率下降 ${lossStr}（评分 ${evalDeltaText}）。${loose}${fix}`;
     } else if (q === 'mistake') {
-      const reasonClause = landedHanging
+      const worst = hangingPieces(frame.board, moverSide)[0] ?? null;
+      const reason = worst
         ? isEn
-          ? `Moving the ${pieceWord} leaves it undefended on an attacked square`
-          : `将${pieceWord}移至无保护的受攻格，留下了明显破绽`
+          ? `After this move your ${pNames[worst.type]} on ${worst.square} is attacked and undefended; losing it costs ${worst.value} points.`
+          : `走完后 ${worst.square} 上的${pNames[worst.type]}无人保护且正被攻击，丢掉就是 ${worst.value} 分。`
         : threatInfo?.captured && threatUci
+          ? isEn
+            ? `The opponent can now answer ${threatInfo.readable}, winning your ${pNames[threatInfo.captured.type]}.`
+            : `对手现在可以直接 ${threatInfo.readable}，吃掉你的${pNames[threatInfo.captured.type]}。`
+          : isEn
+            ? `Control passes to the opponent; the evaluation shifts ${evalDeltaText}.`
+            : `主动权交回对手，评分变成 ${evalDeltaText}。`;
+      const benefit =
+        bestAlt && prevFrame && analyzedMove.bestUci
+          ? describeBenefit(prevFrame.board, analyzedMove.bestUci, locale)
+          : null;
+      const fix = bestAlt
         ? isEn
-          ? `It allows the strong reply ${threatInfo.readable} targeting your ${pNames[threatInfo.captured.type]}`
-          : `给对手留下了强力反击 ${threatInfo.readable}（攻击${pNames[threatInfo.captured.type]}）`
-        : isEn
-        ? `This ${pieceWord} move significantly weakens your position`
-        : `此步动${pieceWord}导致局面明显转弱`;
-      const fixClause = bestAlt
-        ? isEn
-          ? `; ${bestAlt} was much stronger.`
-          : `；更稳妥的正着是 ${bestAlt}。`
-        : '.';
+          ? ` ${bestAlt} avoided all of this${benefit ? ` and could ${benefit}` : ''}.`
+          : ` 改走 ${bestAlt} 能避开这些问题${benefit ? `，还能${benefit}` : ''}。`
+        : '';
       explanation = isEn
-        ? `${reasonClause} (-${lossStr} win chance, ${evalDeltaText})${fixClause}`
-        : `${reasonClause}（胜率 -${lossStr}，评分 ${evalDeltaText}）${fixClause}`;
+        ? `Mistake, -${lossStr} win chance. ${reason}${fix}`
+        : `失误，胜率下降 ${lossStr}。${reason}${fix}`;
     } else {
       // Blunder
-      const mateSwing = analyzedMove.mateAfterWhite !== undefined && analyzedMove.mateAfterWhite !== 0;
-      const reasonClause = mateSwing
+      const mateSwing =
+        analyzedMove.mateAfterWhite !== undefined && analyzedMove.mateAfterWhite !== 0;
+      const worst = hangingPieces(frame.board, moverSide)[0] ?? null;
+      const reason = mateSwing
         ? isEn
-          ? 'Critical blunder — walks into a forced checkmate sequence or misses an immediate mating attack'
-          : '致命漏着：直接陷入强制被杀或错失必杀手段'
-        : landedHanging
+          ? 'This walks into a forced mate, or throws away one you had — the score no longer describes the position.'
+          : '这步直接走进强制将杀（或错失已有的杀棋），已经不是分数层面的问题了。'
+        : worst
+          ? isEn
+            ? `It drops the ${pNames[worst.type]} on ${worst.square}: ${worst.value} points gone with nothing in return.`
+            : `直接丢子：${worst.square} 的${pNames[worst.type]}没有保护，白亏 ${worst.value} 分且没有补偿。`
+          : threatInfo?.captured && threatUci
+            ? isEn
+              ? `The reply ${threatInfo.readable} wins your ${pNames[threatInfo.captured.type]} outright.`
+              : `对手用 ${threatInfo.readable} 就能直接赢走你的${pNames[threatInfo.captured.type]}。`
+            : isEn
+              ? `The evaluation collapses (${evalDeltaText}); the position is no longer balanced.`
+              : `局势直接崩了（${evalDeltaText}），已经不再是均势。`;
+      const benefit =
+        bestAlt && prevFrame && analyzedMove.bestUci
+          ? describeBenefit(prevFrame.board, analyzedMove.bestUci, locale)
+          : null;
+      const fix = bestAlt
         ? isEn
-          ? `Critical blunder — hangs the ${pieceWord} on an undefended square`
-          : `致命漏着：白白将${pieceWord}送至无保护的受攻格`
-        : threatInfo?.captured && threatUci
-        ? isEn
-          ? `Critical blunder — allows ${threatInfo.readable} winning the ${pNames[threatInfo.captured.type]}`
-          : `致命漏着：被对手走出 ${threatInfo.readable} 直接夺取${pNames[threatInfo.captured.type]}`
-        : isEn
-        ? `Critical blunder — swung the evaluation sharply (${evalDeltaText})`
-        : `致命漏着：导致局势急转直下（评分 ${evalDeltaText}）`;
-      const fixClause = bestAlt
-        ? isEn
-          ? ` (-${lossStr} win chance). Engine strongly recommended ${bestAlt}.`
-          : `（胜率暴跌 ${lossStr}）。引擎强烈建议改走 ${bestAlt}。`
-        : isEn
-        ? ` (-${lossStr} win chance).`
-        : `（胜率暴跌 ${lossStr}）。`;
-      explanation = `${reasonClause}${fixClause}`;
+          ? ` ${bestAlt} was the move${benefit ? ` — it could ${benefit}` : ''}.`
+          : ` 正着是 ${bestAlt}${benefit ? `：可以${benefit}` : ''}。`
+        : '';
+      explanation = isEn
+        ? `Blunder, -${lossStr} win chance. ${reason}${fix}`
+        : `大漏着，胜率暴跌 ${lossStr}。${reason}${fix}`;
     }
 
     return {
