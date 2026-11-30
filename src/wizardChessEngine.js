@@ -5416,7 +5416,9 @@ export function initWizardChess() {
         roomPill.style.display = 'none';
       }
 
-      if (capturedByWhite > 0 || capturedByBlack > 0) {
+      // Always visible during a game, so it can be found before the first capture;
+      // an empty side shows a dash rather than the whole tray disappearing.
+      if (!inHomeScreen && !viewingTrophyWall) {
         const GLYPH = { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛', k: '♚' };
         const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
         const total = (list) => list.reduce((sum, t) => sum + (VALUE[t] || 0), 0);
@@ -5426,6 +5428,10 @@ export function initWizardChess() {
             .sort((a, b) => (VALUE[b] || 0) - (VALUE[a] || 0))
             .map((t) => `<span class="captured-chip">${GLYPH[t] || ''}</span>`)
             .join('');
+        const renderSide = (color) =>
+          capturedPieces[color].length
+            ? chips(capturedPieces[color])
+            : '<span class="captured-empty">—</span>';
         const diff = total(capturedPieces.w) - total(capturedPieces.b);
         const sides = [
           { color: 'w', label: isEn ? 'White won' : '白吃', adv: diff > 0 ? diff : 0 },
@@ -5436,7 +5442,7 @@ export function initWizardChess() {
             (s) => `
             <span class="captured-side">
               <span class="captured-side-label">${s.label}</span>
-              <span class="captured-chips ${s.color}">${chips(capturedPieces[s.color])}</span>
+              <span class="captured-chips ${s.color}">${renderSide(s.color)}</span>
               ${s.adv > 0 ? `<span class="captured-adv">+${s.adv}</span>` : ''}
             </span>`,
           )

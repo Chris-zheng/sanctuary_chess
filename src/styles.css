@@ -5292,9 +5292,19 @@ body.cinematic-ui-hidden #piece-hover-tip {
  * Captured pieces at the board edge
  * ------------------------------------------------------------------------- */
 .captured-pill {
-  min-width: min(600px, 90vw);
-  justify-content: space-between;
-  gap: 18px;
+  /* Centred under the board rather than stuck in the bottom-left corner. */
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  min-width: min(440px, 86vw);
+  justify-content: center;
+  gap: 22px;
+  z-index: 12;
+}
+
+.captured-empty {
+  color: rgba(226, 232, 240, 0.45);
 }
 
 .captured-side {
