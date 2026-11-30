@@ -20,6 +20,8 @@
     "worker:d1:migrate": "wrangler d1 execute wizard-chess-db --remote --file=cloudflare/schema.sql",
     "worker:d1:query": "wrangler d1 execute wizard-chess-db --remote --command",
     "worker:secret:llm-key": "wrangler secret put LLM_API_KEY",
+    "worker:secret:llm-key-zh": "wrangler secret put LLM_API_KEY_ZH",
+    "worker:secret:llm-key-en": "wrangler secret put LLM_API_KEY_EN",
     "worker:secret:list": "wrangler secret list",
     "worker:tail": "wrangler tail --format pretty",
     "worker:deployments": "wrangler deployments list",

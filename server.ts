@@ -13,7 +13,7 @@ import { ChessComError, fetchRecentGames } from './shared/chesscom.ts';
 import { createWeeklyStore } from './server/weeklyStore.ts';
 import { generateWeeklyReport, ReportValidationError } from './shared/weeklyReport.ts';
 import type { Locale } from './shared/weeklyReport.ts';
-import { llmConfigFromEnv, LlmError } from './shared/llm.ts';
+import { anyLlmConfigured, llmConfigFromEnv, LlmError } from './shared/llm.ts';
 import { previousWeekStartMs, weekStartMs } from './shared/week.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -585,11 +585,6 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
   app.post('/api/user/weekly/generate', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.authUser!;
-      const llm = llmConfigFromEnv(process.env);
-      if (!llm) {
-        res.status(503).json({ error: 'LLM_NOT_CONFIGURED' });
-        return;
-      }
 
       const prefs = await d1.first<{ timezone?: string; locale?: string }>(
         // SELECT * tolerates databases created before a column was added (there is
@@ -599,6 +594,14 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
       );
       const timezone = prefs?.timezone || 'Asia/Shanghai';
       const locale: Locale = prefs?.locale === 'en' ? 'en' : 'zh';
+
+      // Resolved after the locale is known: each report language may use a
+      // different provider.
+      const llm = llmConfigFromEnv(process.env, locale);
+      if (!llm) {
+        res.status(503).json({ error: 'LLM_NOT_CONFIGURED' });
+        return;
+      }
 
       const now = new Date();
       const currentWeekStart = weekStartMs(now, timezone);
@@ -690,7 +693,7 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
 
       res.json({
         reports,
-        generationEnabled: llmConfigFromEnv(process.env) !== null,
+        generationEnabled: anyLlmConfigured(process.env),
       });
     } catch {
       res.status(500).json({ error: 'WEEKLY_LIST_FAILED' });

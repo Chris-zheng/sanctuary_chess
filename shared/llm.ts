@@ -46,17 +46,69 @@ export interface LlmResult {
 export const DEFAULT_LLM_BASE_URL = 'https://api.openai.com/v1';
 export const DEFAULT_LLM_MODEL = 'gpt-4o-mini';
 
-/** Returns null when no API key is configured, so callers can report "not configured". */
-export function llmConfigFromEnv(env: Record<string, string | undefined>): LlmConfig | null {
-  const apiKey = (env.LLM_API_KEY ?? '').trim();
+export type LlmLocale = 'zh' | 'en';
+
+const LOCALE_SUFFIX: Record<LlmLocale, string> = { zh: 'ZH', en: 'EN' };
+
+function trim(value: string | undefined): string {
+  return (value ?? '').trim();
+}
+
+/**
+ * Resolves the provider used for one report language.
+ *
+ * Overrides are opt-in and form a set: setting `LLM_API_KEY_EN` makes English
+ * reports use that provider, described by `LLM_BASE_URL_EN` / `LLM_MODEL_EN`.
+ * Everything without an override keeps using the default `LLM_*` configuration,
+ * so a single provider is still a valid setup.
+ *
+ * When an override key exists, its URL and model do **not** inherit from the
+ * default provider — falling back to the built-in defaults instead. Inheriting
+ * would silently send one provider's key to another provider's endpoint, which is
+ * a much worse failure than requiring the URL to be stated explicitly.
+ *
+ * Returns null when no API key is configured for that language.
+ */
+export function llmConfigFromEnv(
+  env: Record<string, string | undefined>,
+  locale?: LlmLocale,
+): LlmConfig | null {
+  const suffix = locale ? LOCALE_SUFFIX[locale] : '';
+  const localeKey = suffix ? trim(env[`LLM_API_KEY_${suffix}`]) : '';
+
+  const pick = (base: string, fallback: string): string => {
+    if (suffix && localeKey) return trim(env[`${base}_${suffix}`]) || fallback;
+    return trim(env[base]) || fallback;
+  };
+
+  const apiKey = localeKey || trim(env.LLM_API_KEY);
   if (!apiKey) return null;
 
+  // Timeouts are not provider-specific: a language override still uses the shared
+  // LLM_TIMEOUT_MS. (Falling back to the literal "45_000" here would produce NaN
+  // and make setTimeout fire immediately, aborting every request.)
+  const timeoutRaw =
+    (suffix ? trim(env[`LLM_TIMEOUT_MS_${suffix}`]) : '') || trim(env.LLM_TIMEOUT_MS) || '45000';
+  const parsedTimeout = Number(timeoutRaw);
+
   return {
-    baseUrl: (env.LLM_BASE_URL ?? DEFAULT_LLM_BASE_URL).trim().replace(/\/+$/, ''),
     apiKey,
-    model: (env.LLM_MODEL ?? DEFAULT_LLM_MODEL).trim(),
-    timeoutMs: Number(env.LLM_TIMEOUT_MS ?? 45_000),
+    baseUrl: pick('LLM_BASE_URL', DEFAULT_LLM_BASE_URL).replace(/\/+$/, ''),
+    model: pick('LLM_MODEL', DEFAULT_LLM_MODEL),
+    timeoutMs: Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 45_000,
   };
+}
+
+/**
+ * True when at least one language has a provider configured. The UI uses this to
+ * decide whether to offer the generate button at all.
+ */
+export function anyLlmConfigured(env: Record<string, string | undefined>): boolean {
+  return (
+    llmConfigFromEnv(env) !== null ||
+    llmConfigFromEnv(env, 'zh') !== null ||
+    llmConfigFromEnv(env, 'en') !== null
+  );
 }
 
 function stripCodeFence(text: string): string {

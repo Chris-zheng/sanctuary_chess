@@ -25,10 +25,17 @@ binding = "DB"
 database_name = "wizard-chess-db"
 database_id = "8c967aa2-257e-46ba-995e-efd89b6c8333"
 
-# Non-secret runtime configuration. The API key itself is a secret (see DEPLOY.md).
+# Non-secret runtime configuration. API keys are secrets (see DEPLOY.md).
+#
+# One provider per report language: `zh` reports go to DeepSeek, `en` reports to
+# Gemini through its OpenAI-compatible endpoint. The keys live in secrets
+# (LLM_API_KEY_ZH / LLM_API_KEY_EN); without an override a language falls back to
+# the default LLM_* provider, which is unset here.
 [vars]
-LLM_BASE_URL = "https://api.openai.com/v1"
-LLM_MODEL = "gpt-4o-mini"
+LLM_BASE_URL_ZH = "https://api.deepseek.com/v1"
+LLM_MODEL_ZH = "deepseek-chat"
+LLM_BASE_URL_EN = "https://generativelanguage.googleapis.com/v1beta/openai/"
+LLM_MODEL_EN = "gemini-2.5-flash"
 LLM_TIMEOUT_MS = "45000"
 WEEKLY_CRON_MAX_USERS = "10"
 

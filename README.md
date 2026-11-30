@@ -50,6 +50,8 @@ instead of the local SQLite file:
 | `LLM_API_KEY` | Enables weekly report generation. Without it the generate endpoint returns `503 LLM_NOT_CONFIGURED`. |
 | `LLM_BASE_URL` | OpenAI-compatible base URL (default `https://api.openai.com/v1`; DeepSeek: `https://api.deepseek.com/v1`) |
 | `LLM_MODEL` | Model id (default `gpt-4o-mini`) |
+| `LLM_API_KEY_ZH` / `LLM_BASE_URL_ZH` / `LLM_MODEL_ZH` | Optional Chinese-report provider, overriding the defaults for `zh` |
+| `LLM_API_KEY_EN` / `LLM_BASE_URL_EN` / `LLM_MODEL_EN` | Optional English-report provider, overriding the defaults for `en` |
 | `LLM_TIMEOUT_MS` | Per-request timeout (default `45000`) |
 | `WEEKLY_CRON_MAX_USERS` | Players handled per cron invocation (default `10`, hard cap `25`) |
 
@@ -226,7 +228,10 @@ The pipeline is split so each step is inspectable:
    (`analyzing → delivered | failed`, with the error message and an attempt counter).
 
 Report language follows `user_preferences.locale` (`zh` default, `en` supported); the timezone for
-the week boundary comes from `user_preferences.timezone`.
+the week boundary comes from `user_preferences.timezone`. The **provider is chosen per language**:
+`zh` reports go to DeepSeek and `en` reports to Gemini in the current configuration, each configured
+independently via `LLM_*_ZH` / `LLM_*_EN` (see the configuration table). Without an override, a
+language falls back to the default `LLM_*` provider, so a single provider also works.
 
 Known limits, stated plainly: the report reasons over statistics and opening lines, not engine
 evaluations, so its tactical claims are deliberately generic. Generation runs on the weekly cron as

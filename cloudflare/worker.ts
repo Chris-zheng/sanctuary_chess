@@ -8,7 +8,7 @@ import { generateWeeklyReport, ReportValidationError } from '../shared/weeklyRep
 import type { Locale, PlanItem, RunStatus, WeeklyStore } from '../shared/weeklyReport.ts';
 import type { StoredGame } from '../shared/week.ts';
 import { previousWeekStartMs, weekStartMs } from '../shared/week.ts';
-import { llmConfigFromEnv, LlmError } from '../shared/llm.ts';
+import { anyLlmConfigured, llmConfigFromEnv, LlmError } from '../shared/llm.ts';
 import { runWeeklyCron } from '../shared/weeklyCron.ts';
 
 export interface Env {
@@ -24,6 +24,14 @@ export interface Env {
   LLM_BASE_URL?: string;
   LLM_MODEL?: string;
   LLM_TIMEOUT_MS?: string;
+  // Optional per-language provider overrides (e.g. Gemini for English, DeepSeek
+  // for Chinese). See llmConfigFromEnv for the resolution rules.
+  LLM_API_KEY_ZH?: string;
+  LLM_BASE_URL_ZH?: string;
+  LLM_MODEL_ZH?: string;
+  LLM_API_KEY_EN?: string;
+  LLM_BASE_URL_EN?: string;
+  LLM_MODEL_EN?: string;
   /** Upper bound on players handled per cron invocation (default 10, hard cap 25). */
   WEEKLY_CRON_MAX_USERS?: string;
 }
@@ -278,6 +286,22 @@ function cronUserLimit(raw: string | undefined): number {
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed <= 0) return 10;
   return Math.min(25, Math.max(1, Math.trunc(parsed)));
+}
+
+/** The subset of env that LLM configuration reads, in one place. */
+function llmEnv(env: Env): Record<string, string | undefined> {
+  return {
+    LLM_API_KEY: env.LLM_API_KEY,
+    LLM_BASE_URL: env.LLM_BASE_URL,
+    LLM_MODEL: env.LLM_MODEL,
+    LLM_TIMEOUT_MS: env.LLM_TIMEOUT_MS,
+    LLM_API_KEY_ZH: env.LLM_API_KEY_ZH,
+    LLM_BASE_URL_ZH: env.LLM_BASE_URL_ZH,
+    LLM_MODEL_ZH: env.LLM_MODEL_ZH,
+    LLM_API_KEY_EN: env.LLM_API_KEY_EN,
+    LLM_BASE_URL_EN: env.LLM_BASE_URL_EN,
+    LLM_MODEL_EN: env.LLM_MODEL_EN,
+  };
 }
 
 interface IngestSummary {
@@ -834,12 +858,7 @@ export default {
 
       return jsonResp({
         reports,
-        generationEnabled:
-          llmConfigFromEnv({
-            LLM_API_KEY: env.LLM_API_KEY,
-            LLM_BASE_URL: env.LLM_BASE_URL,
-            LLM_MODEL: env.LLM_MODEL,
-          }) !== null,
+        generationEnabled: anyLlmConfigured(llmEnv(env)),
       });
     }
 
@@ -929,14 +948,6 @@ export default {
       const authUser = await getAuthenticatedUser(request, env);
       if (!authUser) return jsonResp({ error: 'UNAUTHORIZED' }, 401);
 
-      const llm = llmConfigFromEnv({
-        LLM_API_KEY: env.LLM_API_KEY,
-        LLM_BASE_URL: env.LLM_BASE_URL,
-        LLM_MODEL: env.LLM_MODEL,
-        LLM_TIMEOUT_MS: env.LLM_TIMEOUT_MS,
-      });
-      if (!llm) return jsonResp({ error: 'LLM_NOT_CONFIGURED' }, 503);
-
       const prefs = await env.DB.prepare(
         'SELECT * FROM user_preferences WHERE user_id = ?',
       )
@@ -944,6 +955,11 @@ export default {
         .first<{ timezone: string; locale: string }>();
       const timezone = prefs?.timezone || 'Asia/Shanghai';
       const locale: Locale = prefs?.locale === 'en' ? 'en' : 'zh';
+
+      // Resolved after the locale is known: each report language may use a
+      // different provider.
+      const llm = llmConfigFromEnv(llmEnv(env), locale);
+      if (!llm) return jsonResp({ error: 'LLM_NOT_CONFIGURED' }, 503);
 
       const body = (await request.json().catch(() => null)) as { weekStart?: unknown } | null;
       const requested = Number(body?.weekStart);
@@ -1003,12 +1019,9 @@ export default {
    * far inside the cron CPU budget (a couple of HTTP requests per user).
    */
   async scheduled(_controller: unknown, env: Env): Promise<void> {
-    const llmConfig = llmConfigFromEnv({
-      LLM_API_KEY: env.LLM_API_KEY,
-      LLM_BASE_URL: env.LLM_BASE_URL,
-      LLM_MODEL: env.LLM_MODEL,
-      LLM_TIMEOUT_MS: env.LLM_TIMEOUT_MS,
-    });
+    // Provider choice is per player: Chinese and English reports may be served by
+    // different models.
+    const generationEnabled = anyLlmConfigured(llmEnv(env));
 
     const summary = await runWeeklyCron(
       {
@@ -1064,10 +1077,11 @@ export default {
         },
 
         generate: async (user, weekStart) => {
-          if (!llmConfig) throw new Error('model provider not configured');
+          const config = llmConfigFromEnv(llmEnv(env), user.locale);
+          if (!config) throw new Error(`model provider not configured for ${user.locale}`);
           await generateWeeklyReport({
             fetchImpl: fetch,
-            llm: llmConfig,
+            llm: config,
             store: createWorkerWeeklyStore(env.DB),
             userId: user.id,
             weekStart,
@@ -1082,7 +1096,7 @@ export default {
         retryAfterMs: 24 * 60 * 60 * 1000,
       },
       new Date(),
-      { limit: cronUserLimit(env.WEEKLY_CRON_MAX_USERS), generationEnabled: llmConfig !== null },
+      { limit: cronUserLimit(env.WEEKLY_CRON_MAX_USERS), generationEnabled },
     );
 
     console.log(`[weekly-cron] summary ${JSON.stringify(summary)}`);

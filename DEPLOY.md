@@ -73,35 +73,39 @@ user_preferences  users  weekly_plan_items  weekly_reports  weekly_runs
 
 ## 3. 配置模型
 
-非敏感参数已有默认值（[wrangler.toml](../wrangler.toml) 的 `[vars]`）：
+报告按**用户语言**选择提供商：中文走 DeepSeek，英文走 Gemini（Gemini 的 OpenAI 兼容端点）。
+非敏感参数已在 [wrangler.toml](../wrangler.toml) 的 `[vars]` 里：
 
 ```toml
-LLM_BASE_URL = "https://api.openai.com/v1"
-LLM_MODEL    = "gpt-4o-mini"
-LLM_TIMEOUT_MS = "45000"
-WEEKLY_CRON_MAX_USERS = "10"
+LLM_BASE_URL_ZH = "https://api.deepseek.com/v1"
+LLM_MODEL_ZH    = "deepseek-chat"
+LLM_BASE_URL_EN = "https://generativelanguage.googleapis.com/v1beta/openai/"
+LLM_MODEL_EN    = "gemini-2.5-flash"
+LLM_TIMEOUT_MS  = "45000"
 ```
 
-换供应商改这里即可，例如 DeepSeek：
-
-```toml
-LLM_BASE_URL = "https://api.deepseek.com/v1"
-LLM_MODEL    = "deepseek-chat"
-```
+换模型只改这两组（也可以只配一种语言，另一种会回退到默认 `LLM_*` 提供商）。
 
 写入 API Key（交互式，**不会回显**）：
 
 ```bash
-npm run worker:secret:llm-key
-# Enter a secret value: <粘贴 key，回车>
+npm run worker:secret:llm-key-zh   # DeepSeek 的 key
+npm run worker:secret:llm-key-en   # Gemini 的 key
 ```
 
 校验：
 
 ```bash
 npm run worker:secret:list
-# 应看到 LLM_API_KEY
+# 应看到 LLM_API_KEY_EN / LLM_API_KEY_ZH
 ```
+
+注意两点：
+
+- **Key 和地址必须成对设置**。如果只设了 `LLM_API_KEY_EN` 而没设 `LLM_BASE_URL_EN`，英文报告会回退到内置默认地址
+  （`https://api.openai.com/v1`），而不是中文那套 DeepSeek 地址——这是故意的，避免把一家的 key 发到另一家的端点。
+- Gemini 的可用模型名会变，可先查一次：
+  `curl -s -H "Authorization: Bearer $GEMINI_KEY" https://generativelanguage.googleapis.com/v1beta/openai/models`
 
 > 没有 Key 时接口不会崩：生成接口返回 `503 LLM_NOT_CONFIGURED`，cron 只导入、不生成。
 
