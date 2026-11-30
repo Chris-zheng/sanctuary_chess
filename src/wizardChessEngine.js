@@ -1747,6 +1747,11 @@ export function initWizardChess() {
     let gameOver = false;
     let capturedByWhite = 0;
     let capturedByBlack = 0;
+    // The tray shows the actual pieces, not just a count, so the types are tracked
+    // alongside the counters. Each list holds the pieces that side has won.
+    const capturedPieces = { w: [], b: [] };
+    let lowTimeWarned30 = false;
+    let lowTimeWarned10 = false;
 
     // Player Configuration
     let playerColor = 'w';   // 'w' | 'b'
@@ -2002,6 +2007,38 @@ export function initWizardChess() {
         bBox.classList.toggle('active', !gameOver && currentTurn === 'b');
         bBox.classList.toggle('low', !gameOver && blackTimeLeft > 0 && blackTimeLeft <= 30);
       }
+
+      // A colour change on the clock is easy to miss mid-game, so the player's own
+      // low time also raises a one-off banner at 30s and again at 10s.
+      if (!gameOver && !scriptedGameActive) {
+        const mine = playerColor === 'w' ? whiteTimeLeft : blackTimeLeft;
+        if (!lowTimeWarned30 && mine > 10 && mine <= 30) {
+          lowTimeWarned30 = true;
+          showLowTimeWarning(Math.ceil(mine));
+        }
+        if (!lowTimeWarned10 && mine > 0 && mine <= 10) {
+          lowTimeWarned10 = true;
+          showLowTimeWarning(Math.ceil(mine));
+        }
+      }
+    }
+
+    function showLowTimeWarning(seconds) {
+      const isEn = uiLocale === 'en';
+      let el = document.getElementById('low-time-warning');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'low-time-warning';
+        el.setAttribute('role', 'status');
+        el.setAttribute('aria-live', 'polite');
+        document.body.appendChild(el);
+      }
+      el.textContent = isEn
+        ? `Low on time — ${seconds}s left`
+        : `时间不多了 — 只剩 ${seconds} 秒`;
+      el.classList.add('visible');
+      clearTimeout(showLowTimeWarning.timer);
+      showLowTimeWarning.timer = setTimeout(() => el.classList.remove('visible'), 4500);
     }
 
     function finalizeMatch(winnerColor, termination) {
@@ -2811,6 +2848,10 @@ export function initWizardChess() {
       gameOver = false;
       capturedByWhite = 0;
       capturedByBlack = 0;
+      capturedPieces.w.length = 0;
+      capturedPieces.b.length = 0;
+      lowTimeWarned30 = false;
+      lowTimeWarned10 = false;
       moveHistory = [];
       uciMoveHistory = [];
       displayMoveHistory = [];
@@ -2894,6 +2935,10 @@ export function initWizardChess() {
       gameOver = false;
       capturedByWhite = 0;
       capturedByBlack = 0;
+      capturedPieces.w.length = 0;
+      capturedPieces.b.length = 0;
+      lowTimeWarned30 = false;
+      lowTimeWarned10 = false;
       moveHistory = [];
       uciMoveHistory = [];
       displayMoveHistory = [];
@@ -3755,6 +3800,9 @@ export function initWizardChess() {
         if (isCapture) {
           if (piece.color === 'w') capturedByWhite += 1;
           else capturedByBlack += 1;
+          if (captured && captured.type) {
+            capturedPieces[piece.color].push(captured.type);
+          }
           if (useDuelCam) {
             activeDuelSavedCam = null;
             camera.position.copy(savedCamPos);
@@ -5407,11 +5455,32 @@ export function initWizardChess() {
       }
 
       if (capturedByWhite > 0 || capturedByBlack > 0) {
-        capturedTray.textContent = isEn
-          ? `Captured — White: ${capturedByWhite} | Black: ${capturedByBlack}`
-          : `已吃子 — 白方: ${capturedByWhite} | 黑方: ${capturedByBlack}`;
+        const GLYPH = { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛', k: '♚' };
+        const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+        const total = (list) => list.reduce((sum, t) => sum + (VALUE[t] || 0), 0);
+        const chips = (list) =>
+          list
+            .slice()
+            .sort((a, b) => (VALUE[b] || 0) - (VALUE[a] || 0))
+            .map((t) => `<span class="captured-chip">${GLYPH[t] || ''}</span>`)
+            .join('');
+        const diff = total(capturedPieces.w) - total(capturedPieces.b);
+        const sides = [
+          { color: 'w', label: isEn ? 'White won' : '白吃', adv: diff > 0 ? diff : 0 },
+          { color: 'b', label: isEn ? 'Black won' : '黑吃', adv: diff < 0 ? -diff : 0 },
+        ];
+        capturedTray.innerHTML = sides
+          .map(
+            (s) => `
+            <span class="captured-side">
+              <span class="captured-side-label">${s.label}</span>
+              <span class="captured-chips ${s.color}">${chips(capturedPieces[s.color])}</span>
+              ${s.adv > 0 ? `<span class="captured-adv">+${s.adv}</span>` : ''}
+            </span>`,
+          )
+          .join('');
       } else {
-        capturedTray.textContent = '';
+        capturedTray.innerHTML = '';
       }
       if (typeof updateScriptBarUI === 'function') updateScriptBarUI();
     }

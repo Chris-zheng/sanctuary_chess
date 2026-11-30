@@ -5287,3 +5287,97 @@ body.cinematic-ui-hidden #piece-hover-tip {
 
 
 
+
+/* ---------------------------------------------------------------------------
+ * Captured pieces at the board edge
+ * ------------------------------------------------------------------------- */
+.captured-pill {
+  min-width: min(600px, 90vw);
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.captured-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.captured-side-label {
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(226, 232, 240, 0.72);
+}
+
+.captured-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  font-size: 1.05rem;
+  line-height: 1;
+}
+
+/* A chip is the piece that was won, so it keeps that piece's colour. */
+.captured-chips.white .captured-chip {
+  color: #2a2f3a;
+  text-shadow: 0 0 1px rgba(255, 255, 255, 0.85);
+}
+
+.captured-chips.black .captured-chip {
+  color: #f4efe2;
+  text-shadow: 0 0 1px rgba(0, 0, 0, 0.9);
+}
+
+.captured-adv {
+  font-weight: 700;
+  color: var(--gold-bright, #e8c15a);
+}
+
+/* ---------------------------------------------------------------------------
+ * Low-time warning
+ * ------------------------------------------------------------------------- */
+@keyframes low-time-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px rgba(230, 57, 70, 0.36),
+      0 0 20px rgba(230, 57, 70, 0.32);
+  }
+  50% {
+    box-shadow:
+      0 0 0 3px rgba(230, 57, 70, 0.62),
+      0 0 28px rgba(230, 57, 70, 0.52);
+  }
+}
+
+.chess-clock-box.low {
+  animation: low-time-pulse 1s ease-in-out infinite;
+}
+
+#low-time-warning {
+  position: fixed;
+  top: 13vh;
+  left: 50%;
+  transform: translate(-50%, -8px);
+  padding: 10px 22px;
+  border-radius: 999px;
+  background: rgba(122, 20, 32, 0.94);
+  border: 1px solid rgba(255, 122, 132, 0.55);
+  color: #ffe8ea;
+  font-weight: 700;
+  font-size: 0.95rem;
+  letter-spacing: 0.02em;
+  box-shadow: 0 14px 44px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.18s ease,
+    transform 0.18s ease;
+  z-index: 60;
+}
+
+#low-time-warning.visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
