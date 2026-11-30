@@ -126,7 +126,7 @@ function describeBenefit(
   if (info.captured) {
     const name = pNames[info.captured.type];
     const value = PIECE_VAL[info.captured.type];
-    return isEn ? `win the ${name} (+${value})` : `白吃对方${name}（+${value} 分）`;
+    return isEn ? `win the ${name} (+${value})` : `吃掉对方${name}（+${value} 分）`;
   }
   if (info.isPromotion) {
     return isEn ? 'promote the pawn' : '把兵升变，直接换成强力子力';

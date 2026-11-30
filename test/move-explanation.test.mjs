@@ -171,6 +171,6 @@ test('the suggested move is justified by what it wins', () => {
     prevAnalyzedMove: analyzed({ evalAfterWhiteCp: 20 }),
   });
 
-  assert.match(r.explanation, /白吃对方兵/, 'the reason is concrete material, not a vibe');
+  assert.match(r.explanation, /吃掉对方兵/, 'the reason is concrete material, not a vibe');
   assert.match(r.explanation, /\+1 分/);
 });

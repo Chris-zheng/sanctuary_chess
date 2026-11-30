@@ -5434,8 +5434,8 @@ export function initWizardChess() {
             : '<span class="captured-empty">—</span>';
         const diff = total(capturedPieces.w) - total(capturedPieces.b);
         const sides = [
-          { color: 'w', label: isEn ? 'White won' : '白吃', adv: diff > 0 ? diff : 0 },
-          { color: 'b', label: isEn ? 'Black won' : '黑吃', adv: diff < 0 ? -diff : 0 },
+          { color: 'w', label: isEn ? 'White won' : '白方得子', adv: diff > 0 ? diff : 0 },
+          { color: 'b', label: isEn ? 'Black won' : '黑方得子', adv: diff < 0 ? -diff : 0 },
         ];
         capturedTray.innerHTML = sides
           .map(
