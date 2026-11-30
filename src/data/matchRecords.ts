@@ -4,7 +4,7 @@ import {
   getActiveUserId,
   pushBadgesToCloud,
   pushMatchesToCloud,
-} from './cloudAccount';
+} from './cloudAccount.ts';
 
 export interface TimeControlPreset {
   id: string;

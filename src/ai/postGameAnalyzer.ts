@@ -3,7 +3,9 @@
 // move-by-move player coaching notes, key turning points, and personalized improvement suggestions.
 import { stockfishAgent, uciToCoords } from './stockfishAgent.ts';
 import { ELO_PRESETS, formatEloLabel } from './trainingData.ts';
-import {
+// Type-only: these are erased at runtime, and importing them as values makes Node
+// throw "does not provide an export named ..." when the module is loaded directly.
+import type {
   AnalyzedMoveItem,
   GamePhase,
   ImprovementSuggestion,
