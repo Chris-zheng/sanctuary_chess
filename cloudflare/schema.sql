@@ -216,3 +216,14 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_reset_tokens_user ON password_reset_tokens(user_id);
+
+-- ---------------------------------------------------------------------------
+-- Applied incremental migrations
+-- ---------------------------------------------------------------------------
+-- schema.sql is the baseline (idempotent CREATE ... IF NOT EXISTS). ALTER TABLE
+-- cannot be written idempotently, so every incremental change goes into
+-- cloudflare/migrations/NNNN_name.sql and is recorded here by scripts/migrate.mjs.
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version TEXT NOT NULL PRIMARY KEY,
+  applied_at INTEGER NOT NULL
+);

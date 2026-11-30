@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "predev": "node scripts/ensure-deps.mjs",
-    "dev": "node server.ts",
+    "dev": "node --watch server.ts",
     "start": "node server.ts",
     "prebuild": "node scripts/ensure-deps.mjs",
     "build": "vite build",
@@ -19,6 +19,7 @@
     "worker:d1:create": "wrangler d1 create wizard-chess-db",
     "worker:d1:migrate": "wrangler d1 execute wizard-chess-db --remote --file=cloudflare/schema.sql",
     "worker:d1:query": "wrangler d1 execute wizard-chess-db --remote --command",
+    "worker:d1:migrate:delta": "node scripts/migrate.mjs",
     "worker:secret:llm-key": "wrangler secret put LLM_API_KEY",
     "worker:secret:llm-key-zh": "wrangler secret put LLM_API_KEY_ZH",
     "worker:secret:llm-key-en": "wrangler secret put LLM_API_KEY_EN",

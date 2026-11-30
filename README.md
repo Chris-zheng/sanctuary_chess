@@ -277,8 +277,20 @@ The page chrome is Chinese (matching the default locale); the report body follow
 `user_preferences.locale`. The plan checklist writes through immediately, which is what makes next
 week's follow-through measurable.
 
-## Password reset
+## chess.com data: two paths, on purpose
 
+- **Server** (`external_games`) — written by the weekly cron and by "sync now", read by
+  the weekly report and the stored coach report. This is the record of truth.
+- **Browser** (`src/ai/chessComCoach.ts`) — fetched live when the player opens the coach
+  panel, so the panel works without waiting for an import.
+
+They are deliberately not merged. The report has to be reproducible from what is stored
+(two runs on the same week must see the same facts), and the live panel should not go
+blank because the database is an hour behind. The cost is that the same account is parsed
+twice; the shapes are kept separate on purpose (`ExternalGame` server-side, a coach
+report client-side), and the report never reads the browser path.
+
+## Password reset
 `POST /api/auth/forgot { email }` mails a 30-minute link to `https://<host>/reset?token=…`;
 `POST /api/auth/reset { token, password }` consumes it. The pieces that matter:
 
