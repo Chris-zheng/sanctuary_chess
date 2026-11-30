@@ -1,12 +1,13 @@
 // Browser Web Worker Stockfish UCI Agent with ELO Calibration (400–3500+), Training Modes & Opening Training Goals
+// Type-only members must be marked as such: under isolatedModules they are erased,
+// and a plain import of a type fails at runtime in Node (which the tests rely on).
+import type { TrainingGoalId, TrainingModeId } from './trainingData.ts';
 import {
-  TrainingGoalId,
-  TrainingModeId,
   getEloPreset,
   getTrainingGoal,
   getTrainingMode,
   pickBookMove,
-} from './trainingData';
+} from './trainingData.ts';
 
 export interface BoardCell {
   type: 'pawn' | 'rook' | 'knight' | 'bishop' | 'queen' | 'king';

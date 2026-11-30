@@ -1,8 +1,8 @@
 // Post-Game Stockfish Analysis & Player Coaching Engine
 // Evaluates every ply via Stockfish Web Worker to compute accuracy, phase breakdowns,
 // move-by-move player coaching notes, key turning points, and personalized improvement suggestions.
-import { stockfishAgent, uciToCoords } from './stockfishAgent';
-import { ELO_PRESETS, formatEloLabel } from './trainingData';
+import { stockfishAgent, uciToCoords } from './stockfishAgent.ts';
+import { ELO_PRESETS, formatEloLabel } from './trainingData.ts';
 import {
   AnalyzedMoveItem,
   GamePhase,
@@ -13,7 +13,7 @@ import {
   MoveQuality,
   PhaseAccuracyStats,
   PlayerCoachingReport,
-} from '../data/matchRecords';
+} from '../data/matchRecords.ts';
 
 interface SimpleCell {
   type: 'p' | 'n' | 'b' | 'r' | 'q' | 'k';

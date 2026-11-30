@@ -2,9 +2,9 @@
 // Generates concise, concrete tactical explanations for why a selected move is rated
 // Best, Good, Inaccuracy, Mistake, or Blunder — and interprets the engine's immediate
 // threat / best response line for both raw move records and analyzed matches.
-import { uciToCoords } from './stockfishAgent';
-import { formatEvalWhite, formatUciReadable } from './postGameAnalyzer';
-import { isSquareAttacked, type ReplayCell, type ReplayFrame, type ReplayPieceType } from './gameReplay';
+import { uciToCoords } from './stockfishAgent.ts';
+import { formatEvalWhite, formatUciReadable } from './postGameAnalyzer.ts';
+import { isSquareAttacked, type ReplayCell, type ReplayFrame, type ReplayPieceType } from './gameReplay.ts';
 import type { AnalyzedMoveItem, MoveQuality } from '../data/matchRecords';
 import type { Locale } from '../i18n/locale';
 

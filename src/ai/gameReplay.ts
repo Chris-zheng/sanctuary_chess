@@ -1,7 +1,7 @@
 // Pure Chess Game Replay Timeline Builder
 // Reconstructs exact 8x8 board snapshots, valid FEN strings, check state, and
 // captured material for every ply (0..N) from a saved MatchRecord.
-import { uciToCoords } from './stockfishAgent';
+import { uciToCoords } from './stockfishAgent.ts';
 import type { MatchRecord } from '../data/matchRecords';
 
 export type ReplayPieceType = 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
