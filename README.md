@@ -65,7 +65,9 @@ prefixed that way is bundled into client JavaScript.
 | `npm run worker:dev` | Run the Cloudflare Worker locally (local D1 simulation) |
 | `npm run worker:deploy` | Build output is assumed; deploy the Worker |
 | `npm run worker:dry-run` | Validate `wrangler.toml` + bundle the Worker, no upload |
-| `npm run worker:d1:migrate` | Apply `cloudflare/schema.sql` to the remote D1 database |
+| `npm run worker:tail` / `worker:deployments` / `worker:rollback` | Observe logs, list and roll back deployments |
+| `npm run worker:d1:migrate` / `worker:d1:query -- "<sql>"` | Apply the schema, run a remote query |
+| `npm run worker:secret:llm-key` / `worker:secret:list` | Store and list Worker secrets |
 
 The `predev` / `prebuild` / `prelint` hooks run `scripts/ensure-deps.mjs`, which installs
 dependencies on first use and is cross-platform (the previous shell-bracket version only worked in
@@ -274,18 +276,19 @@ validation on Linux.
 
 The Worker serves the SPA from the `ASSETS` binding and the API from D1.
 
+**Step-by-step runbook with expected output, smoke tests, cron verification and rollback:
+[DEPLOY.md](DEPLOY.md).** Short version:
+
 ```bash
-# 1. Create the database and put its id in wrangler.toml
-npx wrangler d1 create wizard-chess-db
-#    -> copy database_id into the [[d1_databases]] block
-
-# 2. Apply the schema (remote)
-npm run worker:d1:migrate
-
-# 3. Build and deploy
+npm run worker:d1:create      # once; paste the printed database_id into wrangler.toml
+npm run worker:d1:migrate     # apply cloudflare/schema.sql to the remote database
+npm run worker:secret:llm-key # store the model API key (prompts, never echoed)
 npm run build
 npm run worker:deploy
 ```
+
+Non-secret model settings live in `[vars]` in `wrangler.toml` (`LLM_BASE_URL`, `LLM_MODEL`,
+`LLM_TIMEOUT_MS`, `WEEKLY_CRON_MAX_USERS`), so switching providers is a config change.
 
 `wrangler` is pinned in `devDependencies`, and every deploy step goes through an npm script so the
 pinned version is what runs. Prefer the scripts over a bare `npx wrangler`: `npx` can resolve a

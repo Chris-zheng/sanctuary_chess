@@ -16,7 +16,14 @@
     "worker:dev": "wrangler dev",
     "worker:deploy": "wrangler deploy",
     "worker:dry-run": "wrangler deploy --dry-run --outdir .wrangler/dry",
-    "worker:d1:migrate": "wrangler d1 execute wizard-chess-db --remote --file=cloudflare/schema.sql"
+    "worker:d1:create": "wrangler d1 create wizard-chess-db",
+    "worker:d1:migrate": "wrangler d1 execute wizard-chess-db --remote --file=cloudflare/schema.sql",
+    "worker:d1:query": "wrangler d1 execute wizard-chess-db --remote --command",
+    "worker:secret:llm-key": "wrangler secret put LLM_API_KEY",
+    "worker:secret:list": "wrangler secret list",
+    "worker:tail": "wrangler tail --format pretty",
+    "worker:deployments": "wrangler deployments list",
+    "worker:rollback": "wrangler rollback"
   },
   "engines": {
     "node": ">=24.0.0"

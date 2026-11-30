@@ -17,6 +17,13 @@ binding = "DB"
 database_name = "wizard-chess-db"
 database_id = "REPLACE_WITH_YOUR_CLOUDFLARE_D1_DATABASE_ID"
 
+# Non-secret runtime configuration. The API key itself is a secret (see DEPLOY.md).
+[vars]
+LLM_BASE_URL = "https://api.openai.com/v1"
+LLM_MODEL = "gpt-4o-mini"
+LLM_TIMEOUT_MS = "45000"
+WEEKLY_CRON_MAX_USERS = "10"
+
 # Rate limiting. These bindings are enforced per Cloudflare location without any
 # database writes; the Worker reads them in cloudflare/worker.ts. The limits mirror
 # the Express defaults in server/rateLimit.ts (10 auth mutations/min, 120 user ones).
@@ -30,7 +37,7 @@ name = "API_RATE_LIMITER"
 namespace_id = "1002"
 simple = { limit = 120, period = 60 }
 
-# Weekly chess.com import. 18:00 UTC Sunday == 02:00 Monday in Asia/Shanghai.
-# The handler only ingests games; analysis/report generation is a separate job.
+# Weekly run: import games, then generate one report per player (see DEPLOY.md).
+# 18:00 UTC Sunday == 02:00 Monday in Asia/Shanghai.
 [triggers]
 crons = ["0 18 * * 0"]

@@ -1,0 +1,292 @@
+# 部署清单：Cloudflare Workers + D1
+
+首次上线用的操作手册。每一步都给出命令、预期输出和校验方式；失败时先看最后的「排障」表。
+
+> 所有命令都走 `npm run`，这样执行的是仓库钉住的 `wrangler` 版本。裸 `npx wrangler` 在已装过全局
+> wrangler 的机器上会静默命中旧版本（这台开发机就曾有 4.132.0 vs 4.169.1 的问题）。
+
+---
+
+## 0. 前置条件
+
+- Node.js 24+，已执行 `bun install`（或 `npm install`）
+- 本地自检通过：`npm run lint && npm test && npm run build && npm run worker:dry-run`
+- 已登录 Cloudflare：`npx wrangler login`（CI 里则用 `CLOUDFLARE_API_TOKEN` 环境变量）
+- **套餐选择：建议 Workers Paid（$5/月）**
+
+  Worker 的密码哈希是 PBKDF2-SHA256 **100,000 次迭代**，单次注册/登录的 CPU 很可能超过免费版
+  的 10ms/请求上限，表现为 1102/worker 超限错误。付费版上限为 30s CPU，余量充足。
+  如果必须留在免费版，只能把 `cloudflare/worker.ts` 里的 `iterations` 调低（安全性下降）或换成
+  外部认证服务——不建议。
+
+---
+
+## 1. 创建 D1 数据库
+
+```bash
+npm run worker:d1:create
+```
+
+预期输出（记下 `database_id`）：
+
+```
+✅ Successfully created DB 'wizard-chess-db'
+[[d1_databases]]
+binding = "DB"
+database_name = "wizard-chess-db"
+database_id = "8f2c1e40-..."
+```
+
+把 `database_id` 填进 [wrangler.toml](../wrangler.toml) 的 `[[d1_databases]]`，替换掉
+`REPLACE_WITH_YOUR_CLOUDFLARE_D1_DATABASE_ID`。
+
+> 如果提示同名库已存在，用 `npx wrangler d1 list` 找到它的 id 填进去即可，不要重复创建。
+
+---
+
+## 2. 应用 schema
+
+```bash
+npm run worker:d1:migrate
+```
+
+预期：逐条 `executed successfully`（共 10 张表 + 索引）。
+
+校验表是否建全：
+
+```bash
+npm run worker:d1:query -- "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+```
+
+应包含这 10 张表：
+
+```
+coach_reports  external_games  match_records  sessions  unlocked_badges
+user_preferences  users  weekly_plan_items  weekly_reports  weekly_runs
+```
+
+> schema 用的是 `CREATE TABLE IF NOT EXISTS`，**不会给已有表加列**。若这个库之前跑过旧版本，
+> `user_preferences.locale` 这类新列不会自动出现；读取代码已做了 `SELECT *` + 默认值兜底，
+> 但需要写入新列时要手动 `ALTER TABLE`。
+
+---
+
+## 3. 配置模型
+
+非敏感参数已有默认值（[wrangler.toml](../wrangler.toml) 的 `[vars]`）：
+
+```toml
+LLM_BASE_URL = "https://api.openai.com/v1"
+LLM_MODEL    = "gpt-4o-mini"
+LLM_TIMEOUT_MS = "45000"
+WEEKLY_CRON_MAX_USERS = "10"
+```
+
+换供应商改这里即可，例如 DeepSeek：
+
+```toml
+LLM_BASE_URL = "https://api.deepseek.com/v1"
+LLM_MODEL    = "deepseek-chat"
+```
+
+写入 API Key（交互式，**不会回显**）：
+
+```bash
+npm run worker:secret:llm-key
+# Enter a secret value: <粘贴 key，回车>
+```
+
+校验：
+
+```bash
+npm run worker:secret:list
+# 应看到 LLM_API_KEY
+```
+
+> 没有 Key 时接口不会崩：生成接口返回 `503 LLM_NOT_CONFIGURED`，cron 只导入、不生成。
+
+---
+
+## 4. 构建与部署
+
+```bash
+npm run build
+npm run worker:deploy
+```
+
+预期：`Total Upload` 约 50–60 KiB（静态资源单独计），bindings 列表包含
+`env.DB`、`env.ASSETS`、两个 rate limiter、四个 `[vars]`。记下输出的 URL：
+
+```
+https://wizard-chess-sanctum.<你的子域>.workers.dev
+```
+
+---
+
+## 5. 上线冒烟（6 项，逐条打勾）
+
+设一个变量方便复制：
+
+```bash
+BASE=https://wizard-chess-sanctum.<你的子域>.workers.dev
+```
+
+**5.1 接口活着**
+
+```bash
+curl -s "$BASE/api/auth/me"
+# {"authenticated":false,"provider":"cloudflare_d1","user":null}
+```
+
+**5.2 前端能开**
+
+浏览器打开 `$BASE`，应看到 3D 棋盘与中文 HUD。
+
+**5.3 注册**
+
+```bash
+curl -s -c cookies.txt -H 'content-type: application/json' -H 'x-requested-with: WizardChess' \
+  -d '{"username":"deploytest","email":"deploytest@example.com","password":"correct-horse-9"}' \
+  "$BASE/api/auth/register"
+# 201，返回 sessionToken 与 user
+```
+
+`cookies.txt` 会保存会话 Cookie，后续命令用 `-b cookies.txt`。
+
+**5.4 绑定 chess.com 并同步**
+
+```bash
+curl -s -b cookies.txt -X PATCH -H 'content-type: application/json' -H 'x-requested-with: WizardChess' \
+  -d '{"chessComUsername":"<你的 chess.com 用户名>"}' "$BASE/api/user/profile"
+
+curl -s -b cookies.txt -X POST -H 'x-requested-with: WizardChess' -d '{}' \
+  "$BASE/api/user/chesscom/sync"
+# {"ok":true,"username":"...","months":[...],"requests":2,"fetched":N,"inserted":M,"skipped":K}
+```
+
+> 首次同步拉最近 2 个月；账号对局很多时这一步会慢一些。
+
+**5.5 生成报告并打开页面**
+
+```bash
+curl -s -b cookies.txt -X POST -H 'content-type: application/json' -H 'x-requested-with: WizardChess' \
+  -d '{}' "$BASE/api/user/weekly/generate" | head -c 300
+# {"ok":true,"weekStart":...,"reportId":"...","model":"...","report":{...}}
+```
+
+浏览器打开 `$BASE/report`：应显示本次生成的报告、历史侧栏与训练计划。
+
+**5.6 限流生效**
+
+连续 11 次注册请求，第 11 次应为 `429`：
+
+```bash
+for i in $(seq 1 11); do
+  curl -s -o /dev/null -w "%{http_code} " -H 'content-type: application/json' \
+    -H 'x-requested-with: WizardChess' \
+    -d "{\"username\":\"rl$i\",\"email\":\"rl$i@example.com\",\"password\":\"correct-horse-9\"}" \
+    "$BASE/api/auth/register"
+done
+# 期望：前 10 个 4xx/2xx，最后一个是 429
+```
+
+---
+
+## 6. 验证 cron（首次上线必做）
+
+cron 是每周一次，等一周不现实。用临时高频 cron 验证一次线上执行，再改回去。
+
+1. 临时修改 [wrangler.toml](../wrangler.toml)：
+
+   ```toml
+   crons = ["*/5 * * * *"]
+   ```
+
+2. `npm run worker:deploy`
+
+3. 另开一个终端看日志：
+
+   ```bash
+   npm run worker:tail
+   ```
+
+4. 等 5 分钟内出现：
+
+   ```
+   [weekly-ingest] user=... fetched=... inserted=...
+   [weekly-cron] generated user=... week=...
+   [weekly-cron] summary {"users":1,"ingested":1,"generated":1,"skipped":0,"failed":0,"generationEnabled":true}
+   ```
+
+5. **改回** `crons = ["0 18 * * 0"]`，再 `npm run worker:deploy`。
+
+解读 summary：
+
+| 现象 | 含义 |
+| --- | --- |
+| `users: 0` | 没有用户填 chess.com 用户名（`users.chesscom_username` 为空） |
+| `generationEnabled: false` | 没配 `LLM_API_KEY`，只导入不生成 |
+| `skipped: N` | 已有报告 / 已 delivered / 24 小时内失败过，跳过是正常的 |
+| `failed: N` | 看日志里的 `generate failed` 原因（多半是模型 429/超时） |
+
+> 只想验证逻辑而不碰线上：本地 `npm run worker:dev -- --test-scheduled`，然后
+> `curl "http://127.0.0.1:8787/__scheduled?cron=0+18+*+*+0"`。
+
+---
+
+## 7. 数据核对
+
+```bash
+npm run worker:d1:query -- "SELECT user_id, week_start, status, attempts, last_error FROM weekly_runs ORDER BY updated_at DESC LIMIT 5"
+
+npm run worker:d1:query -- "SELECT user_id, week_start, model, tokens_in, tokens_out FROM weekly_reports ORDER BY created_at DESC LIMIT 5"
+
+npm run worker:d1:query -- "SELECT user_id, COUNT(*) AS games FROM external_games GROUP BY user_id"
+```
+
+建立基线的健康状态：每个用户每周恰好 1 条 `weekly_reports`、状态 `delivered`、`attempts` 为 0。
+
+---
+
+## 8. 回滚
+
+- 查看历史部署：`npm run worker:deployments`
+- 回滚到上一个版本：`npm run worker:rollback`（按提示确认；也可 `npm run worker:rollback -- <deployment-id>`）
+- 代码层面：`git revert <sha>` → `npm run build` → `npm run worker:deploy`
+
+D1 数据回滚要格外小心（会覆盖数据）：
+
+```bash
+npx wrangler d1 time-travel info wizard-chess-db
+# 确认时间点后再执行 restore
+```
+
+---
+
+## 9. 排障
+
+| 现象 | 原因 / 处理 |
+| --- | --- |
+| 注册/登录 500，日志有 1102 或 CPU exceeded | 免费版 10ms CPU 不够 PBKDF2 100k 次；升级付费版 |
+| `no such column: locale` | 库是旧 schema，未跑新迁移；重建库或手动 `ALTER TABLE user_preferences ADD COLUMN locale TEXT NOT NULL DEFAULT 'zh'` |
+| `CHESSCOM_USER_NOT_FOUND` | 用户名拼错，或对方注销；检查 `users.chesscom_username` |
+| chess.com 返回 403 | 请求没带 User-Agent；代码固定带了，若中间有代理改写则需排查 |
+| 生成接口 502 `LLM_REQUEST_FAILED` | 模型 429/超时/Key 失效；`weekly_runs.last_error` 有原文 |
+| 生成接口 502 `REPORT_INVALID` | 模型输出结构不合格；`issues` 数组会列出缺什么 |
+| 429 且持续 | 触发了限流桶：auth 10/分钟/IP，账号级登录 5/15 分钟 |
+| `/report` 打开是游戏页 | `[assets] not_found_handling` 被改掉，或部署的是旧 `dist` |
+| cron 没触发 | `[triggers] crons` 未部署；确认 `npm run worker:dry-run` 输出里没有告警 |
+
+---
+
+## 10. 上线检查清单
+
+- [ ] `npm run lint && npm test && npm run build` 全绿
+- [ ] `wrangler.toml` 的 `database_id` 已替换（不再是 `REPLACE_WITH_...`）
+- [ ] `npm run worker:d1:migrate` 成功，10 张表齐全
+- [ ] `LLM_API_KEY` 已写入（`npm run worker:secret:list` 可见）
+- [ ] `npm run worker:deploy` 成功，URL 可访问
+- [ ] 冒烟 6 项全部通过（含 429 限流）
+- [ ] 临时高频 cron 验证过线上执行，**并已改回每周**
+- [ ] 至少一个真实用户完成「绑定 chess.com → 同步 → 生成 → `/report` 可见」
+- [ ] 记录了回滚命令和当前部署 id
