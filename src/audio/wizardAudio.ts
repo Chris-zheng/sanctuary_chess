@@ -67,6 +67,27 @@ class WizardAudioEngine {
     }
   }
 
+  /**
+   * Browsers only allow audio to start after a user gesture. The canvas has its own
+   * pointerdown handler, but a player can also reach the sound by pressing a HUD
+   * button first, so this unlocks on the first gesture anywhere in the window.
+   *
+   * Without this, a context created during page load stays suspended and every
+   * later sound is scheduled into a silent graph.
+   */
+  public unlockOnFirstGesture() {
+    if (typeof window === 'undefined') return;
+
+    const handler = () => {
+      this.unlock();
+      window.removeEventListener('pointerdown', handler, true);
+      window.removeEventListener('keydown', handler, true);
+    };
+
+    window.addEventListener('pointerdown', handler, true);
+    window.addEventListener('keydown', handler, true);
+  }
+
   public isEnabled(): boolean {
     return this.enabled;
   }

@@ -1750,8 +1750,6 @@ export function initWizardChess() {
     // The tray shows the actual pieces, not just a count, so the types are tracked
     // alongside the counters. Each list holds the pieces that side has won.
     const capturedPieces = { w: [], b: [] };
-    let lowTimeWarned30 = false;
-    let lowTimeWarned10 = false;
 
     // Player Configuration
     let playerColor = 'w';   // 'w' | 'b'
@@ -2007,38 +2005,6 @@ export function initWizardChess() {
         bBox.classList.toggle('active', !gameOver && currentTurn === 'b');
         bBox.classList.toggle('low', !gameOver && blackTimeLeft > 0 && blackTimeLeft <= 30);
       }
-
-      // A colour change on the clock is easy to miss mid-game, so the player's own
-      // low time also raises a one-off banner at 30s and again at 10s.
-      if (!gameOver && !scriptedGameActive) {
-        const mine = playerColor === 'w' ? whiteTimeLeft : blackTimeLeft;
-        if (!lowTimeWarned30 && mine > 10 && mine <= 30) {
-          lowTimeWarned30 = true;
-          showLowTimeWarning(Math.ceil(mine));
-        }
-        if (!lowTimeWarned10 && mine > 0 && mine <= 10) {
-          lowTimeWarned10 = true;
-          showLowTimeWarning(Math.ceil(mine));
-        }
-      }
-    }
-
-    function showLowTimeWarning(seconds) {
-      const isEn = uiLocale === 'en';
-      let el = document.getElementById('low-time-warning');
-      if (!el) {
-        el = document.createElement('div');
-        el.id = 'low-time-warning';
-        el.setAttribute('role', 'status');
-        el.setAttribute('aria-live', 'polite');
-        document.body.appendChild(el);
-      }
-      el.textContent = isEn
-        ? `Low on time — ${seconds}s left`
-        : `时间不多了 — 只剩 ${seconds} 秒`;
-      el.classList.add('visible');
-      clearTimeout(showLowTimeWarning.timer);
-      showLowTimeWarning.timer = setTimeout(() => el.classList.remove('visible'), 4500);
     }
 
     function finalizeMatch(winnerColor, termination) {
@@ -2850,8 +2816,6 @@ export function initWizardChess() {
       capturedByBlack = 0;
       capturedPieces.w.length = 0;
       capturedPieces.b.length = 0;
-      lowTimeWarned30 = false;
-      lowTimeWarned10 = false;
       moveHistory = [];
       uciMoveHistory = [];
       displayMoveHistory = [];
@@ -2937,8 +2901,6 @@ export function initWizardChess() {
       capturedByBlack = 0;
       capturedPieces.w.length = 0;
       capturedPieces.b.length = 0;
-      lowTimeWarned30 = false;
-      lowTimeWarned10 = false;
       moveHistory = [];
       uciMoveHistory = [];
       displayMoveHistory = [];
@@ -5562,6 +5524,9 @@ export function initWizardChess() {
       }
     }
 
+    // Unlock audio on the very first gesture anywhere, not only on the board.
+    wizardAudio.unlockOnFirstGesture();
+
     renderer.domElement.addEventListener('pointerdown', (e) => {
       wizardAudio.unlock();
       pointerDownPos = { x: e.clientX, y: e.clientY };
@@ -5920,6 +5885,12 @@ export function initWizardChess() {
       },
       setAudioEnabled: (val) => {
         wizardAudio.setEnabled(Boolean(val));
+        // Turning sound on plays a short chime: it confirms the setting worked and
+        // doubles as the gesture that resumes a suspended AudioContext.
+        if (val) {
+          wizardAudio.unlock();
+          wizardAudio.playSelect();
+        }
         notifyConfigChange();
       },
       setAudioVolume: (val) => {
