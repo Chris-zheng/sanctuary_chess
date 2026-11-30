@@ -4000,6 +4000,16 @@ body.cinematic-ui-hidden #piece-hover-tip {
   color: var(--text);
 }
 
+/* `.chesscom-input` is sized for a horizontal row (`flex: 1 1 220px`). Inside a
+ * column flex container that basis becomes a 220px *height*, which is why the
+ * login/register fields looked enormous. Size them explicitly here. */
+.auth-field-group .chesscom-input {
+  flex: 0 0 auto;
+  height: 38px;
+  padding: 6px 12px;
+  font-size: 0.9rem;
+}
+
 .auth-inline-row {
   display: flex;
   align-items: center;

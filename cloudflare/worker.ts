@@ -7,6 +7,7 @@ import { ChessComError, fetchRecentGames } from '../shared/chesscom.ts';
 import { generateWeeklyReport, ReportValidationError } from '../shared/weeklyReport.ts';
 import type { Locale, PlanItem, RunStatus, WeeklyStore } from '../shared/weeklyReport.ts';
 import { toSiteMatch } from '../shared/week.ts';
+import { rowsToPgn } from '../shared/pgn.ts';
 import type { SiteMatchRow, StoredGame } from '../shared/week.ts';
 import { previousWeekStartMs, weekStartMs } from '../shared/week.ts';
 import { anyLlmConfigured, llmConfigFromEnv, llmProviderChain, LlmError } from '../shared/llm.ts';
@@ -777,6 +778,36 @@ export default {
     if (url.pathname === '/api/user/matches' && method === 'DELETE') {
       await env.DB.prepare('DELETE FROM match_records WHERE user_id = ?').bind(authUser.id).run();
       return jsonResp({ ok: true });
+    }
+
+    if (url.pathname === '/api/user/matches/pgn' && method === 'GET') {
+      const from = Number(url.searchParams.get('from'));
+      const to = Number(url.searchParams.get('to'));
+      // Bounded window: the export is a per-week download, not a full archive dump.
+      if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > 40 * 86_400_000) {
+        return jsonResp({ error: 'INVALID_RANGE' }, 400);
+      }
+
+      const rows = await env.DB.prepare(
+        `SELECT id, timestamp, player_color, result, ai_elo, payload_json
+           FROM match_records
+          WHERE user_id = ? AND timestamp >= ? AND timestamp < ?
+          ORDER BY timestamp ASC`,
+      )
+        .bind(authUser.id, from, to)
+        .all<SiteMatchRow>();
+
+      const pgn = rowsToPgn(rows.results);
+      if (!pgn) return jsonResp({ error: 'NO_EXPORTABLE_GAMES' }, 404);
+
+      const day = new Date(from).toISOString().slice(0, 10);
+      return new Response(pgn, {
+        headers: {
+          'content-type': 'application/x-chess-pgn; charset=utf-8',
+          'content-disposition': `attachment; filename="survivalos-chess-${day}.pgn"`,
+          'cache-control': 'no-store',
+        },
+      });
     }
 
     if (url.pathname === '/api/user/badges' && method === 'POST') {

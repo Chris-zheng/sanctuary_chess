@@ -297,3 +297,51 @@ test('re-uploading a match updates its metadata, not just the payload', async ()
   assert.equal(Number(stored.ai_elo), 1500);
   assert.equal(JSON.parse(stored.payload_json).movesCount, 30);
 });
+
+test('a week of site games downloads as PGN', async () => {
+  const user = await registerUser();
+
+  await api('/api/user/matches', {
+    method: 'POST',
+    token: user.token,
+    body: {
+      matches: [
+        { id: 'pg1', timestamp: 5_000, playerColor: 'w', result: 'win', aiElo: 1200, movesCount: 3, uciMoves: ['e2e4', 'e7e5', 'g1f3'] },
+        { id: 'pg2', timestamp: 6_000, playerColor: 'b', result: 'loss', aiElo: 1400, movesCount: 2, uciMoves: ['d2d4', 'd7d5'] },
+      ],
+    },
+  });
+
+  const res = await fetch(`${baseUrl}/api/user/matches/pgn?from=0&to=10000`, {
+    headers: { authorization: `Bearer ${user.token}` },
+  });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') ?? '', /x-chess-pgn/);
+  assert.match(res.headers.get('content-disposition') ?? '', /attachment; filename="survivalos-chess-1970-01-01\.pgn"/);
+
+  const pgn = await res.text();
+  assert.equal(pgn.match(/\[Event /g)?.length, 2, 'both games exported');
+  assert.match(pgn, /1\. e4 e5 2\. Nf3/, 'first game in SAN');
+  assert.equal(
+    pgn.match(/\[Result "1-0"\]/g)?.length,
+    2,
+    'both games are a white win: the first as White, the second as a black loss',
+  );
+});
+
+test('the PGN export refuses a bogus range and an empty week', async () => {
+  const user = await registerUser();
+
+  const badRange = await fetch(`${baseUrl}/api/user/matches/pgn?from=10&to=5`, {
+    headers: { authorization: `Bearer ${user.token}` },
+  });
+  assert.equal(badRange.status, 400);
+
+  const empty = await fetch(`${baseUrl}/api/user/matches/pgn?from=0&to=10000`, {
+    headers: { authorization: `Bearer ${user.token}` },
+  });
+  assert.equal(empty.status, 404);
+
+  const anonymous = await fetch(`${baseUrl}/api/user/matches/pgn?from=0&to=10000`);
+  assert.equal(anonymous.status, 401);
+});

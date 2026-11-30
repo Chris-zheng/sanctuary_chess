@@ -385,7 +385,16 @@ export default function ReportPage() {
 
                 {detail.facts.site.games > 0 && (
                   <section className="report-card">
-                    <h3>站内对局</h3>
+                    <div className="report-plan-head">
+                      <h3>站内对局</h3>
+                      <a
+                        className="report-button"
+                        href={`/api/user/matches/pgn?from=${detail.weekStart}&to=${detail.weekStart + WEEK_MS}`}
+                        download
+                      >
+                        下载棋谱 (PGN)
+                      </a>
+                    </div>
                     <p className="report-muted">
                       在本站与引擎下的对局，与 chess.com 数据分开统计，不合并计算。
                     </p>

@@ -370,20 +370,43 @@ export interface SiteMatchRow {
 }
 
 /**
- * The record payload is JSON, so descriptive fields (time control, move count)
- * live inside it. Missing or malformed payloads degrade to defaults instead of
- * dropping the game, because the result and timestamp columns are still valid.
+ * The record payload is JSON, so descriptive fields (time control, move count,
+ * the moves themselves) live inside it. Missing or malformed payloads degrade to
+ * defaults instead of dropping the game, because the result and timestamp columns
+ * are still valid.
  */
-export function toSiteMatch(row: SiteMatchRow): SiteMatch {
+export interface SiteMatchPayload {
+  timeControl: string;
+  trainingMode: string;
+  termination: string;
+  movesCount: number;
+  uciMoves: string[];
+}
+
+export function parseSiteMatchPayload(raw: string): SiteMatchPayload {
   let payload: Record<string, unknown> = {};
   try {
-    payload = JSON.parse(String(row.payload_json)) as Record<string, unknown>;
+    payload = JSON.parse(String(raw)) as Record<string, unknown>;
   } catch {
     payload = {};
   }
 
   const movesCount = Number(payload.movesCount);
-  const timeControl = typeof payload.timeControlLabel === 'string' ? payload.timeControlLabel : '';
+  const moves = Array.isArray(payload.uciMoves)
+    ? payload.uciMoves.filter((move): move is string => typeof move === 'string')
+    : [];
+
+  return {
+    timeControl: typeof payload.timeControlLabel === 'string' ? payload.timeControlLabel : 'unknown',
+    trainingMode: typeof payload.trainingModeName === 'string' ? payload.trainingModeName : '',
+    termination: typeof payload.termination === 'string' ? payload.termination : '',
+    movesCount: Number.isFinite(movesCount) && movesCount > 0 ? movesCount : moves.length,
+    uciMoves: moves,
+  };
+}
+
+export function toSiteMatch(row: SiteMatchRow): SiteMatch {
+  const payload = parseSiteMatchPayload(row.payload_json);
 
   return {
     id: String(row.id),
@@ -391,8 +414,8 @@ export function toSiteMatch(row: SiteMatchRow): SiteMatch {
     playerColor: row.player_color === 'b' ? 'b' : 'w',
     result: row.result === 'win' ? 'win' : row.result === 'loss' ? 'loss' : 'draw',
     aiElo: row.ai_elo === null ? null : Number(row.ai_elo),
-    timeControl: timeControl || 'unknown',
-    trainingMode: typeof payload.trainingModeName === 'string' ? payload.trainingModeName : '',
-    movesCount: Number.isFinite(movesCount) ? movesCount : 0,
+    timeControl: payload.timeControl,
+    trainingMode: payload.trainingMode,
+    movesCount: payload.movesCount,
   };
 }

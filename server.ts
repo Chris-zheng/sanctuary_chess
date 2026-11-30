@@ -15,6 +15,8 @@ import { generateWeeklyReport, ReportValidationError } from './shared/weeklyRepo
 import type { Locale } from './shared/weeklyReport.ts';
 import { anyLlmConfigured, llmConfigFromEnv, llmProviderChain, LlmError } from './shared/llm.ts';
 import { previousWeekStartMs, weekStartMs } from './shared/week.ts';
+import type { SiteMatchRow } from './shared/week.ts';
+import { rowsToPgn } from './shared/pgn.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -461,6 +463,40 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'DELETE_MATCHES_FAILED' });
+    }
+  });
+
+  app.get('/api/user/matches/pgn', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.authUser!;
+      const from = Number(req.query?.from);
+      const to = Number(req.query?.to);
+      // Bounded window: the export is a per-week download, not a full archive dump.
+      if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > 40 * 86_400_000) {
+        res.status(400).json({ error: 'INVALID_RANGE' });
+        return;
+      }
+
+      const rows = await d1.query<SiteMatchRow>(
+        `SELECT id, timestamp, player_color, result, ai_elo, payload_json
+           FROM match_records
+          WHERE user_id = ? AND timestamp >= ? AND timestamp < ?
+          ORDER BY timestamp ASC`,
+        [user.id, from, to]
+      );
+
+      const pgn = rowsToPgn(rows.results);
+      if (!pgn) {
+        res.status(404).json({ error: 'NO_EXPORTABLE_GAMES' });
+        return;
+      }
+
+      const day = new Date(from).toISOString().slice(0, 10);
+      res.type('application/x-chess-pgn');
+      res.setHeader('Content-Disposition', `attachment; filename="survivalos-chess-${day}.pgn"`);
+      res.send(pgn);
+    } catch {
+      res.status(500).json({ error: 'PGN_EXPORT_FAILED' });
     }
   });
 
