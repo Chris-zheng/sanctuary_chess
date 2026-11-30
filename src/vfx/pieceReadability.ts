@@ -473,15 +473,40 @@ export function attachPieceReadability(params: {
   glowMat: THREE.Material;
   badgeMode: PieceBadgeMode;
   maxAnisotropy?: number;
+  minimalClassic?: boolean;
 }): { badgeSprite: THREE.Sprite } {
-  const { root, type, color, goldMat, steelMat, glowMat, badgeMode, maxAnisotropy = 4 } = params;
+  const {
+    root,
+    type,
+    color,
+    goldMat,
+    steelMat,
+    glowMat,
+    badgeMode,
+    maxAnisotropy = 4,
+    minimalClassic = false,
+  } = params;
   const geos = getCrestGeometries();
 
-  // Compute exact unscaled local bounding box of the GLB piece mesh
+  // Compute exact unscaled local bounding box of the piece mesh
   root.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(root);
   const localTopY = Number.isFinite(box.max.y) && box.max.y > 0.2 ? box.max.y : 1.35;
   const backExtentZ = Number.isFinite(box.min.z) ? Math.abs(box.min.z) : 0.28;
+
+  // Classic Staunton pieces already have unmistakable natural silhouettes; keep them pure & uncluttered!
+  if (minimalClassic) {
+    const badgeMat = getBadgeSpriteMaterial(type, color, maxAnisotropy);
+    const badgeSprite = new THREE.Sprite(badgeMat);
+    badgeSprite.name = `PieceGlyphBadge_${type}`;
+    const badgeSize = type === 'pawn' ? 0.28 : type === 'king' || type === 'queen' ? 0.36 : 0.33;
+    badgeSprite.scale.set(badgeSize, badgeSize, 1);
+    badgeSprite.position.set(0, localTopY + 0.24, 0);
+    badgeSprite.visible = badgeMode === 'always';
+    badgeSprite.renderOrder = 6;
+    root.add(badgeSprite);
+    return { badgeSprite };
+  }
 
   // 1. Sculpted 360° Silhouette Crest Group (sits flush at piece top)
   const crestGroup = new THREE.Group();

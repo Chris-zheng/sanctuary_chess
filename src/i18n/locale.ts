@@ -32,8 +32,53 @@ export const ELO_TIER_EN: Record<number, string> = {
   1800: 'Strong Club',
   2000: 'Candidate Master',
   2200: 'National Master',
-  2500: 'Grandmaster',
+  2400: 'International Master',
+  2500: 'International Master',
+  2600: 'Grandmaster',
+  2800: 'Super GM',
+  3000: 'Engine Master',
+  3100: 'Engine Master',
+  3300: 'Peak Engine',
+  3500: 'Max Stockfish',
 };
+
+export function getEloTierLabel(elo: number, locale: Locale): string {
+  const e = Math.max(400, Math.min(3500, Math.round(elo / 100) * 100));
+  if (locale === 'en') {
+    if (e >= 3500) return 'Max Stockfish';
+    if (e >= 3300) return 'Peak Engine';
+    if (e >= 3000) return 'Engine Master';
+    if (e >= 2800) return 'Super GM';
+    if (e >= 2600) return 'Grandmaster';
+    if (e >= 2400) return 'International Master';
+    if (e >= 2200) return 'National Master';
+    if (e >= 2000) return 'Candidate Master';
+    if (e >= 1800) return 'Strong Club';
+    if (e >= 1600) return 'Advanced';
+    if (e >= 1400) return 'Intermediate';
+    if (e >= 1200) return 'Club Player';
+    if (e >= 1000) return 'Improver';
+    if (e >= 800) return 'Casual';
+    if (e >= 600) return 'Novice';
+    return 'Beginner';
+  }
+  if (e >= 3500) return '满血引擎';
+  if (e >= 3300) return '巅峰算力';
+  if (e >= 3000) return '引擎宗师';
+  if (e >= 2800) return '超级特大';
+  if (e >= 2600) return '特级大师';
+  if (e >= 2400) return '国际大师';
+  if (e >= 2200) return '国家大师';
+  if (e >= 2000) return '候选大师';
+  if (e >= 1800) return '强力棋手';
+  if (e >= 1600) return '进阶棋手';
+  if (e >= 1400) return '业余好手';
+  if (e >= 1200) return '俱乐部级';
+  if (e >= 1000) return '业余进阶';
+  if (e >= 800) return '业余初级';
+  if (e >= 600) return '新手起步';
+  return '初学入门';
+}
 
 export const TRAINING_MODE_EN: Record<
   string,
@@ -118,7 +163,9 @@ export const ENDGAME_DRILL_EN: Record<string, { name: string; subtitle: string }
 };
 
 export const THEME_EN: Record<string, { name: string; subtitle: string }> = {
-  sanctum: { name: 'Sanctum Marble', subtitle: 'Ivory Stone · Obsidian Gold' },
+  classic_marble: { name: 'Classic Marble', subtitle: 'Carrara Ivory · Nero Veined' },
+  classic_wood: { name: 'Classic Wood', subtitle: 'Boxwood · Dark Walnut' },
+  sanctum: { name: 'Sanctum Obsidian', subtitle: 'Ivory Stone · Obsidian Gold' },
   qin: { name: 'Qin Bronze', subtitle: 'Jade Bronze · Lacquer Iron' },
   three_kingdoms: { name: 'Red Cliffs', subtitle: 'Warm Jade Gold · Midnight Steel' },
   arcane: { name: 'Arcane Astral', subtitle: 'Mithril Frost · Void Amethyst' },
@@ -197,7 +244,9 @@ export const UI_TEXT = {
     eloLabel: 'AI 棋力水平 (ELO)',
     goalLabel: '开局训练目标',
     styleLabel: '专项陪练风格',
-    themeLabel: '棋子配色主题',
+    pieceSetLabel: '棋子造型',
+    pieceSetHint: '传统高辨识轮廓 / 奇幻雕像',
+    themeLabel: '材质与配色主题',
     themeHint: '点击实时预览 3D 棋盘',
     startMatch: '进入圣殿开局',
     historyBtn: '对战记录与复盘',
@@ -216,6 +265,11 @@ export const UI_TEXT = {
     secCameraSub: '再次点击可翻转方向',
     secDisplay: '显示与操作',
     btnSanctum: 'AI 圣殿',
+    btnCoachTip: '教练提示',
+    coachTipTooltip: (acc: number, headline: string, isNew: boolean) =>
+      `${isNew ? '新教练洞察' : '最新复盘洞察'}（精准度 ${acc}%）· ${headline} — 点击直达复盘分析`,
+    coachTipNewAria: '查看 AI 新生成的赛后教练洞察',
+    coachTipViewAria: '查看最新对局的教练复盘分析',
     btnViewMenu: '视角',
     btnMoreMenu: '更多',
     btnExitCompact: '退出',
@@ -408,6 +462,33 @@ export const UI_TEXT = {
       resign: '认输',
       abandoned: '中止',
     },
+    // 2D Game Review Board
+    reviewBoardAria: '2D 复盘棋盘',
+    reviewControlsAria: '复盘播放控制',
+    reviewStartPos: '开局局面',
+    reviewFirst: '回到开局 (Home)',
+    reviewPrev: '上一步 (←)',
+    reviewNext: '下一步 (→)',
+    reviewLast: '跳至终局 (End)',
+    reviewPlay: '自动播放 (Space)',
+    reviewPause: '暂停播放 (Space)',
+    reviewFlip: '翻转棋盘视角',
+    reviewFlipShort: '翻转',
+    reviewToggleArrows: '显示或隐藏引擎建议箭头',
+    reviewArrowsShort: '建议箭头',
+    reviewLegendBest: '引擎推荐',
+    reviewLegendPlayed: '实战走法',
+    reviewLegendThreat: '威胁 / 最佳应对',
+    reviewRationaleTitle: '单步着法解析',
+    reviewLinePrefix: '后续参考线',
+    reviewComputingHint: '引擎推演中...',
+    eloStepHint: '400–3500+（步进 100）',
+    reviewPractice3D: '在 3D 棋盘演练此局面',
+    reviewRetryMove3D: '在 3D 重走这一步',
+    reviewKbdHint: '键盘快捷键：← / → 逐着复盘 · Space 播放/暂停 · Home / End 首尾跳转',
+    reviewRawMovesTitle: (n: number) => `实战对局着法记录（共 ${n} 步）`,
+    reviewRawMovesSub: '点击任意步数立即在左侧 2D 棋盘查看真实局面',
+    reviewAnalyzeTipInline: '启动上方 Stockfish 复盘即可解锁胜率曲线、着法评级与引擎推荐箭头。',
     // Cloudflare Account & D1 Database
     authBtnLogin: '登录 / 注册',
     authBtnMenu: '账号与同步',
@@ -471,7 +552,9 @@ export const UI_TEXT = {
     eloLabel: 'AI Strength (ELO)',
     goalLabel: 'Training Goal',
     styleLabel: 'Training Mode',
-    themeLabel: 'Piece Theme',
+    pieceSetLabel: 'Piece Style',
+    pieceSetHint: 'Tournament clarity or Wizard statues',
+    themeLabel: 'Material & Theme',
     themeHint: 'Live 3D board preview',
     startMatch: 'Enter Sanctum',
     historyBtn: 'Match History & Review',
@@ -490,6 +573,11 @@ export const UI_TEXT = {
     secCameraSub: 'Tap active view to flip',
     secDisplay: 'Display & Controls',
     btnSanctum: 'AI Sanctum',
+    btnCoachTip: 'Coach Tip',
+    coachTipTooltip: (acc: number, headline: string, isNew: boolean) =>
+      `${isNew ? 'New Coaching Insight' : 'Latest Coaching Insight'} (${acc}% acc) · ${headline} — Click to open Analysis`,
+    coachTipNewAria: 'View new post-match AI coaching insight',
+    coachTipViewAria: 'View latest match coaching analysis',
     btnViewMenu: 'View',
     btnMoreMenu: 'More',
     btnExitCompact: 'Exit',
@@ -686,6 +774,33 @@ export const UI_TEXT = {
       resign: 'Resigned',
       abandoned: 'Abandoned',
     },
+    // 2D Game Review Board
+    reviewBoardAria: '2D Game Review Board',
+    reviewControlsAria: 'Replay playback controls',
+    reviewStartPos: 'Starting Position',
+    reviewFirst: 'Start position (Home)',
+    reviewPrev: 'Previous move (←)',
+    reviewNext: 'Next move (→)',
+    reviewLast: 'Final position (End)',
+    reviewPlay: 'Auto-play (Space)',
+    reviewPause: 'Pause playback (Space)',
+    reviewFlip: 'Flip board orientation',
+    reviewFlipShort: 'Flip',
+    reviewToggleArrows: 'Toggle engine suggestion arrows',
+    reviewArrowsShort: 'Arrows',
+    reviewLegendBest: 'Engine Best',
+    reviewLegendPlayed: 'Played',
+    reviewLegendThreat: 'Threat / Best Reply',
+    reviewRationaleTitle: 'Move Breakdown',
+    reviewLinePrefix: 'Line',
+    reviewComputingHint: 'Calculating...',
+    eloStepHint: '400–3500+ (step 100)',
+    reviewPractice3D: 'Practice Position in 3D',
+    reviewRetryMove3D: 'Retry This Move in 3D',
+    reviewKbdHint: 'Shortcuts: ← / → step moves · Space play/pause · Home / End jump',
+    reviewRawMovesTitle: (n: number) => `Recorded Game Moves (${n} plies)`,
+    reviewRawMovesSub: 'Click any move to inspect the exact board position on the left',
+    reviewAnalyzeTipInline: 'Run Stockfish review above to unlock accuracy, advantage curve, and best-move arrows.',
     // Cloudflare Account & D1 Database
     authBtnLogin: 'Sign In',
     authBtnMenu: 'Account & Sync',

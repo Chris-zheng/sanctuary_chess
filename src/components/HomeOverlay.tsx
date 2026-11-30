@@ -1,20 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  ELO_PRESETS,
   TRAINING_GOALS,
   TRAINING_MODES,
   TrainingGoalId,
   TrainingModeId,
-  getEloPreset,
-  getTrainingGoal,
-  getTrainingMode,
+  normalizeElo,
 } from '../ai/trainingData';
 import { PIECE_THEMES } from '../themes/pieceThemes';
+import { PIECE_SETS, PieceSetId } from '../themes/pieceSets';
 import { StreakStats, TIME_CONTROLS, TROPHY_BADGES } from '../data/matchRecords';
 import type { CloudAccountState } from '../data/cloudAccount';
 import type { EngineConfigState } from './SanctumDrawer';
+import { EloControl } from './EloControl';
 import {
-  ELO_TIER_EN,
   Locale,
   THEME_EN,
   TIME_CONTROL_EN,
@@ -37,15 +35,15 @@ interface HomeOverlayProps {
     mode: TrainingModeId;
     trainingGoal: TrainingGoalId;
     timeControlId: string;
+    pieceSetId: PieceSetId;
     themeId: string;
   }) => void;
+  onPreviewPieceSet: (pieceSetId: PieceSetId) => void;
   onPreviewTheme: (themeId: string) => void;
   onOpenHistory: () => void;
   onOpenChessComCoach: () => void;
   onEnterTrophyWall: () => void;
 }
-
-const HOME_ELO_MARKS = [400, 800, 1200, 1600, 2000, 2500];
 
 export const HomeOverlay: React.FC<HomeOverlayProps> = ({
   config,
@@ -56,6 +54,7 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
   matchCount,
   streakStats,
   onStartMatch,
+  onPreviewPieceSet,
   onPreviewTheme,
   onOpenHistory,
   onOpenChessComCoach,
@@ -64,30 +63,36 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
   const isEn = locale === 'en';
   const t = UI_TEXT[locale];
   const [side, setSide] = useState<'w' | 'b'>(config.playerColor === 'b' ? 'b' : 'w');
-  const [elo, setElo] = useState<number>(config.aiElo);
+  const [elo, setElo] = useState<number>(() => normalizeElo(config.aiElo));
+  const latestEloRef = useRef<number>(normalizeElo(config.aiElo));
   const [mode, setMode] = useState<TrainingModeId>(config.aiTrainingMode);
   const [trainingGoal, setTrainingGoal] = useState<TrainingGoalId>(
     config.aiTrainingGoal || 'adaptive_mix'
   );
   const [timeControlId, setTimeControlId] = useState<string>(config.timeControlId || '15+10');
-  const [themeId, setThemeId] = useState<string>(config.activeThemeId || 'sanctum');
-
-  const eloIdx = Math.max(
-    0,
-    ELO_PRESETS.findIndex((p) => p.elo === elo)
+  const [pieceSetId, setPieceSetId] = useState<PieceSetId>(
+    config.activePieceSetId || 'classic_staunton'
   );
-  const eloPreset = getEloPreset(elo);
-  const eloTier = isEn ? ELO_TIER_EN[eloPreset.elo] || eloPreset.tier : eloPreset.tier;
-  const modeInfo = getTrainingMode(mode);
-  const modeText = isEn ? TRAINING_MODE_EN[modeInfo.id] || modeInfo : modeInfo;
-  const goalInfo = getTrainingGoal(trainingGoal);
-  const goalText = isEn ? TRAINING_GOAL_EN[goalInfo.id] || goalInfo : goalInfo;
+  const [themeId, setThemeId] = useState<string>(config.activeThemeId || 'classic_marble');
+
+  useEffect(() => {
+    const synced = normalizeElo(config.aiElo);
+    latestEloRef.current = synced;
+    setElo(synced);
+  }, [config.aiElo]);
+
+  const handleEloChange = (nextElo: number) => {
+    const snapped = normalizeElo(nextElo);
+    latestEloRef.current = snapped;
+    setElo(snapped);
+  };
+
   const unlockedCount = config.unlockedBadgeIds?.length || 0;
 
   return (
     <div className="home-overlay" role="dialog" aria-label={t.homeTitle}>
       <div className="home-scrim" aria-hidden="true" />
-      <div className="home-shell">
+      <div className="home-shell home-shell-balanced">
         <header className="home-hero">
           <div className="home-hero-top">
             <div className="home-eyebrow">{t.homeEyebrow}</div>
@@ -122,37 +127,37 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
               </div>
             </div>
           </div>
-          <h1 className="home-title">{t.homeTitle}</h1>
-          <p className="home-subtitle">{t.homeSubtitle}</p>
-          {(streakStats.currentCount > 0 || streakStats.bestWinStreak > 0) && (
-            <div className="streak-strip home-streak-strip">
-              {streakStats.currentType === 'win' && streakStats.currentCount > 0 && (
-                <span className="streak-pill streak-win">
-                  {t.winStreakBadge(streakStats.currentCount)}
-                </span>
-              )}
-              {streakStats.currentType === 'loss' && streakStats.currentCount > 0 && (
-                <span className="streak-pill streak-loss">
-                  {t.lossStreakBadge(streakStats.currentCount)}
-                </span>
-              )}
-              {streakStats.bestWinStreak > 0 && (
-                <span className="streak-pill streak-best">
-                  {t.bestStreakLabel(streakStats.bestWinStreak)}
-                </span>
-              )}
-            </div>
-          )}
+          <div className="home-title-row">
+            <h1 className="home-title">{t.homeTitle}</h1>
+            {(streakStats.currentCount > 0 || streakStats.bestWinStreak > 0) && (
+              <div className="home-streak-inline">
+                {streakStats.currentType === 'win' && streakStats.currentCount > 0 && (
+                  <span className="home-streak-text is-win">
+                    {t.winStreakBadge(streakStats.currentCount)}
+                  </span>
+                )}
+                {streakStats.currentType === 'loss' && streakStats.currentCount > 0 && (
+                  <span className="home-streak-text is-loss">
+                    {t.lossStreakBadge(streakStats.currentCount)}
+                  </span>
+                )}
+                {streakStats.bestWinStreak > 0 && (
+                  <span className="home-streak-text">
+                    {t.bestStreakLabel(streakStats.bestWinStreak)}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
         </header>
 
         <div className="home-grid">
-          {/* Left column: Match Rules & AI */}
+          {/* Left column: Side, AI ELO (400-3500+ manual), Compact Dropdowns for Goal & Style */}
           <div className="home-panel">
             {/* Side Selection */}
             <div className="home-block">
               <div className="home-block-head">
                 <span className="home-label">{t.sideLabel}</span>
-                <span className="home-hint">{side === 'w' ? t.sideWhiteHint : t.sideBlackHint}</span>
               </div>
               <div className="home-side-row">
                 <button
@@ -160,7 +165,7 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
                   className={`home-choice-btn ${side === 'w' ? 'active' : ''}`}
                   onClick={() => setSide('w')}
                 >
-                  <span className="home-piece-glyph">♔</span>
+                  <span className="home-piece-glyph" aria-hidden="true">♔</span>
                   <span>{t.playWhite}</span>
                 </button>
                 <button
@@ -168,129 +173,116 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
                   className={`home-choice-btn ${side === 'b' ? 'active' : ''}`}
                   onClick={() => setSide('b')}
                 >
-                  <span className="home-piece-glyph">♚</span>
+                  <span className="home-piece-glyph" aria-hidden="true">♚</span>
                   <span>{t.playBlack}</span>
                 </button>
               </div>
             </div>
 
+            {/* AI ELO Manual 100-Step Control (400–3500+) */}
+            <div className="home-block">
+              <div className="home-block-head">
+                <span className="home-label">{t.eloLabel}</span>
+                <span className="home-hint">{t.eloStepHint}</span>
+              </div>
+              <EloControl value={elo} locale={locale} onChange={handleEloChange} idPrefix="home-elo" />
+            </div>
+
+            {/* Opening Goal & Training Style Dropdowns (Compact 2-Column Row) */}
+            <div className="home-select-row">
+              <label className="home-select-field">
+                <span className="home-label">{t.goalLabel}</span>
+                <select
+                  className="sanctum-select"
+                  value={trainingGoal}
+                  onChange={(e) => setTrainingGoal(e.target.value as TrainingGoalId)}
+                >
+                  {TRAINING_GOALS.map((g) => {
+                    const gName = isEn ? TRAINING_GOAL_EN[g.id]?.name || g.englishName : g.name;
+                    return (
+                      <option key={g.id} value={g.id}>
+                        {gName}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+
+              <label className="home-select-field">
+                <span className="home-label">{t.styleLabel}</span>
+                <select
+                  className="sanctum-select"
+                  value={mode}
+                  onChange={(e) => setMode(e.target.value as TrainingModeId)}
+                >
+                  {TRAINING_MODES.map((m) => {
+                    const mText = isEn ? TRAINING_MODE_EN[m.id] || m : m;
+                    return (
+                      <option key={m.id} value={m.id}>
+                        {mText.name}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+            </div>
+          </div>
+
+          {/* Right column: Time Control, Piece Style & Material Theme */}
+          <div className="home-panel">
             {/* Time Control */}
             <div className="home-block">
               <div className="home-block-head">
                 <span className="home-label">{t.timeLabel}</span>
-                <span className="home-hint">{t.timeHint}</span>
               </div>
               <div className="home-tc-grid">
                 {TIME_CONTROLS.map((tc) => {
                   const tcLabel = isEn ? TIME_CONTROL_EN[tc.id]?.label || tc.label : tc.label;
-                  const tcCat = isEn ? TIME_CONTROL_EN[tc.id]?.category || tc.category : tc.category;
                   return (
                     <button
                       key={tc.id}
                       type="button"
-                      className={`home-tc-btn ${timeControlId === tc.id ? 'active' : ''}`}
+                      className={`home-tc-btn compact ${timeControlId === tc.id ? 'active' : ''}`}
                       onClick={() => setTimeControlId(tc.id)}
                     >
                       <span className="home-tc-code">{tcLabel}</span>
-                      <span className="home-tc-cat">{tcCat}</span>
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            {/* AI ELO Slider */}
+            {/* Piece Style */}
             <div className="home-block">
               <div className="home-block-head">
-                <span className="home-label">{t.eloLabel}</span>
-                <span className="home-elo-val">
-                  <strong>{eloPreset.label}</strong> · {eloTier}
-                </span>
+                <span className="home-label">{t.pieceSetLabel}</span>
               </div>
-              <input
-                type="range"
-                className="sanctum-slider"
-                min={0}
-                max={ELO_PRESETS.length - 1}
-                step={1}
-                value={eloIdx}
-                onChange={(e) => {
-                  const p = ELO_PRESETS[parseInt(e.target.value, 10)];
-                  if (p) setElo(p.elo);
-                }}
-                aria-label="Home AI ELO"
-              />
-              <div className="sanctum-elo-ticks">
-                {HOME_ELO_MARKS.map((mark) => (
+              <div className="piece-set-grid">
+                {PIECE_SETS.map((ps) => (
                   <button
-                    key={mark}
+                    key={ps.id}
                     type="button"
-                    className={`sanctum-tick-btn ${elo === mark ? 'active' : ''}`}
-                    onClick={() => setElo(mark)}
+                    className={`piece-set-btn compact ${pieceSetId === ps.id ? 'active' : ''}`}
+                    onClick={() => {
+                      setPieceSetId(ps.id);
+                      onPreviewPieceSet(ps.id);
+                    }}
                   >
-                    {mark === 2500 ? '2500+' : mark}
+                    <span className="piece-set-icon" aria-hidden="true">
+                      {ps.id === 'classic_staunton' ? '♔' : '⚔'}
+                    </span>
+                    <span className="piece-set-name">
+                      {isEn ? ps.englishName : ps.name}
+                    </span>
                   </button>
                 ))}
               </div>
             </div>
-          </div>
 
-          {/* Right column: Training Goal, Training Style & Theme */}
-          <div className="home-panel">
-            {/* Training Goal (AI Opening Book Preference) */}
-            <div className="home-block">
-              <div className="home-block-head">
-                <span className="home-label">{t.goalLabel}</span>
-                <span className="home-hint">{goalText.name}</span>
-              </div>
-              <div className="home-goal-grid">
-                {TRAINING_GOALS.map((g) => {
-                  const gName = isEn ? TRAINING_GOAL_EN[g.id]?.name || g.englishName : g.name;
-                  return (
-                    <button
-                      key={g.id}
-                      type="button"
-                      className={`home-goal-btn ${trainingGoal === g.id ? 'active' : ''}`}
-                      onClick={() => setTrainingGoal(g.id)}
-                    >
-                      <span className="home-goal-cn">{gName}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="home-mode-desc">{goalText.repertoirePreview}</p>
-            </div>
-
-            {/* Training Style */}
-            <div className="home-block">
-              <div className="home-block-head">
-                <span className="home-label">{t.styleLabel}</span>
-                <span className="home-hint">{modeText.targetSkill}</span>
-              </div>
-              <div className="home-mode-grid">
-                {TRAINING_MODES.map((m) => {
-                  const mText = isEn ? TRAINING_MODE_EN[m.id] || m : m;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      className={`sanctum-mode-btn ${mode === m.id ? 'active' : ''}`}
-                      onClick={() => setMode(m.id)}
-                    >
-                      <span className="sanctum-mode-name">{mText.name}</span>
-                      <span className="sanctum-mode-tag">{mText.shortLabel}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="home-mode-desc">{modeText.description}</p>
-            </div>
-
-            {/* Piece Theme with Live 3D Preview */}
+            {/* Material Theme */}
             <div className="home-block">
               <div className="home-block-head">
                 <span className="home-label">{t.themeLabel}</span>
-                <span className="home-hint">{t.themeHint}</span>
               </div>
               <div className="home-theme-grid">
                 {PIECE_THEMES.map((theme) => {
@@ -299,7 +291,7 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
                     <button
                       key={theme.id}
                       type="button"
-                      className={`sanctum-theme-btn ${themeId === theme.id ? 'active' : ''}`}
+                      className={`sanctum-theme-btn compact ${themeId === theme.id ? 'active' : ''}`}
                       onClick={() => {
                         setThemeId(theme.id);
                         onPreviewTheme(theme.id);
@@ -310,10 +302,7 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
                         <span style={{ backgroundColor: theme.swatchBlack }} />
                         <span style={{ backgroundColor: theme.swatchAccent }} />
                       </div>
-                      <div className="sanctum-theme-text">
-                        <span className="sanctum-theme-name">{thText.name}</span>
-                        <span className="sanctum-theme-sub">{thText.subtitle}</span>
-                      </div>
+                      <span className="sanctum-theme-name">{thText.name}</span>
                     </button>
                   );
                 })}
@@ -326,7 +315,17 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
           <button
             type="button"
             className="home-primary-cta"
-            onClick={() => onStartMatch({ side, elo, mode, trainingGoal, timeControlId, themeId })}
+            onClick={() =>
+              onStartMatch({
+                side,
+                elo: latestEloRef.current,
+                mode,
+                trainingGoal,
+                timeControlId,
+                pieceSetId,
+                themeId,
+              })
+            }
           >
             {t.startMatch}
           </button>

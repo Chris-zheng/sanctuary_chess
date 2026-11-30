@@ -477,7 +477,13 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
       let coachReport = null;
       if (coachRow?.report_json) {
         try {
-          coachReport = JSON.parse(String(coachRow.report_json));
+          const parsed = JSON.parse(String(coachRow.report_json));
+          const parsedUser =
+            typeof parsed?.username === 'string' ? parsed.username.trim().toLowerCase() : '';
+          const boundUser = String(user.chessComUsername || '').trim().toLowerCase();
+          if (parsed && (!boundUser || !parsedUser || parsedUser === boundUser)) {
+            coachReport = { ...parsed, ownerUserId: user.id };
+          }
         } catch {
           coachReport = null;
         }
@@ -513,6 +519,7 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
       let saved = 0;
       for (const m of list) {
         if (!m || typeof m.id !== 'string' || m.id.length > 80) continue;
+        const ownedMatch = { ...m, ownerUserId: user.id };
         await d1.query(
           `INSERT INTO match_records (id, user_id, timestamp, result, player_color, ai_elo, payload_json)
            VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -529,7 +536,7 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
             String(m.result || 'draw').slice(0, 16),
             String(m.playerColor || 'w').slice(0, 4),
             Number(m.aiElo || 1200),
-            JSON.stringify(m),
+            JSON.stringify(ownedMatch),
           ]
         );
         saved++;
@@ -606,10 +613,20 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
     try {
       const user = req.authUser!;
       const report = req.body?.report;
-      if (!report || typeof report.username !== 'string') {
+      const chessComUsername =
+        report && typeof report.username === 'string'
+          ? report.username.trim().toLowerCase().slice(0, 32)
+          : '';
+      if (!report || !/^[a-z0-9_-]{3,25}$/.test(chessComUsername)) {
         res.status(400).json({ error: 'INVALID_REPORT' });
         return;
       }
+      const now = Date.now();
+      const boundReport = {
+        ...report,
+        username: chessComUsername,
+        ownerUserId: user.id,
+      };
       await d1.query(
         `INSERT INTO coach_reports (user_id, chesscom_username, updated_at, report_json)
          VALUES (?, ?, ?, ?)
@@ -617,11 +634,27 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
            chesscom_username = excluded.chesscom_username,
            updated_at = excluded.updated_at,
            report_json = excluded.report_json`,
-        [user.id, String(report.username).slice(0, 40), Date.now(), JSON.stringify(report)]
+        [user.id, chessComUsername, now, JSON.stringify(boundReport)]
       );
-      res.json({ ok: true });
+      if (user.chessComUsername.trim().toLowerCase() !== chessComUsername) {
+        await d1.query('UPDATE users SET chesscom_username = ?, updated_at = ? WHERE id = ?', [
+          chessComUsername,
+          now,
+          user.id,
+        ]);
+      }
+      res.json({ ok: true, chessComUsername });
     } catch {
       res.status(500).json({ error: 'SAVE_COACH_FAILED' });
+    }
+  });
+
+  app.delete('/api/user/coach-report', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      await d1.query('DELETE FROM coach_reports WHERE user_id = ?', [req.authUser!.id]);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'DELETE_COACH_FAILED' });
     }
   });
 
@@ -939,12 +972,24 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
         res.status(400).json({ error: 'INVALID_CHESSCOM_USERNAME' });
         return;
       }
+      const prevUsername = String(user.chessComUsername || '').trim().toLowerCase();
       await d1.query('UPDATE users SET chesscom_username = ?, updated_at = ? WHERE id = ?', [
         chessComUsername,
         Date.now(),
         user.id,
       ]);
-      res.json({ ok: true, chessComUsername });
+      let coachReportCleared = false;
+      if (!chessComUsername) {
+        await d1.query('DELETE FROM coach_reports WHERE user_id = ?', [user.id]);
+        coachReportCleared = true;
+      } else if (prevUsername !== chessComUsername) {
+        await d1.query(
+          'DELETE FROM coach_reports WHERE user_id = ? AND lower(chesscom_username) != lower(?)',
+          [user.id, chessComUsername]
+        );
+        coachReportCleared = true;
+      }
+      res.json({ ok: true, chessComUsername, coachReportCleared });
     } catch {
       res.status(500).json({ error: 'UPDATE_PROFILE_FAILED' });
     }
@@ -959,7 +1004,7 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

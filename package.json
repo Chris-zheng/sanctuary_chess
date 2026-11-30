@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "predev": "node scripts/ensure-deps.mjs",
-    "dev": "node --watch server.ts",
+    "dev": "node server.ts",
     "start": "node server.ts",
     "prebuild": "node scripts/ensure-deps.mjs",
     "build": "vite build",

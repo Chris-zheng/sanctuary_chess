@@ -1,9 +1,13 @@
 import { Chess } from 'chess.js';
 import { stockfishAgent } from './stockfishAgent';
-import { ELO_PRESETS, ENDGAME_DRILLS, TrainingGoalId, TrainingModeId } from './trainingData';
+import { ENDGAME_DRILLS, TrainingGoalId, TrainingModeId, normalizeElo } from './trainingData';
 import type { GamePhase } from '../data/matchRecords';
 import type { Locale } from '../i18n/locale';
-import { pushCoachReportToCloud } from '../data/cloudAccount';
+import {
+  deleteCloudCoachReport,
+  getActiveUserId,
+  pushCoachReportToCloud,
+} from '../data/cloudAccount';
 
 export type ChessComTimeClass = 'all' | 'rapid' | 'blitz' | 'bullet' | 'daily';
 
@@ -105,6 +109,7 @@ export interface TrainingScheduleDay {
 }
 
 export interface ChessComCoachReport {
+  ownerUserId?: string | null;
   username: string;
   generatedAt: number;
   timeClassFilter: ChessComTimeClass;
@@ -115,14 +120,29 @@ export interface ChessComCoachReport {
   recentGames: ChessComGameSummary[];
 }
 
-const COACH_STORAGE_KEY = 'wizard_chess_com_coach_report_v1';
+const GUEST_COACH_STORAGE_KEY = 'wizard_chess_com_coach_report_v1';
 
-export function loadSavedCoachReport(): ChessComCoachReport | null {
+function getCoachStorageKey(userId: string | null = getActiveUserId()): string {
+  return userId ? `wizard_chess_u_${userId}_coach_report_v1` : GUEST_COACH_STORAGE_KEY;
+}
+
+function readCoachReportByKey(
+  key: string,
+  expectedUserId: string | null
+): ChessComCoachReport | null {
   try {
-    const raw = localStorage.getItem(COACH_STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed.username === 'string' && parsed.stats && Array.isArray(parsed.schedule)) {
+      if (expectedUserId) {
+        if (parsed.ownerUserId && parsed.ownerUserId !== expectedUserId) {
+          return null;
+        }
+      } else if (parsed.ownerUserId) {
+        // Guest scope must never display reports stamped to a logged-in account
+        return null;
+      }
       return parsed as ChessComCoachReport;
     }
   } catch {
@@ -131,18 +151,45 @@ export function loadSavedCoachReport(): ChessComCoachReport | null {
   return null;
 }
 
+export function loadSavedCoachReport(): ChessComCoachReport | null {
+  const uid = getActiveUserId();
+  return readCoachReportByKey(getCoachStorageKey(uid), uid);
+}
+
+export function loadGuestCoachReport(): ChessComCoachReport | null {
+  return readCoachReportByKey(GUEST_COACH_STORAGE_KEY, null);
+}
+
+export function clearGuestCoachReport(): void {
+  try {
+    localStorage.removeItem(GUEST_COACH_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export function saveCoachReport(report: ChessComCoachReport | null, skipCloud = false): void {
+  const uid = getActiveUserId();
+  const key = getCoachStorageKey(uid);
   try {
     if (!report) {
-      localStorage.removeItem(COACH_STORAGE_KEY);
+      localStorage.removeItem(key);
+      if (!skipCloud && uid) {
+        void deleteCloudCoachReport();
+      }
     } else {
       // Limit stored recentGames to 25 lightweight entries to keep localStorage fast
       const slim: ChessComCoachReport = {
         ...report,
+        username: report.username.trim().toLowerCase(),
+        ownerUserId: uid ?? undefined,
         recentGames: report.recentGames.slice(0, 25),
       };
-      localStorage.setItem(COACH_STORAGE_KEY, JSON.stringify(slim));
-      if (!skipCloud) {
+      if (!uid) {
+        delete slim.ownerUserId;
+      }
+      localStorage.setItem(key, JSON.stringify(slim));
+      if (!skipCloud && uid) {
         void pushCoachReportToCloud(slim);
       }
     }
@@ -158,17 +205,7 @@ export function validateChessComUsername(raw: string): string | null {
 }
 
 function snapToAppElo(rating: number): number {
-  const target = Math.max(400, Math.min(2500, rating || 1200));
-  let best = ELO_PRESETS[0].elo;
-  let bestDiff = Infinity;
-  for (const p of ELO_PRESETS) {
-    const diff = Math.abs(p.elo - target);
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      best = p.elo;
-    }
-  }
-  return best;
+  return normalizeElo(rating || 1200);
 }
 
 function parseOpeningFromGame(rawGame: any): { eco: string; name: string } {
@@ -246,8 +283,25 @@ function parsePgnToUciMoves(pgn: string): string[] {
   }
 }
 
+const CHESSCOM_CACHE_TTL_MS = 10 * 60 * 1000; // 10 min polite client cache per username
+const chessComRawCache = new Map<string, { fetchedAt: number; rawGames: any[] }>();
+
+export function clearChessComSessionCache(): void {
+  chessComRawCache.clear();
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
- * Fetch the player's last 30 days of public standard chess games from Chess.com Published-Data API.
+ * Fetch the player's last 30 days of public standard chess games from Chess.com's official
+ * read-only Published-Data API (PubAPI).
+ * Compliance safeguards:
+ *  - Strictly serial requests (never parallel/concurrent) with polite 260ms spacing.
+ *  - 10-minute client-side cache per username to avoid redundant repeat pulls.
+ *  - Immediate stop on HTTP 429 (never retries aggressively).
+ *  - Unauthenticated public read-only data only (never touches user credentials or private endpoints).
  */
 export async function fetchChessComLast30Days(
   rawUsername: string,
@@ -259,53 +313,61 @@ export async function fetchChessComLast30Days(
     throw new Error('INVALID_USERNAME');
   }
 
-  onStatus?.('fetching_archives');
-  const archivesRes = await fetch(
-    `https://api.chess.com/pub/player/${encodeURIComponent(username)}/games/archives`,
-    { headers: { Accept: 'application/json' } }
-  );
+  let rawGames: any[] = [];
+  const cached = chessComRawCache.get(username);
+  if (cached && Date.now() - cached.fetchedAt < CHESSCOM_CACHE_TTL_MS) {
+    rawGames = cached.rawGames;
+  } else {
+    onStatus?.('fetching_archives');
+    const archivesRes = await fetch(
+      `https://api.chess.com/pub/player/${encodeURIComponent(username)}/games/archives`,
+      { headers: { Accept: 'application/json' } }
+    );
 
-  if (archivesRes.status === 404) {
-    throw new Error('USER_NOT_FOUND');
-  }
-  if (archivesRes.status === 429) {
-    throw new Error('RATE_LIMITED');
-  }
-  if (!archivesRes.ok) {
-    throw new Error(`HTTP_${archivesRes.status}`);
-  }
-
-  const archivesJson = await archivesRes.json();
-  const archiveUrls: string[] = Array.isArray(archivesJson?.archives) ? archivesJson.archives : [];
-  if (archiveUrls.length === 0) {
-    throw new Error('NO_GAMES_30D');
-  }
-
-  // Only inspect the most recent 2 monthly archives (covers rolling 30 days across month boundaries)
-  const targetArchives = archiveUrls.slice(-2).reverse();
-  const cutoffMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
-  const rawGames: any[] = [];
-
-  for (let i = 0; i < targetArchives.length; i++) {
-    onStatus?.(`fetching_month_${i + 1}_${targetArchives.length}`);
-    const res = await fetch(targetArchives[i], { headers: { Accept: 'application/json' } });
-    if (res.status === 429) {
+    if (archivesRes.status === 404) {
+      throw new Error('USER_NOT_FOUND');
+    }
+    if (archivesRes.status === 429) {
       throw new Error('RATE_LIMITED');
     }
-    if (!res.ok) continue;
-    const data = await res.json();
-    if (Array.isArray(data?.games)) {
-      for (const g of data.games) {
-        const endMs = Number(g.end_time || 0) * 1000;
-        if (endMs >= cutoffMs && g.rules === 'chess' && typeof g.pgn === 'string' && g.pgn.length > 0) {
-          rawGames.push(g);
+    if (!archivesRes.ok) {
+      throw new Error(`HTTP_${archivesRes.status}`);
+    }
+
+    const archivesJson = await archivesRes.json();
+    const archiveUrls: string[] = Array.isArray(archivesJson?.archives) ? archivesJson.archives : [];
+    if (archiveUrls.length === 0) {
+      throw new Error('NO_GAMES_30D');
+    }
+
+    // Only inspect the most recent 2 monthly archives (covers rolling 30 days across month boundaries)
+    const targetArchives = archiveUrls.slice(-2).reverse();
+    const cutoffMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
+
+    for (let i = 0; i < targetArchives.length; i++) {
+      // Polite serial pacing per Chess.com PubAPI rate-limit guidelines
+      await sleepMs(260);
+      onStatus?.(`fetching_month_${i + 1}_${targetArchives.length}`);
+      const res = await fetch(targetArchives[i], { headers: { Accept: 'application/json' } });
+      if (res.status === 429) {
+        throw new Error('RATE_LIMITED');
+      }
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (Array.isArray(data?.games)) {
+        for (const g of data.games) {
+          const endMs = Number(g.end_time || 0) * 1000;
+          if (endMs >= cutoffMs && g.rules === 'chess' && typeof g.pgn === 'string' && g.pgn.length > 0) {
+            rawGames.push(g);
+          }
         }
       }
     }
-  }
 
-  // Sort newest first
-  rawGames.sort((a, b) => Number(b.end_time || 0) - Number(a.end_time || 0));
+    // Sort newest first
+    rawGames.sort((a, b) => Number(b.end_time || 0) - Number(a.end_time || 0));
+    chessComRawCache.set(username, { fetchedAt: Date.now(), rawGames });
+  }
 
   const parsedGames: ChessComGameSummary[] = [];
   for (const g of rawGames) {

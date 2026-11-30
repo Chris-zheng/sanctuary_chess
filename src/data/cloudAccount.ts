@@ -60,6 +60,34 @@ export function isCloudAuthenticated(): boolean {
   return currentState.authenticated && Boolean(currentState.user);
 }
 
+export function getActiveUserId(): string | null {
+  return currentState.authenticated && currentState.user ? currentState.user.id : null;
+}
+
+export function getActiveStorageScope(): string {
+  const uid = getActiveUserId();
+  return uid ? `user_${uid}` : 'guest';
+}
+
+export function clearUserScopedCache(userId: string | null | undefined): void {
+  if (!userId) return;
+  try {
+    const prefix = `wizard_chess_u_${userId}_`;
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(prefix)) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function subscribeCloudAccount(fn: AccountListener): () => void {
   listeners.add(fn);
   fn(currentState);
@@ -163,19 +191,22 @@ export async function loginCloudAccount(input: {
   return res.user;
 }
 
-export async function logoutCloudAccount(): Promise<void> {
+export async function logoutCloudAccount(): Promise<string | null> {
+  const prevUserId = currentState.user?.id ?? null;
   try {
     await apiFetch('/api/auth/logout', { method: 'POST' });
   } catch {
     // ignore network failure on logout
   } finally {
     inMemoryToken = null;
+    clearUserScopedCache(prevUserId);
     emitState({
       authenticated: false,
       user: null,
       lastSyncedAt: null,
     });
   }
+  return prevUserId;
 }
 
 export async function pullCloudDatabase(): Promise<CloudSyncPayload> {
@@ -190,8 +221,14 @@ export async function pullCloudDatabase(): Promise<CloudSyncPayload> {
   return data;
 }
 
-export async function updateCloudChessComUsername(chessComUsername: string): Promise<string> {
-  const res = await apiFetch<{ ok: boolean; chessComUsername: string }>('/api/user/profile', {
+export async function updateCloudChessComUsername(
+  chessComUsername: string
+): Promise<{ chessComUsername: string; coachReportCleared: boolean }> {
+  const res = await apiFetch<{
+    ok: boolean;
+    chessComUsername: string;
+    coachReportCleared?: boolean;
+  }>('/api/user/profile', {
     method: 'PATCH',
     body: JSON.stringify({ chessComUsername }),
   });
@@ -200,7 +237,10 @@ export async function updateCloudChessComUsername(chessComUsername: string): Pro
       user: { ...currentState.user, chessComUsername: res.chessComUsername },
     });
   }
-  return res.chessComUsername;
+  return {
+    chessComUsername: res.chessComUsername,
+    coachReportCleared: Boolean(res.coachReportCleared),
+  };
 }
 
 export async function pushMatchesToCloud(matches: MatchRecord[]): Promise<void> {
@@ -242,10 +282,27 @@ export async function pushBadgesToCloud(badges: UnlockedBadgeEntry[]): Promise<v
 export async function pushCoachReportToCloud(report: ChessComCoachReport): Promise<void> {
   if (!isCloudAuthenticated() || !report) return;
   try {
-    await apiFetch('/api/user/coach-report', {
-      method: 'POST',
-      body: JSON.stringify({ report }),
-    });
+    const res = await apiFetch<{ ok: boolean; chessComUsername?: string }>(
+      '/api/user/coach-report',
+      {
+        method: 'POST',
+        body: JSON.stringify({ report }),
+      }
+    );
+    const nextUser =
+      currentState.user && res.chessComUsername
+        ? { ...currentState.user, chessComUsername: res.chessComUsername }
+        : currentState.user;
+    emitState({ user: nextUser, lastSyncedAt: Date.now() });
+  } catch {
+    // non-blocking
+  }
+}
+
+export async function deleteCloudCoachReport(): Promise<void> {
+  if (!isCloudAuthenticated()) return;
+  try {
+    await apiFetch('/api/user/coach-report', { method: 'DELETE' });
     emitState({ lastSyncedAt: Date.now() });
   } catch {
     // non-blocking

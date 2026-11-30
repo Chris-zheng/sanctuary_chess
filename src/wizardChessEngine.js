@@ -8,6 +8,13 @@ import { StoneDestructionSystem } from './vfx/stoneDestruction.ts';
 import { CathedralTrophyWall } from './vfx/trophyWall.ts';
 import { OpponentFigure } from './vfx/opponentFigure.ts';
 import { getPieceThemeById } from './themes/pieceThemes.ts';
+import {
+  getClassicStauntonTemplate,
+  getPieceSetById,
+  getStoredPieceSetId,
+  setStoredPieceSetId
+} from './themes/pieceSets.ts';
+import { getThemeSurfaceTextures } from './themes/surfaceTextures.ts';
 import { stockfishAgent, moveToUci, boardToFen } from './ai/stockfishAgent.ts';
 import {
   detectOpeningName,
@@ -87,32 +94,57 @@ export function initWizardChess() {
     const isAutomatedTest = Boolean(
       navigator.webdriver || new URLSearchParams(window.location.search).get('autotest') === '1'
     );
+    const isSoftwareGl = (() => {
+      try {
+        const probeCanvas = document.createElement('canvas');
+        const gl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
+        if (!gl) return true;
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+        const gpu = String(gl.getParameter(param) || '');
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      } catch (e) {
+        return false;
+      }
+    })();
     const renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: !isSoftwareGl,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: isAutomatedTest
     });
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
+    // Cap pixelRatio at 1.5 on HiDPI GPUs (44% less fragment load vs 2.0 while staying crisp) and 1.0 on software GL
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.shadowMap.autoUpdate = false;
-    renderer.shadowMap.needsUpdate = true;
+    renderer.shadowMap.needsUpdate = !isSoftwareGl;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.24;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
 
+    let cachedCanvasRect = null;
+    function getCachedCanvasRect() {
+      if (!cachedCanvasRect || cachedCanvasRect.width <= 0 || cachedCanvasRect.height <= 0) {
+        cachedCanvasRect = renderer.domElement.getBoundingClientRect();
+      }
+      return cachedCanvasRect;
+    }
+
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x070a12);
     scene.fog = new THREE.FogExp2(0x080b14, 0.015);
 
-    // Self-contained Cathedral PMREM Environment (inspired by three-gpu-pathtracer & realism-effects)
+    // Self-contained Studio-Cathedral PMREM Environment with crisp vertical softbox strips
+    // Alternating bright reflection bands & dark negative-fill gaps produce sharp edge ribbons
+    // on curved marble and satin-varnished wood chess pieces.
     function createCathedralPMREMEnvironment(glRenderer) {
       const pmremGen = new THREE.PMREMGenerator(glRenderer);
       pmremGen.compileEquirectangularShader();
       const envScene = new THREE.Scene();
-      envScene.background = new THREE.Color(0x161412);
+      envScene.background = new THREE.Color(0x0c0e14);
       const boxGeo = new THREE.BoxGeometry(1, 1, 1);
       const addPanel = (colorHex, intensity, pos, scl) => {
         const mat = new THREE.MeshBasicMaterial({
@@ -123,16 +155,20 @@ export function initWizardChess() {
         m.scale.fromArray(scl);
         envScene.add(m);
       };
-      // Upper Gothic clerestory & Rose Window light panels
-      addPanel(0xdce6f7, 2.4, [0, 9.5, -12.0], [10.0, 2.0, 1.5]);
-      addPanel(0xffe0b5, 2.2, [0, 9.5, 12.0], [10.0, 2.0, 1.5]);
-      addPanel(0xd4deee, 1.8, [-9.0, 6.5, 0.0], [1.2, 4.5, 16.0]);
-      addPanel(0xd4deee, 1.8, [9.0, 6.5, 0.0], [1.2, 4.5, 16.0]);
-      // Warm twin fire cauldron & limestone floor bounce panels
-      addPanel(0xff9438, 3.2, [-4.5, 1.6, 0.0], [2.2, 2.2, 4.0]);
-      addPanel(0xff9438, 3.2, [4.5, 1.6, 0.0], [2.2, 2.2, 4.0]);
-      addPanel(0x6e5c49, 0.9, [0, -4.0, 0.0], [16.0, 1.0, 24.0]);
-      const envTex = pmremGen.fromScene(envScene, 0.04).texture;
+      // Crisp overhead gallery skylight + North/South studio softboxes
+      addPanel(0xf5f8ff, 3.0, [0, 10.5, 0.0], [4.2, 0.6, 8.0]);
+      addPanel(0xd6e6ff, 3.2, [0, 8.5, -11.5], [9.5, 1.8, 1.2]);
+      addPanel(0xffe6c0, 2.8, [0, 8.5, 11.5], [9.5, 1.8, 1.2]);
+      // High-contrast vertical side rim strips (create crisp specular contour lines down turned shafts!)
+      addPanel(0xe8f0ff, 3.4, [-9.5, 5.2, -3.5], [0.8, 6.2, 2.4]);
+      addPanel(0xfff1dc, 3.4, [9.5, 5.2, 3.5], [0.8, 6.2, 2.4]);
+      addPanel(0xd4e2f8, 2.0, [-9.5, 5.8, 5.5], [0.8, 4.5, 2.2]);
+      addPanel(0xffe4be, 2.0, [9.5, 5.8, -5.5], [0.8, 4.5, 2.2]);
+      // Warm twin fire cauldron & muted stone floor bounce
+      addPanel(0xff9b42, 2.8, [-4.8, 1.6, 0.0], [1.8, 1.8, 3.4]);
+      addPanel(0xff9b42, 2.8, [4.8, 1.6, 0.0], [1.8, 1.8, 3.4]);
+      addPanel(0x52483c, 0.75, [0, -4.5, 0.0], [16.0, 1.0, 24.0]);
+      const envTex = pmremGen.fromScene(envScene, 0.03).texture;
       boxGeo.dispose();
       pmremGen.dispose();
       return envTex;
@@ -140,7 +176,7 @@ export function initWizardChess() {
 
     scene.environment = createCathedralPMREMEnvironment(renderer);
     if ('environmentIntensity' in scene) {
-      scene.environmentIntensity = 0.24;
+      scene.environmentIntensity = 0.62;
     }
 
     const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.22, 65);
@@ -152,7 +188,7 @@ export function initWizardChess() {
     }
 
     const initScale = getBoardFramingScale();
-    camera.position.set(0, 0.78 + 2.48 * initScale, 2.68 * initScale);
+    camera.position.set(0, 0.78 + 3.72 * initScale, 0.92 * initScale);
 
     const orbitControls = new OrbitControls(camera, renderer.domElement);
     orbitControls.enableDamping = true;
@@ -161,7 +197,7 @@ export function initWizardChess() {
     orbitControls.minPolarAngle = 0.05;
     orbitControls.minDistance = 0.95;
     orbitControls.maxDistance = 36.0;
-    orbitControls.target.set(0, 0.80, -0.06);
+    orbitControls.target.set(0, 0.78, 0);
     orbitControls.update();
 
     // =========================================================================
@@ -269,9 +305,10 @@ export function initWizardChess() {
 
     const keyLight = new THREE.DirectionalLight(0xfff0d6, 2.55);
     keyLight.position.set(3.8, 8.5, 4.2);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.width = 2048;
-    keyLight.shadow.mapSize.height = 2048;
+    keyLight.castShadow = !isSoftwareGl;
+    // 1024x1024 over tight +-3.2m frustum yields ~6mm texel precision at 4x lower GPU shadow cost
+    keyLight.shadow.mapSize.width = 1024;
+    keyLight.shadow.mapSize.height = 1024;
     keyLight.shadow.camera.near = 1.0;
     keyLight.shadow.camera.far = 22.0;
     const d = 3.2;
@@ -280,6 +317,7 @@ export function initWizardChess() {
     keyLight.shadow.camera.top = d;
     keyLight.shadow.camera.bottom = -d;
     keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.normalBias = 0.02;
     scene.add(keyLight);
 
     // Subtle directional rim/fill (kept low so opposing directional lights never cancel normal-map mortar shadows)
@@ -895,24 +933,30 @@ export function initWizardChess() {
     scene.add(boardFaceLightNorth);
 
     // =========================================================================
-    // Materials for White & Black Sculpted Stone Chess Pieces
+    // Materials for White & Black Marble / Wood / Sculpted Stone Chess Pieces
     // =========================================================================
-    const whitePieceMat = new THREE.MeshStandardMaterial({
+    const whitePieceMat = new THREE.MeshPhysicalMaterial({
       color: 0xe6dfd0,
-      roughness: 0.34,
-      metalness: 0.06
+      roughness: 0.28,
+      metalness: 0.03,
+      clearcoat: 0.78,
+      clearcoatRoughness: 0.10,
+      reflectivity: 0.75
     });
 
-    const blackPieceMat = new THREE.MeshStandardMaterial({
+    const blackPieceMat = new THREE.MeshPhysicalMaterial({
       color: 0x222630,
-      roughness: 0.28,
-      metalness: 0.24
+      roughness: 0.24,
+      metalness: 0.08,
+      clearcoat: 0.84,
+      clearcoatRoughness: 0.08,
+      reflectivity: 0.85
     });
 
     const goldTrimMat = new THREE.MeshStandardMaterial({
       color: 0xd4af37,
-      roughness: 0.26,
-      metalness: 0.86
+      roughness: 0.22,
+      metalness: 0.88
     });
 
     const forgedSteelMat = new THREE.MeshStandardMaterial({
@@ -921,6 +965,24 @@ export function initWizardChess() {
       metalness: 0.88,
       emissive: 0x222832,
       emissiveIntensity: 0.25
+    });
+
+    // Dedicated architectural groove & inlay contour materials (crisp dark bronze on White,
+    // brushed champagne-silver/gold on Black so every turned collar & carved line reads sharply)
+    const whiteGrooveMat = new THREE.MeshStandardMaterial({
+      color: 0x433a31,
+      roughness: 0.56,
+      metalness: 0.28,
+      emissive: 0x080604,
+      emissiveIntensity: 0.04
+    });
+
+    const blackGrooveMat = new THREE.MeshStandardMaterial({
+      color: 0xd8c398,
+      roughness: 0.26,
+      metalness: 0.74,
+      emissive: 0x241d10,
+      emissiveIntensity: 0.18
     });
 
     // Dedicated luminous PBR materials for sculpted facial eyes, visors, and crown jewels (HogwartsGlow_Gold slots)
@@ -938,6 +1000,13 @@ export function initWizardChess() {
       metalness: 0.35,
       emissive: 0xe84828,
       emissiveIntensity: 1.55
+    });
+
+    // Classic weighted billiard-green felt pad beneath tournament Staunton pieces
+    const feltBaseMat = new THREE.MeshStandardMaterial({
+      color: 0x15442b,
+      roughness: 0.94,
+      metalness: 0.0
     });
 
     // =========================================================================
@@ -1091,71 +1160,126 @@ export function initWizardChess() {
     })();
 
     // =========================================================================
-    // Sculpted Facial Relief & Micro-Curvature Chiaroscuro Shader for Chess Pieces
-    // Enhances eye sockets, brows, beards, helmet visors & chiseled marble grain
+    // Sculpted Edge Relief, Lathe-Crease Chiaroscuro & Silhouette Separation Shader
+    // Sharpens turned collars, carved Knight/Rook/Crown bevels, and guarantees
+    // crisp piece-to-piece and piece-to-board separation on both White & Black!
     // =========================================================================
     function applyPieceFacialReliefShader(mat, variant = 'white') {
       if (!mat || mat.userData.hasPieceReliefShader) return;
       mat.userData.hasPieceReliefShader = true;
-      mat.customProgramCacheKey = () => `wizard-piece-facial-relief-v1-${variant}`;
+      mat.customProgramCacheKey = () => `wizard-piece-edge-relief-v2-${variant}`;
       const isDark = variant === 'black';
       const isGold = variant === 'gold';
 
+      // Pre-allocate live uniforms BEFORE first compile so applyPieceTheme works on frame 1
+      const uniforms = {
+        uPieceGrainMap: { value: stoneMicroGrainTex },
+        uCavityDepth: { value: isGold ? 0.34 : isDark ? 0.36 : 0.46 },
+        uCrestHighlight: { value: isGold ? 0.18 : isDark ? 0.38 : 0.24 },
+        uGrainStrength: { value: isGold ? 0.04 : 0.025 },
+        uBaseAO: { value: isGold ? 0.08 : 0.24 },
+        uRimStrength: { value: isGold ? 0.16 : isDark ? 0.50 : 0.08 },
+        uRimPower: { value: isDark ? 2.55 : 3.2 },
+        uRimColor: {
+          value: new THREE.Color(isGold ? 0xffe49e : isDark ? 0xe8dcc4 : 0xfff5e0)
+        },
+        // Studio "negative-fill" grazing contour deepening for White pieces (separates white-on-white!)
+        uSilhouetteDarken: { value: isGold ? 0.0 : isDark ? 0.0 : 0.32 },
+        uSilhouetteTint: { value: new THREE.Color(0x52473c) },
+        uCreaseTint: { value: new THREE.Color(isDark ? 0x0c0e14 : 0x5c4f42) }
+      };
+      mat.userData.reliefUniforms = uniforms;
+
       mat.onBeforeCompile = (shader) => {
-        shader.uniforms.uPieceGrainMap = { value: stoneMicroGrainTex };
-        shader.uniforms.uCavityDepth = { value: isGold ? 0.34 : isDark ? 0.42 : 0.48 };
-        shader.uniforms.uRimStrength = { value: isGold ? 0.14 : isDark ? 0.22 : 0.15 };
-        shader.uniforms.uRimColor = {
-          value: new THREE.Color(isGold ? 0xffe49e : isDark ? 0x7aa4d6 : 0xfff0d4)
-        };
+        mat.userData.reliefShader = shader;
+        Object.assign(shader.uniforms, uniforms);
 
         shader.vertexShader = shader.vertexShader.replace(
           '#include <common>',
           `#include <common>
-          varying vec3 vPieceLocalPos;`
+          varying vec3 vPieceLocalPos;
+          varying vec3 vPieceWorldNormal;`
         );
         shader.vertexShader = shader.vertexShader.replace(
           '#include <worldpos_vertex>',
           `#include <worldpos_vertex>
-          vPieceLocalPos = transformed;`
+          vPieceLocalPos = transformed;
+          #ifdef USE_INSTANCING
+            vPieceWorldNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * objectNormal);
+          #else
+            vPieceWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+          #endif`
         );
 
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <common>',
           `#include <common>
           varying vec3 vPieceLocalPos;
+          varying vec3 vPieceWorldNormal;
           uniform sampler2D uPieceGrainMap;
           uniform float uCavityDepth;
+          uniform float uCrestHighlight;
+          uniform float uGrainStrength;
+          uniform float uBaseAO;
           uniform float uRimStrength;
-          uniform vec3 uRimColor;`
+          uniform float uRimPower;
+          uniform vec3 uRimColor;
+          uniform float uSilhouetteDarken;
+          uniform vec3 uSilhouetteTint;
+          uniform vec3 uCreaseTint;`
         );
 
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <normal_fragment_maps>',
           `#include <normal_fragment_maps>
-          // Screen-space sculptural curvature reveals eye sockets, brows, nose bridge, beard folds & visor seams
+          // High-precision screen-space normal curvature detects lathe collars, bevel edges & carved grooves
           vec3 dNdx = dFdx(normal);
           vec3 dNdy = dFdy(normal);
-          float sculptCurv = clamp((length(dNdx) + length(dNdy)) * 1.45, 0.0, 1.0);
-          // Emphasize facial / helmet region (upper torso & head, local y > 0.48)
-          float headWeight = smoothstep(0.35, 0.95, vPieceLocalPos.y);
-          // Fine chiseled stone micro-grain without UV seam artifacts
+          float sculptCurv = clamp((length(dNdx) + length(dNdy)) * 1.85, 0.0, 1.0);
+          vec3 wN = normalize(vPieceWorldNormal);
+
+          // Downward-facing collar overhangs & sharp concave creases darken cleanly
+          float underLip = smoothstep(0.18, -0.45, wN.y);
+          float creaseMask = clamp(smoothstep(0.08, 0.56, sculptCurv) * (0.62 + 0.58 * underLip) + underLip * 0.32, 0.0, 1.0);
+
+          // Upward/outward sharp bevel crests (lathe rims, battlements, horse mane, crown edges) catch crisp highlights
+          float crestMask = smoothstep(0.16, 0.68, sculptCurv) * smoothstep(-0.12, 0.55, wN.y);
+
+          // Subtle grounding AO near the plinth base so pieces sit solidly on light & dark squares
+          float baseShadow = (1.0 - smoothstep(0.02, 0.22, vPieceLocalPos.y)) * uBaseAO;
+
+          // Subtle micro-grain (kept delicate on smooth marble/wood, stronger on Gothic stone)
           vec2 pGrainUv = (vPieceLocalPos.xz * 2.4 + vec2(vPieceLocalPos.y * 1.9, -vPieceLocalPos.y * 1.1));
           vec3 pGrain = texture2D(uPieceGrainMap, pGrainUv).rgb - 0.5;
-          float cavityMask = smoothstep(0.14, 0.72, sculptCurv) * (0.65 + 0.55 * headWeight);
-          // Darken carved recesses while preserving crisp ridge highlights on nose/brow/crown edges
-          float aoFactor = mix(1.0, 1.0 - uCavityDepth, cavityMask);
-          float ridgeBoost = smoothstep(0.45, 0.92, sculptCurv) * max(0.0, normal.y * 0.5 + 0.5) * headWeight * 0.14;
-          diffuseColor.rgb = diffuseColor.rgb * aoFactor + diffuseColor.rgb * (pGrain.r * 0.075 + ridgeBoost);
-          roughnessFactor = clamp(roughnessFactor + cavityMask * 0.16 - ridgeBoost * 0.45 + pGrain.g * 0.06, 0.10, 0.95);`
+
+          // Grazing-angle view factor for silhouette edge crispness
+          float silNdotV = clamp(dot(normalize(vViewPosition), normalize(normal)), 0.0, 1.0);
+          float silGrazing = pow(1.0 - silNdotV, 2.25);
+
+          // 1) Deepen concave crevices & collar undercuts toward warm mineral/wood shadow tint
+          vec3 shadedRgb = mix(diffuseColor.rgb, diffuseColor.rgb * uCreaseTint, creaseMask * uCavityDepth);
+          // 2) Apply base grounding AO
+          shadedRgb *= (1.0 - baseShadow);
+          // 3) Negative-fill silhouette contour deepening on White marble/wood so overlapping pieces never merge
+          shadedRgb = mix(shadedRgb, shadedRgb * uSilhouetteTint, silGrazing * uSilhouetteDarken);
+          // 4) Crisp bevel-crest edge highlight + micro-grain
+          shadedRgb += mix(diffuseColor.rgb, vec3(1.0), 0.35) * (crestMask * uCrestHighlight) + diffuseColor.rgb * (pGrain.r * uGrainStrength);
+
+          diffuseColor.rgb = max(shadedRgb, vec3(0.0));
+          roughnessFactor = clamp(roughnessFactor + creaseMask * 0.18 - crestMask * 0.22 + pGrain.g * (uGrainStrength * 0.8), 0.08, 0.96);`
         );
 
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <emissivemap_fragment>',
           `#include <emissivemap_fragment>
-          float faceRimNdotV = clamp(dot(normalize(vViewPosition), normalize(normal)), 0.0, 1.0);
-          float faceFresnel = pow(1.0 - faceRimNdotV, 3.1) * smoothstep(0.40, 1.10, vPieceLocalPos.y);
-          totalEmissiveRadiance += uRimColor * (faceFresnel * uRimStrength);`
+          float rimNdotV = clamp(dot(normalize(vViewPosition), normalize(normal)), 0.0, 1.0);
+          float rimBaseFade = smoothstep(0.025, 0.16, vPieceLocalPos.y);
+          float silFresnel = pow(1.0 - rimNdotV, uRimPower) * rimBaseFade;
+          // Combine full-height silhouette rim with subtle bevel-crest gleam on dark pieces
+          vec3 dNdxE = dFdx(normal);
+          vec3 dNdyE = dFdy(normal);
+          float edgeCrestGlow = smoothstep(0.22, 0.72, clamp((length(dNdxE) + length(dNdyE)) * 1.85, 0.0, 1.0)) * smoothstep(0.0, 0.65, normalize(vPieceWorldNormal).y);
+          totalEmissiveRadiance += uRimColor * (silFresnel * uRimStrength + edgeCrestGlow * uRimStrength * 0.26);`
         );
       };
       mat.needsUpdate = true;
@@ -1597,6 +1721,21 @@ export function initWizardChess() {
       document.getElementById('loading-overlay')?.classList.add('hidden');
     }
 
+    // Pre-allocated, pre-warmed capture fracture material so impacts never trigger mid-animation shader compiles
+    const defenderCrackMat = new THREE.MeshStandardMaterial({
+      color: 0x999999,
+      roughness: 0.45,
+      metalness: 0.18,
+      emissive: 0xf5d76e,
+      emissiveIntensity: 0.85
+    });
+    const crackWarmupMesh = new THREE.Mesh(new THREE.BoxGeometry(0.001, 0.001, 0.001), defenderCrackMat);
+    crackWarmupMesh.position.set(0, -10, 0);
+    crackWarmupMesh.frustumCulled = false;
+    scene.add(crackWarmupMesh);
+
+    let renderPaused = false;
+
     // =========================================================================
     // Chess Game State, Complete Move Rules, and AI Engine
     // =========================================================================
@@ -1614,10 +1753,11 @@ export function initWizardChess() {
     let aiAutoPlay = true;
     let aiTimer = null;
     let aiThinking = false;
+    let aiSearchSeq = 0;
     let aiElo = (() => {
       try {
         const saved = parseInt(localStorage.getItem('wizard_chess_ai_elo') || '1200', 10);
-        return Number.isNaN(saved) ? 1200 : saved;
+        return getEloPreset(Number.isNaN(saved) ? 1200 : saved).elo;
       } catch (e) {
         return 1200;
       }
@@ -1639,7 +1779,7 @@ export function initWizardChess() {
     let uiLocale = getStoredLocale();
     let pieceBadgeMode = getStoredBadgeMode();
     let hoveredPiece = null;
-    let activeCameraPreset = 'player';
+    let activeCameraPreset = 'top';
     let lockGlobalView = false;
     try {
       lockGlobalView = localStorage.getItem('wizard_chess_lock_global_view') === '1';
@@ -1660,11 +1800,14 @@ export function initWizardChess() {
     const activeVisualTweens = [];
     const _shakeOffset = new THREE.Vector3();
     let lastBoardMove = null;
+    let activePieceSetId = getStoredPieceSetId();
     let activeThemeId = (() => {
       try {
-        return localStorage.getItem('wizard_chess_theme') || 'sanctum';
+        const v2 = localStorage.getItem('wizard_chess_theme_v2');
+        if (v2) return getPieceThemeById(v2).id;
+        return 'classic_marble';
       } catch (e) {
-        return 'sanctum';
+        return 'classic_marble';
       }
     })();
     let uciMoveHistory = [];
@@ -1978,6 +2121,7 @@ export function initWizardChess() {
         activeCameraPreset,
         lockGlobalView,
         aiThinking,
+        activePieceSetId,
         activeThemeId,
         audioEnabled: wizardAudio.isEnabled(),
         audioVolume: wizardAudio.getVolume(),
@@ -2012,22 +2156,126 @@ export function initWizardChess() {
       const theme = getPieceThemeById(themeId);
       activeThemeId = theme.id;
       try {
+        localStorage.setItem('wizard_chess_theme_v2', theme.id);
         localStorage.setItem('wizard_chess_theme', theme.id);
       } catch (e) {}
 
+      const maxAniso = renderer.capabilities.getMaxAnisotropy() || 4;
+      const surfTex = getThemeSurfaceTextures(theme.surfaceKind, maxAniso);
+      const isMarble = theme.surfaceKind === 'marble';
+      const isWood = theme.surfaceKind === 'wood';
+      const isArcane = theme.surfaceKind === 'arcane';
+      const isRedCliffs = theme.surfaceKind === 'three_kingdoms';
+      const isQin = theme.surfaceKind === 'qin';
+      const isSanctum = theme.surfaceKind === 'sanctum';
+      const isClassic = isMarble || isWood;
+      const hasPieceMaps = Boolean(surfTex.whitePieceMap);
+      const hasBoardMaps = Boolean(surfTex.lightSquareMap);
+
       whitePieceMat.color.setHex(theme.whitePiece.color);
-      whitePieceMat.roughness = theme.whitePiece.roughness;
+      whitePieceMat.map = surfTex.whitePieceMap;
+      whitePieceMat.bumpMap = surfTex.whitePieceBumpMap;
+      whitePieceMat.bumpScale = isMarble ? 0.0085 : isWood ? 0.014 : hasPieceMaps ? 0.0105 : 0.0;
+      whitePieceMat.roughnessMap = surfTex.whitePieceRoughnessMap;
+      whitePieceMat.roughness = hasPieceMaps ? 1.0 : theme.whitePiece.roughness;
       whitePieceMat.metalness = theme.whitePiece.metalness;
+      whitePieceMat.clearcoat = isMarble ? 0.82 : isWood ? 0.44 : isArcane ? 0.38 : hasPieceMaps ? 0.24 : 0.0;
+      whitePieceMat.clearcoatRoughness = isMarble ? 0.09 : isWood ? 0.22 : isArcane ? 0.18 : hasPieceMaps ? 0.26 : 0.5;
+      whitePieceMat.envMapIntensity = isMarble ? 1.15 : isWood ? 0.88 : hasPieceMaps ? 0.82 : 0.72;
       whitePieceMat.emissive.setHex(theme.whitePiece.emissive);
       whitePieceMat.emissiveIntensity = theme.whitePiece.emissiveIntensity;
       whitePieceMat.needsUpdate = true;
 
       blackPieceMat.color.setHex(theme.blackPiece.color);
-      blackPieceMat.roughness = theme.blackPiece.roughness;
+      blackPieceMat.map = surfTex.blackPieceMap;
+      blackPieceMat.bumpMap = surfTex.blackPieceBumpMap;
+      blackPieceMat.bumpScale = isMarble ? 0.0095 : isWood ? 0.015 : hasPieceMaps ? 0.0115 : 0.0;
+      blackPieceMat.roughnessMap = surfTex.blackPieceRoughnessMap;
+      blackPieceMat.roughness = hasPieceMaps ? 1.0 : theme.blackPiece.roughness;
       blackPieceMat.metalness = theme.blackPiece.metalness;
+      blackPieceMat.clearcoat = isMarble ? 0.88 : isWood ? 0.48 : isArcane ? 0.44 : hasPieceMaps ? 0.30 : 0.0;
+      blackPieceMat.clearcoatRoughness = isMarble ? 0.08 : isWood ? 0.20 : isArcane ? 0.16 : hasPieceMaps ? 0.22 : 0.5;
+      blackPieceMat.envMapIntensity = isMarble ? 1.35 : isWood ? 1.05 : hasPieceMaps ? 0.98 : 0.78;
       blackPieceMat.emissive.setHex(theme.blackPiece.emissive);
       blackPieceMat.emissiveIntensity = theme.blackPiece.emissiveIntensity;
       blackPieceMat.needsUpdate = true;
+
+      // Update architectural groove inlay materials for crisp per-theme line contrast
+      if (isMarble) {
+        whiteGrooveMat.color.setHex(0x4a4640);
+        whiteGrooveMat.roughness = 0.54;
+        whiteGrooveMat.metalness = 0.24;
+        blackGrooveMat.color.setHex(0xe2cfa4);
+        blackGrooveMat.roughness = 0.24;
+        blackGrooveMat.metalness = 0.78;
+        blackGrooveMat.emissive.setHex(0x281f0e);
+        blackGrooveMat.emissiveIntensity = 0.22;
+      } else if (isWood) {
+        whiteGrooveMat.color.setHex(0x52341b);
+        whiteGrooveMat.roughness = 0.62;
+        whiteGrooveMat.metalness = 0.14;
+        blackGrooveMat.color.setHex(0xdcb46e);
+        blackGrooveMat.roughness = 0.28;
+        blackGrooveMat.metalness = 0.72;
+        blackGrooveMat.emissive.setHex(0x261808);
+        blackGrooveMat.emissiveIntensity = 0.20;
+      } else {
+        whiteGrooveMat.color.setHex(
+          isQin ? 0x2f4d3f : isRedCliffs ? 0x5c412c : isArcane ? 0x455f70 : 0x3a342c
+        );
+        whiteGrooveMat.roughness = 0.56;
+        whiteGrooveMat.metalness = 0.36;
+        blackGrooveMat.color.setHex(theme.goldTrim.color);
+        blackGrooveMat.roughness = 0.26;
+        blackGrooveMat.metalness = 0.82;
+        blackGrooveMat.emissive.setHex(theme.goldTrim.emissive);
+        blackGrooveMat.emissiveIntensity = 0.18;
+      }
+      whiteGrooveMat.needsUpdate = true;
+      blackGrooveMat.needsUpdate = true;
+
+      // Tune live edge-relief & silhouette contour uniforms for unmistakable edge definition
+      const wU = whitePieceMat.userData.reliefUniforms;
+      if (wU) {
+        wU.uCavityDepth.value = isMarble ? 0.50 : isWood ? 0.48 : 0.44;
+        wU.uCrestHighlight.value = isMarble ? 0.22 : isWood ? 0.18 : 0.16;
+        wU.uGrainStrength.value = isClassic ? 0.022 : hasPieceMaps ? 0.028 : 0.075;
+        wU.uBaseAO.value = isClassic ? 0.24 : 0.20;
+        wU.uRimStrength.value = isClassic ? 0.06 : 0.10;
+        wU.uSilhouetteDarken.value = isMarble ? 0.34 : isWood ? 0.30 : 0.22;
+        wU.uSilhouetteTint.value.setHex(
+          isWood ? 0x624426 : isQin ? 0x314a3e : isRedCliffs ? 0x5d4a36 : isArcane ? 0x4b5f6e : 0x56504a
+        );
+        wU.uCreaseTint.value.setHex(
+          isWood ? 0x5c3c1e : isQin ? 0x2c4237 : isRedCliffs ? 0x54402d : isArcane ? 0x445666 : 0x55504a
+        );
+      }
+      const bU = blackPieceMat.userData.reliefUniforms;
+      if (bU) {
+        bU.uCavityDepth.value = isMarble ? 0.38 : isWood ? 0.42 : 0.40;
+        bU.uCrestHighlight.value = isMarble ? 0.46 : isWood ? 0.36 : 0.28;
+        bU.uGrainStrength.value = isClassic ? 0.024 : hasPieceMaps ? 0.028 : 0.075;
+        bU.uBaseAO.value = isClassic ? 0.16 : 0.14;
+        bU.uRimStrength.value = isMarble ? 0.56 : isWood ? 0.46 : 0.38;
+        bU.uRimPower.value = isClassic ? 2.45 : 2.55;
+        bU.uRimColor.value.setHex(
+          isMarble
+            ? 0xece0c8
+            : isWood
+            ? 0xf5cd92
+            : isSanctum
+            ? 0xdccaa4
+            : isQin
+            ? 0xc6a882
+            : isRedCliffs
+            ? 0x9bb5d1
+            : isArcane
+            ? 0xb0c9d9
+            : 0x82b0e6
+        );
+        bU.uSilhouetteDarken.value = 0.0;
+        bU.uCreaseTint.value.setHex(isWood ? 0x1a0b05 : isQin ? 0x1c0b09 : 0x0a0d14);
+      }
 
       goldTrimMat.color.setHex(theme.goldTrim.color);
       goldTrimMat.roughness = theme.goldTrim.roughness;
@@ -2056,14 +2304,26 @@ export function initWizardChess() {
       }
 
       lightSqMat.color.setHex(theme.board.lightSquare);
+      lightSqMat.map = surfTex.lightSquareMap;
+      lightSqMat.bumpMap = surfTex.lightSquareBumpMap;
+      lightSqMat.bumpScale = hasBoardMaps ? (isMarble ? 0.008 : 0.011) : 0.0;
       lightSqMat.roughness = theme.board.lightRoughness;
       lightSqMat.metalness = theme.board.lightMetalness;
       lightSqMat.needsUpdate = true;
 
       darkSqMat.color.setHex(theme.board.darkSquare);
+      darkSqMat.map = surfTex.darkSquareMap;
+      darkSqMat.bumpMap = surfTex.darkSquareBumpMap;
+      darkSqMat.bumpScale = hasBoardMaps ? (isMarble ? 0.008 : 0.011) : 0.0;
       darkSqMat.roughness = theme.board.darkRoughness;
       darkSqMat.metalness = theme.board.darkMetalness;
       darkSqMat.needsUpdate = true;
+
+      // Balance studio reflections & exposure so white marble never clips while dark pieces gleam cleanly
+      if ('environmentIntensity' in scene) {
+        scene.environmentIntensity = isMarble ? 0.64 : isWood ? 0.52 : hasPieceMaps ? 0.44 : 0.26;
+      }
+      renderer.toneMappingExposure = isMarble ? 1.12 : isWood ? 1.15 : hasPieceMaps ? 1.18 : 1.24;
 
       magicVfx.setPalette(theme.magic);
 
@@ -2079,7 +2339,9 @@ export function initWizardChess() {
         keyLight.color.setHex(atm.keyLight);
         keyLight.intensity = atm.keyIntensity;
         rimLight.color.setHex(atm.rimLight);
+        rimLight.intensity = isMarble ? 1.48 : isWood ? 1.28 : hasPieceMaps ? 1.12 : 0.72;
         southFillLight.color.setHex(atm.southFill);
+        southFillLight.intensity = isClassic ? 0.36 : 0.46;
 
         for (let i = 0; i < brazierLights.length; i++) {
           brazierLights[i].color.setHex(atm.brazierLight);
@@ -2166,15 +2428,71 @@ export function initWizardChess() {
       }
     }
 
+    function setOverheadCameraForSide(color, immediate = false) {
+      // Default Tactical Overhead View — full 8x8 visibility with subtle perspective depth toward the player's side
+      const zSign = color === 'b' ? -1 : 1;
+      const scale = getBoardFramingScale();
+      const desiredPos = new THREE.Vector3(0, 0.78 + 3.72 * scale, zSign * (0.92 * scale));
+      const desiredTarget = new THREE.Vector3(0, 0.78, 0);
+      if (immediate) {
+        activeCamTransition = null;
+        camera.position.copy(desiredPos);
+        orbitControls.target.copy(desiredTarget);
+        flushOrbitControlsDamping();
+      } else {
+        smoothCameraTo(desiredPos, desiredTarget, 0.68);
+      }
+    }
+
     function instantiatePiece(type, color, r, c) {
+      const pieceSet = getPieceSetById(activePieceSetId);
+      const useClassicStaunton = pieceSet.id === 'classic_staunton';
       const tpl = pieceTemplates[`${type}_${color}`];
+      const primaryMat = color === 'w' ? whitePieceMat : blackPieceMat;
+      const trimMat = goldTrimMat;
+      const grooveMat = color === 'w' ? whiteGrooveMat : blackGrooveMat;
       let root;
       let mixer = null;
       const actions = {};
 
-      if (tpl && tpl.scene) {
+      if (useClassicStaunton) {
+        const proto = getClassicStauntonTemplate(type, {
+          primary: primaryMat,
+          trim: trimMat,
+          groove: grooveMat,
+          felt: feltBaseMat,
+          accent: forgedSteelMat
+        });
+        root = proto.clone(true);
+        root.traverse((child) => {
+          if (!child.isMesh) return;
+          const slot = child.userData.matSlot;
+          if (slot === 'shadow') {
+            child.castShadow = false;
+            child.receiveShadow = false;
+            child.raycast = () => {};
+            return;
+          }
+          if (slot === 'felt') {
+            child.material = feltBaseMat;
+            child.castShadow = false;
+          } else if (slot === 'groove') {
+            child.material = grooveMat;
+            child.castShadow = true;
+          } else if (slot === 'trim') {
+            child.material = trimMat;
+            child.castShadow = true;
+          } else if (slot === 'accent') {
+            child.material = forgedSteelMat;
+            child.castShadow = true;
+          } else {
+            child.material = primaryMat;
+            child.castShadow = true;
+          }
+          child.receiveShadow = true;
+        });
+      } else if (tpl && tpl.scene) {
         root = SkeletonUtils.clone(tpl.scene);
-        const primaryMat = color === 'w' ? whitePieceMat : blackPieceMat;
         root.traverse((child) => {
           const nm = child.name || '';
           if (nm.includes('Icosphere') || nm.includes('glTF_not_exported')) {
@@ -2205,7 +2523,7 @@ export function initWizardChess() {
       } else {
         root = new THREE.Mesh(
           new THREE.CylinderGeometry(0.1, 0.14, 0.42, 16),
-          color === 'w' ? whitePieceMat : blackPieceMat
+          primaryMat
         );
       }
 
@@ -2217,7 +2535,8 @@ export function initWizardChess() {
         steelMat: forgedSteelMat,
         glowMat: color === 'w' ? whiteEyeGlowMat : blackEyeGlowMat,
         badgeMode: pieceBadgeMode,
-        maxAnisotropy: renderer.capabilities.getMaxAnisotropy() || 4
+        maxAnisotropy: renderer.capabilities.getMaxAnisotropy() || 4,
+        minimalClassic: !pieceSet.usesGothicReadabilityOverlays
       });
 
       const worldPos = boardToWorld(r, c);
@@ -2247,6 +2566,42 @@ export function initWizardChess() {
 
       playPieceClip(pieceObj, 'Idle', true, 0);
       return pieceObj;
+    }
+
+    function applyPieceSet(pieceSetId) {
+      const nextSet = getPieceSetById(pieceSetId);
+      if (activePieceSetId === nextSet.id) {
+        notifyConfigChange();
+        return;
+      }
+      activePieceSetId = nextSet.id;
+      setStoredPieceSetId(nextSet.id);
+
+      // Hot-swap all currently alive pieces on the board in-place without disturbing match state
+      if (!isAnimatingMove) {
+        for (let r = 0; r < 8; r++) {
+          for (let c = 0; c < 8; c++) {
+            const oldPiece = boardState[r][c];
+            if (!oldPiece) continue;
+            if (oldPiece.mesh) {
+              scene.remove(oldPiece.mesh);
+            }
+            if (oldPiece.mixer) {
+              const mIdx = activeMixers.indexOf(oldPiece.mixer);
+              if (mIdx >= 0) activeMixers.splice(mIdx, 1);
+            }
+            const rebuilt = instantiatePiece(oldPiece.type, oldPiece.color, r, c);
+            rebuilt.hasMoved = oldPiece.hasMoved;
+            boardState[r][c] = rebuilt;
+            if (hoveredPiece === oldPiece) {
+              hoveredPiece = rebuilt;
+            }
+          }
+        }
+        syncFloatingBadgeVisibility();
+        renderer.shadowMap.needsUpdate = true;
+      }
+      notifyConfigChange();
     }
 
     // Exact per-piece Attack keyframe synchronization (24 fps Blender clips, zero overhead suspension freeze):
@@ -2361,6 +2716,7 @@ export function initWizardChess() {
         clearTimeout(aiTimer);
         aiTimer = null;
       }
+      aiSearchSeq++;
       aiThinking = false;
       stockfishAgent.cancelActiveSearch();
       preMoveHighlightTask = null;
@@ -2430,8 +2786,9 @@ export function initWizardChess() {
         clearTimeout(aiTimer);
         aiTimer = null;
       }
+      aiSearchSeq++;
       aiThinking = false;
-      stockfishAgent.cancelActiveSearch();
+      stockfishAgent.notifyNewGame(aiElo);
       preMoveHighlightTask = null;
       activeMoveTweens.length = 0;
       clearCheckmateSequence();
@@ -2490,9 +2847,10 @@ export function initWizardChess() {
       if (orientCamera) {
         const viewSide = playerColor === 'b' ? 'b' : 'w';
         playerCamSide = viewSide;
-        activeCameraPreset = 'player';
-        setActiveCamButton('btn-cam-player');
-        setCameraForSide(viewSide, false);
+        overheadCamSide = viewSide;
+        activeCameraPreset = 'top';
+        setActiveCamButton('btn-cam-top');
+        setOverheadCameraForSide(viewSide, false);
       }
       opponentFigure.setPlayerSide(playerColor, false);
 
@@ -2511,8 +2869,9 @@ export function initWizardChess() {
         clearTimeout(aiTimer);
         aiTimer = null;
       }
+      aiSearchSeq++;
       aiThinking = false;
-      stockfishAgent.cancelActiveSearch();
+      stockfishAgent.notifyNewGame(aiElo);
       preMoveHighlightTask = null;
       activeMoveTweens.length = 0;
       clearCheckmateSequence();
@@ -2598,9 +2957,10 @@ export function initWizardChess() {
       }
       const viewSide = playerColor === 'b' ? 'b' : 'w';
       playerCamSide = viewSide;
-      activeCameraPreset = 'player';
-      setActiveCamButton('btn-cam-player');
-      setCameraForSide(viewSide, false);
+      overheadCamSide = viewSide;
+      activeCameraPreset = 'top';
+      setActiveCamButton('btn-cam-top');
+      setOverheadCameraForSide(viewSide, false);
       opponentFigure.setPlayerSide(playerColor, false);
 
       syncFloatingBadgeVisibility();
@@ -3328,19 +3688,14 @@ export function initWizardChess() {
       let impactActualTime = tImpact;
       let trailSpawnAccum = 0;
       let slideDustAccum = 0;
-      let defenderCrackMats = [];
+      let defenderCrackActive = false;
       const postShatterPiecePos = strikePos.clone();
       const postStrikePiecePos = strikePos.clone();
       let prevCamPos = camera.position.clone();
       let prevPiecePos = piece.mesh.position.clone();
 
       function cleanupDefenderCrackMats() {
-        for (const m of defenderCrackMats) {
-          try {
-            m.dispose();
-          } catch (e) {}
-        }
-        defenderCrackMats = [];
+        defenderCrackActive = false;
       }
 
       function finishMove() {
@@ -3419,6 +3774,9 @@ export function initWizardChess() {
         currentTurn = currentTurn === 'w' ? 'b' : 'w';
         isAnimatingMove = false;
         lastLowTimeTickSec = -1;
+        if (renderer.shadowMap.enabled) {
+          renderer.shadowMap.needsUpdate = true;
+        }
         updateClockDOM();
         updateTurnUI();
         syncFloatingBadgeVisibility();
@@ -3631,9 +3989,26 @@ export function initWizardChess() {
                 lungeOffset =
                   stalkLead + Math.sin(slashPhase * Math.PI * 0.85) * Math.max(0.018, atkProfile.maxLunge - stalkLead);
               }
+              // Procedural kinetic wind-up & forward slam tilt for non-skeletal pieces (Classic Staunton / static GLB packs)
+              const hasSkeletalAttack = Boolean(piece.actions && Object.keys(piece.actions).length > 0);
+              let staticLiftY = 0;
+              if (!hasSkeletalAttack) {
+                if (atkClipTime < SWING_START_CLIP_TIME) {
+                  const wu = Math.min(1, atkClipTime / Math.max(0.05, SWING_START_CLIP_TIME));
+                  piece.mesh.rotation.x = -easeOutCubic(wu) * 0.22;
+                  staticLiftY = easeOutCubic(wu) * 0.045;
+                } else {
+                  const su = Math.min(
+                    1,
+                    (atkClipTime - SWING_START_CLIP_TIME) / Math.max(0.05, BLOW_CLIP_TIME - SWING_START_CLIP_TIME)
+                  );
+                  piece.mesh.rotation.x = -0.22 + easeOutCubic(su) * 0.5;
+                  staticLiftY = (1 - easeOutCubic(su)) * 0.045;
+                }
+              }
               piece.mesh.position.set(
                 strikePos.x + dirX * lungeOffset,
-                BOARD_SURFACE_Y,
+                BOARD_SURFACE_Y + staticLiftY,
                 strikePos.z + dirZ * lungeOffset
               );
 
@@ -3660,9 +4035,8 @@ export function initWizardChess() {
                 captured.mesh.rotation.z = Math.sin(crackU * Math.PI * 6) * 0.06;
 
                 // Ramp emissive fracture crack intensity sharply right before explosion
-                const glowIntensity = 0.65 + Math.pow(crackU, 1.35) * 3.1;
-                for (let ci = 0; ci < defenderCrackMats.length; ci++) {
-                  defenderCrackMats[ci].emissiveIntensity = glowIntensity;
+                if (defenderCrackActive) {
+                  defenderCrackMat.emissiveIntensity = 0.65 + Math.pow(crackU, 1.35) * 3.1;
                 }
               }
 
@@ -3672,13 +4046,13 @@ export function initWizardChess() {
               }
             }
 
-            // Stage 1 Contact: weapon strikes defender — trigger 45ms Hit-Stop, bright flash, glowing crack material & shake
+            // Stage 1 Contact: weapon strikes defender — crisp micro hit-stop, bright flash, pre-compiled crack mat & shake
             if (
               !defenderFlinchTriggered &&
               (atkClipTime >= CONTACT_CLIP_TIME || elapsed >= tContact + 0.06)
             ) {
               defenderFlinchTriggered = true;
-              hitStopRemaining = 0.045; // Crisp 45ms impact freeze-frame
+              hitStopRemaining = captured && captured.type === 'queen' ? 0.032 : 0.014;
               cameraShakeTime = 0.24;
               cameraShakeDuration = 0.24;
               cameraShakeMag = 0.032;
@@ -3693,18 +4067,18 @@ export function initWizardChess() {
                 const theme = getPieceThemeById(activeThemeId);
                 const contactSparkHex =
                   piece.color === 'w'
-                    ? (theme.magic?.whiteColor ?? 0xf5d76e)
-                    : (theme.magic?.blackColor ?? 0xe65c4f);
+                    ? (theme.magic?.primary ?? 0xf5d76e)
+                    : (theme.magic?.capture ?? 0xe65c4f);
 
-                // Clone defender stone materials for glowing arcane fracture cracks without touching shared theme mats
+                // Swap onto shared pre-compiled defenderCrackMat (zero runtime material.clone / shader compile!)
                 if (captured.mesh) {
+                  defenderCrackMat.color.setHex(captured.color === 'w' ? 0xd8d0c2 : 0x3b4250);
+                  defenderCrackMat.emissive.setHex(contactSparkHex);
+                  defenderCrackMat.emissiveIntensity = 0.85;
+                  defenderCrackActive = true;
                   captured.mesh.traverse((child) => {
-                    if (child.isMesh && child.material && !Array.isArray(child.material)) {
-                      const cloned = child.material.clone();
-                      cloned.emissive = new THREE.Color(contactSparkHex);
-                      cloned.emissiveIntensity = 0.85;
-                      child.material = cloned;
-                      defenderCrackMats.push(cloned);
+                    if (child.isMesh && child.userData.matSlot !== 'shadow') {
+                      child.material = defenderCrackMat;
                     }
                   });
                 }
@@ -3817,12 +4191,12 @@ export function initWizardChess() {
     // =========================================================================
     // Single-Player Tactical AI (Auto-Plays Opponent Turn + Manual AI Button)
     // =========================================================================
-    function chooseSmartAIMove(color) {
+    function chooseSmartAIMove(color, elo = aiElo) {
       const legalMoves = getAllLegalMoves(color);
       if (legalMoves.length === 0) return null;
 
-      let bestScore = -Infinity;
-      let bestCandidates = [];
+      const preset = getEloPreset(elo);
+      const scored = [];
 
       for (const m of legalMoves) {
         const piece = boardState[m.fromR][m.fromC];
@@ -3867,18 +4241,30 @@ export function initWizardChess() {
         boardState[m.fromR][m.fromC] = piece;
         boardState[m.toR][m.toC] = target;
 
-        // Small jitter so AI varies openings
-        score += (Math.random() - 0.5) * 14;
-
-        if (score > bestScore + 1) {
-          bestScore = score;
-          bestCandidates = [m];
-        } else if (Math.abs(score - bestScore) <= 1) {
-          bestCandidates.push(m);
-        }
+        scored.push({ move: m, score });
       }
 
-      return bestCandidates[Math.floor(Math.random() * bestCandidates.length)] || legalMoves[0];
+      scored.sort((a, b) => b.score - a.score);
+      if (preset.elo >= 2000 || scored.length === 1) {
+        return scored[0].move;
+      }
+      const bestScore = scored[0].score;
+      const roll = Math.random();
+      if (roll < preset.blunderChance) {
+        const pool = scored.filter((s) => bestScore - s.score >= preset.blunderMinCp * 0.6);
+        if (pool.length > 0) return pool[Math.floor(Math.random() * Math.min(4, pool.length))].move;
+      }
+      const pool = scored.filter((s) => bestScore - s.score <= Math.max(20, preset.maxCpDrop));
+      const usePool = pool.length > 0 ? pool : [scored[0]];
+      const temp = Math.max(8, preset.temperature);
+      const weights = usePool.map((p) => Math.exp((p.score - bestScore) / temp));
+      const sumW = weights.reduce((a, b) => a + b, 0);
+      let pick = Math.random() * sumW;
+      for (let i = 0; i < usePool.length; i++) {
+        pick -= weights[i];
+        if (pick <= 0) return usePool[i].move;
+      }
+      return usePool[0].move;
     }
 
     function doesMoveGiveCheck(move, color) {
@@ -3900,6 +4286,8 @@ export function initWizardChess() {
       const legalMoves = getAllLegalMoves(turnColor);
       if (legalMoves.length === 0) return false;
 
+      const mySearchSeq = ++aiSearchSeq;
+      const searchElo = aiElo;
       aiThinking = true;
       updateTurnUI();
       notifyConfigChange();
@@ -3911,13 +4299,19 @@ export function initWizardChess() {
           turn: turnColor,
           legalMoves,
           uciHistory: uciMoveHistory,
-          elo: aiElo,
+          elo: searchElo,
           mode: aiTrainingMode,
           trainingGoal: aiTrainingGoal,
           isInCheckAfterMove: (mv) => doesMoveGiveCheck(mv, turnColor)
         });
       } catch (e) {
         chosen = null;
+      }
+
+      // If this search was superseded/cancelled (e.g. user changed ELO mid-think, reset, or abandoned),
+      // abort cleanly WITHOUT executing a fallback move or clobbering the newer search state.
+      if (mySearchSeq !== aiSearchSeq) {
+        return false;
       }
 
       aiThinking = false;
@@ -3928,7 +4322,7 @@ export function initWizardChess() {
       }
 
       if (!chosen) {
-        chosen = chooseSmartAIMove(turnColor);
+        chosen = chooseSmartAIMove(turnColor, searchElo);
       }
       if (!chosen) {
         updateTurnUI();
@@ -5113,7 +5507,7 @@ export function initWizardChess() {
       if (now - lastHoverRaycastAt < 50) return;
       lastHoverRaycastAt = now;
 
-      const rect = renderer.domElement.getBoundingClientRect();
+      const rect = getCachedCanvasRect();
       hoverPointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       hoverPointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(hoverPointer, camera);
@@ -5247,8 +5641,8 @@ export function initWizardChess() {
         document
           .querySelectorAll('#btn-cam-player, #btn-cam-wide, #btn-cam-top, #btn-cam-side')
           .forEach((b) => b.classList.remove('active'));
-        // Positioned above the west brazier height (1.95m) facing the West Cathedral Trophy Wall head-on
-        smoothCameraTo(new THREE.Vector3(-2.15, 2.85, 0.0), new THREE.Vector3(-6.44, 2.75, 0.0), 0.92);
+        // Positioned above the west brazier height (1.95m) facing the castle wall-mounted heraldic banners & crests head-on
+        smoothCameraTo(new THREE.Vector3(-1.72, 2.86, 0.0), new THREE.Vector3(-6.50, 2.74, 0.0), 0.92);
         updateClockDOM();
         notifyConfigChange();
       } else if (preset === 'player') {
@@ -5273,13 +5667,7 @@ export function initWizardChess() {
         }
         activeCameraPreset = 'top';
         setActiveCamButton('btn-cam-top');
-        const zSign = overheadCamSide === 'b' ? -1 : 1;
-        const scale = getBoardFramingScale();
-        smoothCameraTo(
-          new THREE.Vector3(0, 0.78 + 3.72 * scale, zSign * (0.92 * scale)),
-          new THREE.Vector3(0, 0.78, 0),
-          0.68
-        );
+        setOverheadCameraForSide(overheadCamSide, false);
         notifyConfigChange();
       } else if (preset === 'side') {
         const wasSideActive =
@@ -5407,12 +5795,23 @@ export function initWizardChess() {
         } catch (e) {}
         return loadFenPosition(drill.fen, drill.playerSide, drill.id);
       },
+      setPieceSet: (pieceSetId) => applyPieceSet(pieceSetId),
       setPieceTheme: (themeId) => applyPieceTheme(themeId),
       setAiElo: (elo) => {
-        aiElo = getEloPreset(Number(elo) || 1200).elo;
+        const nextElo = getEloPreset(Number(elo) || 1200).elo;
+        const changed = nextElo !== aiElo;
+        aiElo = nextElo;
         try {
           localStorage.setItem('wizard_chess_ai_elo', String(aiElo));
         } catch (e) {}
+        if (changed) {
+          stockfishAgent.notifyEloChanged(aiElo);
+          if (aiThinking) {
+            aiSearchSeq++;
+            aiThinking = false;
+            maybeScheduleAIMove();
+          }
+        }
         updateTurnUI();
         notifyConfigChange();
       },
@@ -5538,6 +5937,9 @@ export function initWizardChess() {
             localStorage.setItem('wizard_chess_time_control', timeControlId);
           } catch (e) {}
         }
+        if (opts.pieceSetId) {
+          applyPieceSet(opts.pieceSetId);
+        }
         if (opts.themeId) {
           applyPieceTheme(opts.themeId);
         }
@@ -5554,8 +5956,9 @@ export function initWizardChess() {
           clearTimeout(aiTimer);
           aiTimer = null;
         }
+        aiSearchSeq++;
         aiThinking = false;
-        stockfishAgent.cancelActiveSearch();
+        stockfishAgent.notifyNewGame(aiElo);
         clearSquareHighlights();
         clearCheckmateSequence();
         selectedSquare = null;
@@ -5579,7 +5982,7 @@ export function initWizardChess() {
           inHomeScreen = true;
           smoothCameraTo(new THREE.Vector3(2.85, 2.75, 4.95), new THREE.Vector3(-1.35, 1.55, -0.35), 0.9);
         } else {
-          setCameraPreset('player');
+          setCameraPreset('top');
         }
         updateClockDOM();
         notifyConfigChange();
@@ -5594,11 +5997,23 @@ export function initWizardChess() {
         clearMatchHistory();
         notifyConfigChange();
       },
-      refreshExternalProgress: () => {
+      refreshExternalProgress: (opts) => {
+        if (opts && opts.resetLastMatch) {
+          lastRecordedMatch = null;
+          lastNewlyUnlockedBadges = [];
+        }
         trophyWall.syncUnlockedBadges(loadUnlockedBadges().map((b) => b.id));
         notifyConfigChange();
       },
       getUnlockedBadges: () => loadUnlockedBadges(),
+      setRenderPaused: (paused) => {
+        const next = Boolean(paused);
+        if (renderPaused === next) return;
+        renderPaused = next;
+        if (!renderPaused) {
+          clock.getDelta();
+        }
+      },
       getConfig: () => getEngineConfigSnapshot(),
       subscribeConfig: (fn) => {
         if (typeof fn === 'function') {
@@ -5732,14 +6147,27 @@ export function initWizardChess() {
     };
 
     // =========================================================================
-    // Main Animation Loop
+    // Main Animation Loop (Zero Per-Frame Vector Allocations & Paced Shadows)
     // =========================================================================
     let elapsedTotal = 0;
+    let shadowThrottleTick = 0;
+    let lastOppStateKey = '';
+    const _stepPrevCamPos = new THREE.Vector3();
+    const _stepCamForward = new THREE.Vector3();
+    const _stepCamRight = new THREE.Vector3();
+    const _stepCamHorizDir = new THREE.Vector3();
+    const _stepDesiredMoveVel = new THREE.Vector3();
+    const _stepMoveDelta = new THREE.Vector3();
+    const _stepBeforeMovePos = new THREE.Vector3();
+    const _stepActualMoveDelta = new THREE.Vector3();
+    const _stepLookOffset = new THREE.Vector3();
+    const _stepNewOffset = new THREE.Vector3();
+
     function stepScene(dt, doRender = true) {
       elapsedTotal += dt;
-      const prevCamPos = camera.position.clone();
+      _stepPrevCamPos.copy(camera.position);
 
-      // Hit-Stop (45ms crisp impact freeze) & Slow-Motion Bullet-Time (0.4x on Queen capture / Checkmate)
+      // Hit-Stop (crisp micro-impact freeze) & Slow-Motion Bullet-Time (0.4x on Queen capture / Checkmate)
       let simDt = dt;
       if (hitStopRemaining > 0) {
         hitStopRemaining = Math.max(0, hitStopRemaining - dt);
@@ -5753,8 +6181,8 @@ export function initWizardChess() {
       }
 
       if (simDt > 0) {
-        for (const mixer of activeMixers) {
-          mixer.update(simDt);
+        for (let i = 0; i < activeMixers.length; i++) {
+          activeMixers[i].update(simDt);
         }
       }
 
@@ -5785,33 +6213,39 @@ export function initWizardChess() {
       }
 
       // Feature 4: Video-game style WASD + R/F camera translation AND Arrow-key camera rotation
-      // with separate UI-configurable Move Speed & Rot Speed (both default 10%) and smooth ease-in / ease-out velocity damping
-      if (!isAnimatingMove) {
+      // Skipped completely when idle (zero vector math or allocations when no keys/momentum active)
+      if (
+        !isAnimatingMove &&
+        (heldCameraKeys.size > 0 ||
+          keyMoveVelocity.lengthSq() > 0 ||
+          keyRotVelocity.yaw !== 0 ||
+          keyRotVelocity.pitch !== 0)
+      ) {
         const moveSpeedScale = cameraKeySpeedPct / 100;
         const rotSpeedScale = cameraRotSpeedPct / 100;
-        const maxMoveSpeed = 3.2 * moveSpeedScale; // 0.32 m/s at default 10%
-        const maxVertSpeed = 2.6 * moveSpeedScale; // 0.26 m/s at default 10%
-        const maxRotSpeed = 1.2 * rotSpeedScale;   // 0.12 rad/s at default 10%
+        const maxMoveSpeed = 3.2 * moveSpeedScale;
+        const maxVertSpeed = 2.6 * moveSpeedScale;
+        const maxRotSpeed = 1.2 * rotSpeedScale;
 
-        const forward = new THREE.Vector3().subVectors(orbitControls.target, camera.position);
-        forward.y = 0;
-        if (forward.lengthSq() < 1e-6) {
-          camera.getWorldDirection(forward);
-          forward.y = 0;
+        _stepCamForward.subVectors(orbitControls.target, camera.position);
+        _stepCamForward.y = 0;
+        if (_stepCamForward.lengthSq() < 1e-6) {
+          camera.getWorldDirection(_stepCamForward);
+          _stepCamForward.y = 0;
         }
-        forward.normalize();
-        const right = new THREE.Vector3(-forward.z, 0, forward.x).normalize();
+        _stepCamForward.normalize();
+        _stepCamRight.set(-_stepCamForward.z, 0, _stepCamForward.x).normalize();
 
-        const horizDir = new THREE.Vector3(0, 0, 0);
-        if (heldCameraKeys.has('KeyW')) horizDir.add(forward);
-        if (heldCameraKeys.has('KeyS')) horizDir.sub(forward);
-        if (heldCameraKeys.has('KeyD')) horizDir.add(right);
-        if (heldCameraKeys.has('KeyA')) horizDir.sub(right);
-        if (horizDir.lengthSq() > 1e-6) horizDir.normalize();
+        _stepCamHorizDir.set(0, 0, 0);
+        if (heldCameraKeys.has('KeyW')) _stepCamHorizDir.add(_stepCamForward);
+        if (heldCameraKeys.has('KeyS')) _stepCamHorizDir.sub(_stepCamForward);
+        if (heldCameraKeys.has('KeyD')) _stepCamHorizDir.add(_stepCamRight);
+        if (heldCameraKeys.has('KeyA')) _stepCamHorizDir.sub(_stepCamRight);
+        if (_stepCamHorizDir.lengthSq() > 1e-6) _stepCamHorizDir.normalize();
 
-        const desiredMoveVel = horizDir.multiplyScalar(maxMoveSpeed);
-        if (heldCameraKeys.has('KeyR')) desiredMoveVel.y += maxVertSpeed;
-        if (heldCameraKeys.has('KeyF')) desiredMoveVel.y -= maxVertSpeed;
+        _stepDesiredMoveVel.copy(_stepCamHorizDir).multiplyScalar(maxMoveSpeed);
+        if (heldCameraKeys.has('KeyR')) _stepDesiredMoveVel.y += maxVertSpeed;
+        if (heldCameraKeys.has('KeyF')) _stepDesiredMoveVel.y -= maxVertSpeed;
 
         let desiredYawVel = 0;
         let desiredPitchVel = 0;
@@ -5820,13 +6254,12 @@ export function initWizardChess() {
         if (heldCameraKeys.has('ArrowUp')) desiredPitchVel += maxRotSpeed;
         if (heldCameraKeys.has('ArrowDown')) desiredPitchVel -= maxRotSpeed;
 
-        // Smooth ease-in when keys are pressed and smooth ease-out when keys are released
         const easeAlpha = 1 - Math.exp(-Math.max(0.001, dt) * 7.5);
-        keyMoveVelocity.lerp(desiredMoveVel, easeAlpha);
+        keyMoveVelocity.lerp(_stepDesiredMoveVel, easeAlpha);
         keyRotVelocity.yaw += (desiredYawVel - keyRotVelocity.yaw) * easeAlpha;
         keyRotVelocity.pitch += (desiredPitchVel - keyRotVelocity.pitch) * easeAlpha;
 
-        if (keyMoveVelocity.lengthSq() < 1e-8 && desiredMoveVel.lengthSq() === 0) {
+        if (keyMoveVelocity.lengthSq() < 1e-8 && _stepDesiredMoveVel.lengthSq() === 0) {
           keyMoveVelocity.set(0, 0, 0);
         }
         if (Math.abs(keyRotVelocity.yaw) < 1e-5 && desiredYawVel === 0) keyRotVelocity.yaw = 0;
@@ -5839,18 +6272,18 @@ export function initWizardChess() {
           activeCamTransition = null;
 
           if (hasActiveMove) {
-            const moveDelta = keyMoveVelocity.clone().multiplyScalar(dt);
-            const beforeMovePos = camera.position.clone();
-            camera.position.add(moveDelta);
-            enforceCathedralBoundsAndSolidColumns(beforeMovePos, camera.position, orbitControls.target);
-            const actualMoveDelta = camera.position.clone().sub(beforeMovePos);
-            orbitControls.target.add(actualMoveDelta);
+            _stepMoveDelta.copy(keyMoveVelocity).multiplyScalar(dt);
+            _stepBeforeMovePos.copy(camera.position);
+            camera.position.add(_stepMoveDelta);
+            enforceCathedralBoundsAndSolidColumns(_stepBeforeMovePos, camera.position, orbitControls.target);
+            _stepActualMoveDelta.copy(camera.position).sub(_stepBeforeMovePos);
+            orbitControls.target.add(_stepActualMoveDelta);
           }
 
           if (hasActiveRot) {
-            const lookOffset = new THREE.Vector3().subVectors(orbitControls.target, camera.position);
-            const dist = Math.max(0.5, lookOffset.length());
-            const dir = lookOffset.normalize();
+            _stepLookOffset.subVectors(orbitControls.target, camera.position);
+            const dist = Math.max(0.5, _stepLookOffset.length());
+            const dir = _stepLookOffset.normalize();
             let yaw = Math.atan2(dir.x, dir.z);
             let pitch = Math.asin(Math.max(-0.98, Math.min(0.98, dir.y)));
 
@@ -5858,12 +6291,12 @@ export function initWizardChess() {
             pitch = Math.max(-1.35, Math.min(1.35, pitch + keyRotVelocity.pitch * dt));
 
             const cosP = Math.cos(pitch);
-            const newOffset = new THREE.Vector3(
+            _stepNewOffset.set(
               Math.sin(yaw) * cosP * dist,
               Math.sin(pitch) * dist,
               Math.cos(yaw) * cosP * dist
             );
-            orbitControls.target.copy(camera.position).add(newOffset);
+            orbitControls.target.copy(camera.position).add(_stepNewOffset);
           }
 
           if (heldCameraKeys.size > 0) {
@@ -5880,7 +6313,7 @@ export function initWizardChess() {
         const ease = easeInOutCubic(u);
         camera.position.lerpVectors(activeCamTransition.startPos, activeCamTransition.endPos, ease);
         orbitControls.target.lerpVectors(activeCamTransition.startTarget, activeCamTransition.endTarget, ease);
-        enforceCathedralBoundsAndSolidColumns(prevCamPos, camera.position, orbitControls.target);
+        enforceCathedralBoundsAndSolidColumns(_stepPrevCamPos, camera.position, orbitControls.target);
         camera.lookAt(orbitControls.target);
         if (u >= 1) {
           activeCamTransition = null;
@@ -5888,10 +6321,10 @@ export function initWizardChess() {
         }
       } else if (orbitControls.enabled && !isAnimatingMove) {
         orbitControls.update();
-        enforceCathedralBoundsAndSolidColumns(prevCamPos, camera.position, orbitControls.target);
+        enforceCathedralBoundsAndSolidColumns(_stepPrevCamPos, camera.position, orbitControls.target);
         camera.lookAt(orbitControls.target);
       } else if (isAnimatingMove) {
-        enforceCathedralBoundsAndSolidColumns(prevCamPos, camera.position, orbitControls.target);
+        enforceCathedralBoundsAndSolidColumns(_stepPrevCamPos, camera.position, orbitControls.target);
         camera.lookAt(orbitControls.target);
       }
 
@@ -5915,7 +6348,6 @@ export function initWizardChess() {
           d.vel.x *= 0.72;
           d.vel.z *= 0.72;
         }
-        // Bounce flying stone shards off intact pieces on the board so all statues feel solid
         if (d.mesh.position.y < BOARD_SURFACE_Y + 0.48) {
           for (let r = 0; r < 8; r++) {
             for (let c = 0; c < 8; c++) {
@@ -5972,15 +6404,22 @@ export function initWizardChess() {
       magicVfx.update(simDt > 0 ? simDt : dt * 0.25, elapsedTotal);
       stoneDestruction.update(simDt > 0 ? simDt : 0, boardState);
       trophyWall.update(dt, elapsedTotal);
+
       const aiSideColor = playerColor === 'b' ? 'w' : 'b';
-      opponentFigure.setPlayerSide(playerColor, false);
-      opponentFigure.setState({
-        aiThinking,
-        elo: aiElo,
-        inCheck: lastCheckedSide === aiSideColor,
-        gameOver,
-        aiWon: Boolean(gameOver && gameEndMeta && gameEndMeta.winnerColor === aiSideColor),
-      });
+      const oppAiWon = Boolean(gameOver && gameEndMeta && gameEndMeta.winnerColor === aiSideColor);
+      const oppInCheck = lastCheckedSide === aiSideColor;
+      const oppKey = `${playerColor}|${aiThinking ? 1 : 0}|${aiElo}|${oppInCheck ? 1 : 0}|${gameOver ? 1 : 0}|${oppAiWon ? 1 : 0}`;
+      if (oppKey !== lastOppStateKey) {
+        lastOppStateKey = oppKey;
+        opponentFigure.setPlayerSide(playerColor, false);
+        opponentFigure.setState({
+          aiThinking,
+          elo: aiElo,
+          inCheck: oppInCheck,
+          gameOver,
+          aiWon: oppAiWon,
+        });
+      }
       opponentFigure.update(dt, elapsedTotal);
 
       // Tick Fischer chess clocks during live single-player matches (paused during cinematic animations)
@@ -6025,15 +6464,15 @@ export function initWizardChess() {
         }
       }
 
+      // Refresh shadow map at ~30Hz only when shadow-casting pieces are actively moving (never for dust particles)
       if (
-        isAnimatingMove ||
-        activeMoveTweens.length > 0 ||
-        activeVisualTweens.length > 0 ||
-        shatterDebris.length > 0 ||
-        stoneDestruction.hasActiveDebris() ||
-        checkmateState.active
+        renderer.shadowMap.enabled &&
+        (isAnimatingMove || activeMoveTweens.length > 0 || checkmateState.active)
       ) {
-        renderer.shadowMap.needsUpdate = true;
+        shadowThrottleTick = (shadowThrottleTick + 1) & 1;
+        if (shadowThrottleTick === 0) {
+          renderer.shadowMap.needsUpdate = true;
+        }
       }
 
       if (doRender) {
@@ -6062,16 +6501,48 @@ export function initWizardChess() {
       manualStepMode = Boolean(v);
     };
 
-    function animate() {
-      if (!navigator.webdriver && !manualStepMode) {
-        requestAnimationFrame(animate);
+    function afterSoftwareDraw(cb) {
+      const gl = renderer.getContext();
+      if (gl && typeof gl.fenceSync === 'function') {
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        const poll = () => {
+          const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+          if (state === gl.UNSIGNALED) {
+            window.setTimeout(poll, 5);
+          } else {
+            if (sync) gl.deleteSync(sync);
+            window.setTimeout(cb, 80);
+          }
+        };
+        window.setTimeout(poll, 5);
+      } else {
+        window.setTimeout(cb, 80);
       }
+    }
+
+    function animate() {
       if (manualStepMode) return;
-      const dt = Math.min(clock.getDelta(), 0.1);
+      if (renderPaused || document.hidden) {
+        clock.getDelta();
+        window.setTimeout(() => {
+          if (!manualStepMode) requestAnimationFrame(animate);
+        }, 120);
+        return;
+      }
+      const dt = Math.min(clock.getDelta(), 0.05);
       stepScene(dt || 0.016, true);
+      if (!navigator.webdriver && !manualStepMode) {
+        if (isSoftwareGl) {
+          afterSoftwareDraw(animate);
+        } else {
+          requestAnimationFrame(animate);
+        }
+      }
     }
 
     window.addEventListener('resize', () => {
+      cachedCanvasRect = null;
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
@@ -6100,6 +6571,10 @@ export function initWizardChess() {
         camera.position.set(2.85, 2.75, 4.95);
         orbitControls.target.set(-1.35, 1.55, -0.35);
         flushOrbitControlsDamping();
+      }
+      if (!isSoftwareGl) {
+        // Pre-compile all piece, board, crack, and VFX shaders once so first moves & captures never stutter
+        renderer.compile(scene, camera);
       }
       updateClockDOM();
       notifyConfigChange();

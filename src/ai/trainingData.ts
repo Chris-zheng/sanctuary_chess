@@ -19,37 +19,115 @@ export interface EloPreset {
   depth: number;
   movetimeMs: number;
   multiPv: number;
-  // Low-ELO humanization parameters (centipawn tolerance & temperature)
+  bookChance: number;
+  maxBookPly: number;
+  // Calibrated error-distribution parameters (centipawn loss bands & softmax temperature)
   maxCpDrop: number;
   temperature: number;
+  mistakeChance: number;
+  mistakeMinCp: number;
+  mistakeMaxCp: number;
   blunderChance: number;
+  blunderMinCp: number;
+  blunderMaxCp: number;
+}
+
+export const ELO_MIN = 400;
+export const ELO_MAX = 3500;
+export const ELO_STEP = 100;
+
+export function normalizeElo(raw: number): number {
+  const num = Number.isFinite(raw) ? raw : 1200;
+  const clamped = Math.max(ELO_MIN, Math.min(ELO_MAX, num));
+  return Math.round(clamped / ELO_STEP) * ELO_STEP;
+}
+
+export function formatEloLabel(elo: number): string {
+  const norm = normalizeElo(elo);
+  return norm >= ELO_MAX ? `${ELO_MAX}+` : String(norm);
+}
+
+export function getEloTierZh(elo: number): string {
+  const e = normalizeElo(elo);
+  if (e >= 3500) return '满血引擎';
+  if (e >= 3300) return '巅峰算力';
+  if (e >= 3000) return '引擎宗师';
+  if (e >= 2800) return '超级特大';
+  if (e >= 2600) return '特级大师';
+  if (e >= 2400) return '国际大师';
+  if (e >= 2200) return '国家大师';
+  if (e >= 2000) return '候选大师';
+  if (e >= 1800) return '强力棋手';
+  if (e >= 1600) return '进阶棋手';
+  if (e >= 1400) return '业余好手';
+  if (e >= 1200) return '俱乐部级';
+  if (e >= 1000) return '业余进阶';
+  if (e >= 800) return '业余初级';
+  if (e >= 600) return '新手起步';
+  return '初学入门';
 }
 
 export const ELO_PRESETS: EloPreset[] = [
-  { elo: 400,  label: '400',   tier: '初学入门', skillLevel: 0,  depth: 2,  movetimeMs: 80,   multiPv: 8, maxCpDrop: 380, temperature: 165, blunderChance: 0.34 },
-  { elo: 600,  label: '600',   tier: '新手起步', skillLevel: 0,  depth: 3,  movetimeMs: 100,  multiPv: 7, maxCpDrop: 260, temperature: 120, blunderChance: 0.24 },
-  { elo: 800,  label: '800',   tier: '业余初级', skillLevel: 1,  depth: 4,  movetimeMs: 130,  multiPv: 6, maxCpDrop: 185, temperature: 85,  blunderChance: 0.16 },
-  { elo: 1000, label: '1000',  tier: '业余进阶', skillLevel: 2,  depth: 5,  movetimeMs: 170,  multiPv: 5, maxCpDrop: 130, temperature: 58,  blunderChance: 0.09 },
-  { elo: 1200, label: '1200',  tier: '俱乐部级', skillLevel: 4,  depth: 6,  movetimeMs: 220,  multiPv: 4, maxCpDrop: 90,  temperature: 38,  blunderChance: 0.04 },
-  { elo: 1400, label: '1400',  tier: '业余好手', skillLevel: 6,  depth: 8,  movetimeMs: 300,  multiPv: 4, maxCpDrop: 60,  temperature: 22,  blunderChance: 0.01 },
-  { elo: 1600, label: '1600',  tier: '进阶棋手', skillLevel: 9,  depth: 10, movetimeMs: 420,  multiPv: 3, maxCpDrop: 40,  temperature: 12,  blunderChance: 0 },
-  { elo: 1800, label: '1800',  tier: '强力棋手', skillLevel: 12, depth: 12, movetimeMs: 560,  multiPv: 3, maxCpDrop: 25,  temperature: 6,   blunderChance: 0 },
-  { elo: 2000, label: '2000',  tier: '候选大师', skillLevel: 15, depth: 14, movetimeMs: 750,  multiPv: 3, maxCpDrop: 16,  temperature: 3,   blunderChance: 0 },
-  { elo: 2200, label: '2200',  tier: '国家大师', skillLevel: 18, depth: 16, movetimeMs: 950,  multiPv: 2, maxCpDrop: 10,  temperature: 1.5, blunderChance: 0 },
-  { elo: 2500, label: '2500+', tier: '特级大师', skillLevel: 20, depth: 18, movetimeMs: 1350, multiPv: 2, maxCpDrop: 5,   temperature: 0,   blunderChance: 0 },
+  { elo: 400,  label: '400',   tier: '初学入门', skillLevel: 0,  depth: 2,  movetimeMs: 140,  multiPv: 38, bookChance: 0.00, maxBookPly: 0,  maxCpDrop: 140, temperature: 105, mistakeChance: 0.36, mistakeMinCp: 75, mistakeMaxCp: 210, blunderChance: 0.36, blunderMinCp: 210, blunderMaxCp: 540 },
+  { elo: 600,  label: '600',   tier: '新手起步', skillLevel: 0,  depth: 3,  movetimeMs: 160,  multiPv: 36, bookChance: 0.08, maxBookPly: 2,  maxCpDrop: 110, temperature: 76,  mistakeChance: 0.34, mistakeMinCp: 60, mistakeMaxCp: 170, blunderChance: 0.26, blunderMinCp: 175, blunderMaxCp: 420 },
+  { elo: 800,  label: '800',   tier: '业余初级', skillLevel: 1,  depth: 4,  movetimeMs: 190,  multiPv: 34, bookChance: 0.20, maxBookPly: 3,  maxCpDrop: 85,  temperature: 52,  mistakeChance: 0.32, mistakeMinCp: 50, mistakeMaxCp: 145, blunderChance: 0.18, blunderMinCp: 150, blunderMaxCp: 340 },
+  { elo: 1000, label: '1000',  tier: '业余进阶', skillLevel: 2,  depth: 5,  movetimeMs: 230,  multiPv: 32, bookChance: 0.38, maxBookPly: 4,  maxCpDrop: 66,  temperature: 36,  mistakeChance: 0.28, mistakeMinCp: 42, mistakeMaxCp: 120, blunderChance: 0.12, blunderMinCp: 125, blunderMaxCp: 270 },
+  { elo: 1200, label: '1200',  tier: '俱乐部级', skillLevel: 4,  depth: 6,  movetimeMs: 280,  multiPv: 30, bookChance: 0.56, maxBookPly: 6,  maxCpDrop: 50,  temperature: 25,  mistakeChance: 0.24, mistakeMinCp: 35, mistakeMaxCp: 95,  blunderChance: 0.07, blunderMinCp: 105, blunderMaxCp: 220 },
+  { elo: 1400, label: '1400',  tier: '业余好手', skillLevel: 6,  depth: 7,  movetimeMs: 360,  multiPv: 26, bookChance: 0.72, maxBookPly: 8,  maxCpDrop: 38,  temperature: 17,  mistakeChance: 0.19, mistakeMinCp: 28, mistakeMaxCp: 75,  blunderChance: 0.04, blunderMinCp: 90,  blunderMaxCp: 180 },
+  { elo: 1600, label: '1600',  tier: '进阶棋手', skillLevel: 9,  depth: 8,  movetimeMs: 460,  multiPv: 20, bookChance: 0.84, maxBookPly: 10, maxCpDrop: 28,  temperature: 12,  mistakeChance: 0.14, mistakeMinCp: 22, mistakeMaxCp: 60,  blunderChance: 0.02, blunderMinCp: 75,  blunderMaxCp: 145 },
+  { elo: 1800, label: '1800',  tier: '强力棋手', skillLevel: 12, depth: 10, movetimeMs: 600,  multiPv: 14, bookChance: 0.90, maxBookPly: 12, maxCpDrop: 20,  temperature: 7.5, mistakeChance: 0.09, mistakeMinCp: 16, mistakeMaxCp: 44,  blunderChance: 0.008, blunderMinCp: 65, blunderMaxCp: 120 },
+  { elo: 2000, label: '2000',  tier: '候选大师', skillLevel: 15, depth: 12, movetimeMs: 780,  multiPv: 8,  bookChance: 0.94, maxBookPly: 14, maxCpDrop: 14,  temperature: 4.0, mistakeChance: 0.05, mistakeMinCp: 12, mistakeMaxCp: 32,  blunderChance: 0.002, blunderMinCp: 55, blunderMaxCp: 95 },
+  { elo: 2200, label: '2200',  tier: '国家大师', skillLevel: 17, depth: 14, movetimeMs: 980,  multiPv: 5,  bookChance: 0.96, maxBookPly: 16, maxCpDrop: 8,   temperature: 2.0, mistakeChance: 0.02, mistakeMinCp: 8,  mistakeMaxCp: 20,  blunderChance: 0,     blunderMinCp: 0,   blunderMaxCp: 0 },
+  { elo: 2400, label: '2400',  tier: '国际大师', skillLevel: 19, depth: 16, movetimeMs: 1250, multiPv: 3,  bookChance: 0.97, maxBookPly: 18, maxCpDrop: 4,   temperature: 0.8, mistakeChance: 0.01, mistakeMinCp: 6,  mistakeMaxCp: 14,  blunderChance: 0,     blunderMinCp: 0,   blunderMaxCp: 0 },
+  { elo: 2600, label: '2600',  tier: '特级大师', skillLevel: 20, depth: 17, movetimeMs: 1500, multiPv: 1,  bookChance: 0.98, maxBookPly: 20, maxCpDrop: 2,   temperature: 0,   mistakeChance: 0,    mistakeMinCp: 0,  mistakeMaxCp: 0,   blunderChance: 0,     blunderMinCp: 0,   blunderMaxCp: 0 },
+  { elo: 2800, label: '2800',  tier: '超级特大', skillLevel: 20, depth: 19, movetimeMs: 1950, multiPv: 1,  bookChance: 0.98, maxBookPly: 20, maxCpDrop: 0,   temperature: 0,   mistakeChance: 0,    mistakeMinCp: 0,  mistakeMaxCp: 0,   blunderChance: 0,     blunderMinCp: 0,   blunderMaxCp: 0 },
+  { elo: 3100, label: '3100',  tier: '引擎宗师', skillLevel: 20, depth: 22, movetimeMs: 2600, multiPv: 1,  bookChance: 0.98, maxBookPly: 20, maxCpDrop: 0,   temperature: 0,   mistakeChance: 0,    mistakeMinCp: 0,  mistakeMaxCp: 0,   blunderChance: 0,     blunderMinCp: 0,   blunderMaxCp: 0 },
+  { elo: 3500, label: '3500+', tier: '满血引擎', skillLevel: 20, depth: 26, movetimeMs: 4200, multiPv: 1,  bookChance: 0.98, maxBookPly: 20, maxCpDrop: 0,   temperature: 0,   mistakeChance: 0,    mistakeMinCp: 0,  mistakeMaxCp: 0,   blunderChance: 0,     blunderMinCp: 0,   blunderMaxCp: 0 },
 ];
 
-export function getEloPreset(elo: number): EloPreset {
-  let best = ELO_PRESETS[0];
-  let bestDiff = Infinity;
-  for (const p of ELO_PRESETS) {
-    const diff = Math.abs(p.elo - elo);
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      best = p;
+export function getEloPreset(rawElo: number): EloPreset {
+  const elo = normalizeElo(rawElo);
+  const label = formatEloLabel(elo);
+  const tier = getEloTierZh(elo);
+
+  const exact = ELO_PRESETS.find((p) => p.elo === elo);
+  if (exact) {
+    return { ...exact, elo, label, tier };
+  }
+
+  let lo = ELO_PRESETS[0];
+  let hi = ELO_PRESETS[ELO_PRESETS.length - 1];
+  for (let i = 0; i < ELO_PRESETS.length - 1; i++) {
+    if (elo >= ELO_PRESETS[i].elo && elo <= ELO_PRESETS[i + 1].elo) {
+      lo = ELO_PRESETS[i];
+      hi = ELO_PRESETS[i + 1];
+      break;
     }
   }
-  return best;
+
+  const span = Math.max(1, hi.elo - lo.elo);
+  const t = Math.max(0, Math.min(1, (elo - lo.elo) / span));
+  const lerp = (a: number, b: number) => a + (b - a) * t;
+
+  return {
+    elo,
+    label,
+    tier,
+    skillLevel: Math.round(lerp(lo.skillLevel, hi.skillLevel)),
+    depth: Math.round(lerp(lo.depth, hi.depth)),
+    movetimeMs: Math.round(lerp(lo.movetimeMs, hi.movetimeMs)),
+    multiPv: Math.max(1, Math.round(lerp(lo.multiPv, hi.multiPv))),
+    bookChance: Number(lerp(lo.bookChance, hi.bookChance).toFixed(3)),
+    maxBookPly: Math.round(lerp(lo.maxBookPly, hi.maxBookPly)),
+    maxCpDrop: Math.round(lerp(lo.maxCpDrop, hi.maxCpDrop)),
+    temperature: Number(lerp(lo.temperature, hi.temperature).toFixed(1)),
+    mistakeChance: Number(lerp(lo.mistakeChance, hi.mistakeChance).toFixed(3)),
+    mistakeMinCp: Math.round(lerp(lo.mistakeMinCp, hi.mistakeMinCp)),
+    mistakeMaxCp: Math.round(lerp(lo.mistakeMaxCp, hi.mistakeMaxCp)),
+    blunderChance: Number(lerp(lo.blunderChance, hi.blunderChance).toFixed(3)),
+    blunderMinCp: Math.round(lerp(lo.blunderMinCp, hi.blunderMinCp)),
+    blunderMaxCp: Math.round(lerp(lo.blunderMaxCp, hi.blunderMaxCp)),
+  };
 }
 
 export interface TrainingGoalConfig {

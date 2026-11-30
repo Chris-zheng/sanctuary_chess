@@ -2,7 +2,7 @@
 // Evaluates every ply via Stockfish Web Worker to compute accuracy, phase breakdowns,
 // move-by-move player coaching notes, key turning points, and personalized improvement suggestions.
 import { stockfishAgent, uciToCoords } from './stockfishAgent';
-import { ELO_PRESETS } from './trainingData';
+import { ELO_PRESETS, formatEloLabel } from './trainingData';
 import {
   AnalyzedMoveItem,
   GamePhase,
@@ -507,7 +507,7 @@ function computeCoachingReport(params: {
   if (suggestions.length < 3) {
     const nextElo = getNextEloPreset(record.aiElo);
     if (record.result === 'win' && nextElo && nextElo > record.aiElo) {
-      const nextLabel = nextElo >= 2500 ? '2500+' : String(nextElo);
+      const nextLabel = formatEloLabel(nextElo);
       suggestions.push({
         id: 'step_up_elo',
         category: 'next_level',
@@ -649,12 +649,55 @@ export function ensureCoachingReport(
   });
 }
 
+export interface MatchAnalysisOptions {
+  useEvalWorker?: boolean;
+  depth?: number;
+  movetimeMs?: number;
+  signal?: AbortSignal;
+}
+
 export async function analyzeMatchWithStockfish(
   record: MatchRecord,
-  onProgress?: (current: number, total: number) => void
+  onProgress?: (current: number, total: number) => void,
+  options?: MatchAnalysisOptions
 ): Promise<MatchAnalysisResult> {
   const totalPlies = record.uciMoves.length;
   const sim = parseFenToSim(record.startFen || 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
+  const useEvalWorker = Boolean(options?.useEvalWorker);
+  const evalDepth = options?.depth ?? (useEvalWorker ? 8 : 10);
+  const evalMovetimeMs = options?.movetimeMs ?? (useEvalWorker ? 85 : 130);
+  const signal = options?.signal;
+
+  const evalPosition = async (
+    fen: string,
+    movetimeOverride?: number
+  ): Promise<{ cp: number; isMate: boolean; mateIn?: number; bestMove?: string }> => {
+    if (signal?.aborted) {
+      throw new Error('ANALYSIS_ABORTED');
+    }
+    const mt = movetimeOverride ?? evalMovetimeMs;
+    if (!useEvalWorker) {
+      return stockfishAgent.evaluatePosition(fen, evalDepth, mt);
+    }
+    let res = await stockfishAgent.evaluatePositionLive(fen, evalDepth, mt);
+    if (!res && !signal?.aborted) {
+      await new Promise((r) => setTimeout(r, 220));
+      if (signal?.aborted) throw new Error('ANALYSIS_ABORTED');
+      res = await stockfishAgent.evaluatePositionLive(fen, evalDepth, mt);
+    }
+    if (signal?.aborted) {
+      throw new Error('ANALYSIS_ABORTED');
+    }
+    if (!res) {
+      return { cp: 0, isMate: false };
+    }
+    return {
+      cp: res.cp,
+      isMate: res.isMate,
+      mateIn: res.mateIn,
+      bestMove: res.bestMove,
+    };
+  };
 
   const summary = {
     w: { best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0 } as Record<MoveQuality, number>,
@@ -682,7 +725,7 @@ export async function analyzeMatchWithStockfish(
   }
 
   // Evaluate initial position
-  let prevEval = await stockfishAgent.evaluatePosition(simToFen(sim), 10, 140);
+  let prevEval = await evalPosition(simToFen(sim), useEvalWorker ? evalMovetimeMs : 140);
   let prevWhiteCp = sim.turn === 'w' ? prevEval.cp : -prevEval.cp;
 
   const analyzedMoves: AnalyzedMoveItem[] = [];
@@ -692,6 +735,9 @@ export async function analyzeMatchWithStockfish(
   let peakPlayerCp = -9999;
 
   for (let i = 0; i < totalPlies; i++) {
+    if (signal?.aborted) {
+      throw new Error('ANALYSIS_ABORTED');
+    }
     const side = sim.turn;
     const moveNumber = sim.fullMove;
     const uci = record.uciMoves[i];
@@ -705,7 +751,7 @@ export async function analyzeMatchWithStockfish(
     }
 
     const curFen = simToFen(sim);
-    const nextEval = await stockfishAgent.evaluatePosition(curFen, 10, 130);
+    const nextEval = await evalPosition(curFen);
     // nextEval.cp is from next side-to-move (sim.turn) perspective
     const whiteCp = sim.turn === 'w' ? nextEval.cp : -nextEval.cp;
     const mateWhite =
@@ -763,6 +809,9 @@ export async function analyzeMatchWithStockfish(
     prevEval = nextEval;
     prevWhiteCp = whiteCp;
     if (onProgress) onProgress(i + 1, totalPlies);
+    if (useEvalWorker) {
+      await new Promise((r) => setTimeout(r, 12));
+    }
   }
 
   const avg = (arr: number[]) =>

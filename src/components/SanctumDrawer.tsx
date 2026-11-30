@@ -1,19 +1,17 @@
 import React from 'react';
 import {
-  ELO_PRESETS,
   ENDGAME_DRILLS,
   TRAINING_GOALS,
   TRAINING_MODES,
   TrainingGoalId,
   TrainingModeId,
-  getEloPreset,
   getTrainingGoal,
   getTrainingMode,
 } from '../ai/trainingData';
 import { PIECE_THEMES } from '../themes/pieceThemes';
+import { PIECE_SETS, PieceSetId } from '../themes/pieceSets';
 import { MatchRecord, TIME_CONTROLS } from '../data/matchRecords';
 import {
-  ELO_TIER_EN,
   ENDGAME_DRILL_EN,
   Locale,
   THEME_EN,
@@ -23,6 +21,7 @@ import {
   UI_TEXT,
 } from '../i18n/locale';
 import type { BoardMinimapState } from './BoardMinimap';
+import { EloControl } from './EloControl';
 import type { PieceBadgeMode } from '../vfx/pieceReadability';
 import type { ChronicleMode } from '../ai/moveChronicle';
 
@@ -57,6 +56,7 @@ export interface EngineConfigState {
   activeCameraPreset: string;
   lockGlobalView?: boolean;
   aiThinking: boolean;
+  activePieceSetId: PieceSetId;
   activeThemeId: string;
   audioEnabled: boolean;
   audioVolume: number;
@@ -94,6 +94,7 @@ interface SanctumDrawerProps {
   onSelectTimeControl: (tcId: string) => void;
   onLoadDrill: (drillId: string) => void;
   onResetStandard: () => void;
+  onSelectPieceSet: (pieceSetId: PieceSetId) => void;
   onSelectTheme: (themeId: string) => void;
   onToggleAudio: (enabled: boolean) => void;
   onChangeVolume: (volume: number) => void;
@@ -101,8 +102,6 @@ interface SanctumDrawerProps {
   onSelectBadgeMode: (mode: PieceBadgeMode) => void;
   onSelectChronicleMode: (mode: ChronicleMode) => void;
 }
-
-const QUICK_ELO_MARKS = [400, 800, 1200, 1600, 2000, 2500];
 
 export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
   open,
@@ -115,6 +114,7 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
   onSelectTimeControl,
   onLoadDrill,
   onResetStandard,
+  onSelectPieceSet,
   onSelectTheme,
   onToggleAudio,
   onChangeVolume,
@@ -124,12 +124,6 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
 }) => {
   const isEn = locale === 'en';
   const t = UI_TEXT[locale];
-  const eloIndex = Math.max(
-    0,
-    ELO_PRESETS.findIndex((p) => p.elo === config.aiElo)
-  );
-  const currentPreset = getEloPreset(config.aiElo);
-  const currentTier = isEn ? ELO_TIER_EN[currentPreset.elo] || currentPreset.tier : currentPreset.tier;
   const currentMode = getTrainingMode(config.aiTrainingMode);
   const currentModeText = isEn
     ? TRAINING_MODE_EN[currentMode.id] || currentMode
@@ -167,112 +161,67 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
         </div>
 
         <div className="sanctum-drawer-body">
-          {/* 1. AI ELO Rating Section */}
+          {/* 1. AI ELO Rating Section (400–3500+, step 100) */}
           <section className="sanctum-section">
             <div className="sanctum-section-head">
               <span className="sanctum-label">{t.eloLabel}</span>
-              <span className="sanctum-elo-readout">
-                <strong>{currentPreset.label}</strong>
-                <span className="sanctum-sep">·</span>
-                <span>{currentTier}</span>
-              </span>
+              <span className="sanctum-meta-text">{t.eloStepHint}</span>
             </div>
 
-            <input
-              type="range"
-              className="sanctum-slider"
-              min={0}
-              max={ELO_PRESETS.length - 1}
-              step={1}
-              value={eloIndex}
-              onChange={(e) => {
-                const idx = parseInt(e.target.value, 10);
-                const preset = ELO_PRESETS[idx];
-                if (preset) onSelectElo(preset.elo);
-              }}
-              aria-label="AI ELO Rating"
+            <EloControl
+              value={config.aiElo}
+              locale={locale}
+              onChange={onSelectElo}
+              idPrefix="drawer-elo"
             />
-
-            <div className="sanctum-elo-ticks">
-              {QUICK_ELO_MARKS.map((mark) => {
-                const isActive = config.aiElo === mark;
-                return (
-                  <button
-                    key={mark}
-                    type="button"
-                    className={`sanctum-tick-btn ${isActive ? 'active' : ''}`}
-                    onClick={() => onSelectElo(mark)}
-                  >
-                    {mark === 2500 ? '2500+' : mark}
-                  </button>
-                );
-              })}
-            </div>
           </section>
 
           <hr className="sanctum-hr" />
 
-          {/* 1.5 Specialized Training Goal (AI Opening Book Repertoire) */}
+          {/* 2. Opening Goal & Training Style Dropdowns */}
           <section className="sanctum-section">
-            <div className="sanctum-section-head">
-              <span className="sanctum-label">{t.goalLabel}</span>
-              <span className="sanctum-meta-text">{currentGoalText.name}</span>
-            </div>
+            <label className="sanctum-select-field">
+              <div className="sanctum-section-head">
+                <span className="sanctum-label">{t.goalLabel}</span>
+              </div>
+              <select
+                className="sanctum-select"
+                value={config.aiTrainingGoal || 'adaptive_mix'}
+                onChange={(e) => onSelectTrainingGoal(e.target.value as TrainingGoalId)}
+              >
+                {TRAINING_GOALS.map((g) => {
+                  const gName = isEn ? TRAINING_GOAL_EN[g.id]?.name || g.englishName : g.name;
+                  return (
+                    <option key={g.id} value={g.id}>
+                      {gName}
+                    </option>
+                  );
+                })}
+              </select>
+              <span className="sanctum-select-hint">{currentGoalText.repertoirePreview}</span>
+            </label>
 
-            <div className="sanctum-goal-list">
-              {TRAINING_GOALS.map((g) => {
-                const active = (config.aiTrainingGoal || 'adaptive_mix') === g.id;
-                const gName = isEn ? TRAINING_GOAL_EN[g.id]?.name || g.englishName : g.name;
-                const gRep = isEn
-                  ? TRAINING_GOAL_EN[g.id]?.repertoirePreview || g.repertoirePreview
-                  : g.repertoirePreview;
-                return (
-                  <button
-                    key={g.id}
-                    type="button"
-                    className={`sanctum-goal-btn ${active ? 'active' : ''}`}
-                    onClick={() => onSelectTrainingGoal(g.id)}
-                  >
-                    <div className="sanctum-goal-top">
-                      <span className="sanctum-goal-name">{gName}</span>
-                    </div>
-                    <span className="sanctum-goal-rep">{gRep}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <p className="sanctum-mode-desc">{currentGoalText.description}</p>
-          </section>
-
-          <hr className="sanctum-hr" />
-
-          {/* 2. Target Training Mode Section */}
-          <section className="sanctum-section">
-            <div className="sanctum-section-head">
-              <span className="sanctum-label">{t.styleLabel}</span>
-              <span className="sanctum-meta-text">{currentModeText.targetSkill}</span>
-            </div>
-
-            <div className="sanctum-mode-grid">
-              {TRAINING_MODES.map((m) => {
-                const active = config.aiTrainingMode === m.id;
-                const mText = isEn ? TRAINING_MODE_EN[m.id] || m : m;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    className={`sanctum-mode-btn ${active ? 'active' : ''}`}
-                    onClick={() => onSelectMode(m.id)}
-                  >
-                    <span className="sanctum-mode-name">{mText.name}</span>
-                    <span className="sanctum-mode-tag">{mText.shortLabel}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <p className="sanctum-mode-desc">{currentModeText.description}</p>
+            <label className="sanctum-select-field">
+              <div className="sanctum-section-head">
+                <span className="sanctum-label">{t.styleLabel}</span>
+                <span className="sanctum-meta-text">{currentModeText.targetSkill}</span>
+              </div>
+              <select
+                className="sanctum-select"
+                value={config.aiTrainingMode}
+                onChange={(e) => onSelectMode(e.target.value as TrainingModeId)}
+              >
+                {TRAINING_MODES.map((m) => {
+                  const mText = isEn ? TRAINING_MODE_EN[m.id] || m : m;
+                  return (
+                    <option key={m.id} value={m.id}>
+                      {mText.name}
+                    </option>
+                  );
+                })}
+              </select>
+              <span className="sanctum-select-hint">{currentModeText.description}</span>
+            </label>
 
             {config.aiTrainingMode === 'endgame' && (
               <div className="sanctum-drills-wrap">
@@ -339,9 +288,40 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
 
           <hr className="sanctum-hr" />
 
-          {/* 3. Piece & Board Color Themes */}
+          {/* 3. Piece Style & Material Themes */}
           <section className="sanctum-section">
             <div className="sanctum-section-head">
+              <span className="sanctum-label">{t.pieceSetLabel}</span>
+              <span className="sanctum-meta-text">{t.drawerInstantApplies}</span>
+            </div>
+
+            <div className="piece-set-grid">
+              {PIECE_SETS.map((ps) => {
+                const active = (config.activePieceSetId || 'classic_staunton') === ps.id;
+                return (
+                  <button
+                    key={ps.id}
+                    type="button"
+                    className={`piece-set-btn ${active ? 'active' : ''}`}
+                    onClick={() => onSelectPieceSet(ps.id)}
+                  >
+                    <span className="piece-set-icon" aria-hidden="true">
+                      {ps.id === 'classic_staunton' ? '♔' : '⚔'}
+                    </span>
+                    <div className="piece-set-text">
+                      <span className="piece-set-name">
+                        {isEn ? ps.englishName : ps.name}
+                      </span>
+                      <span className="piece-set-sub">
+                        {isEn ? ps.englishSubtitle : ps.subtitle}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="sanctum-section-head sanctum-section-head-spaced">
               <span className="sanctum-label">{t.themeLabel}</span>
               <span className="sanctum-meta-text">{t.drawerInstantApplies}</span>
             </div>

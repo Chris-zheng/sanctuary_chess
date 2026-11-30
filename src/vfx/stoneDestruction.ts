@@ -98,6 +98,9 @@ interface InstancedShardPool {
 const _dummy = new THREE.Object3D();
 const _zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
 const _tmpColor = new THREE.Color();
+const _dustBlackTint = new THREE.Color(0x6d7482);
+const _dustWhiteTint = new THREE.Color(0xf6efe2);
+const _sparkTmpColor = new THREE.Color();
 
 // Deterministic pseudo-random helper for repeatable faceted rock fracture planes
 function hash3(x: number, y: number, z: number, seed: number): number {
@@ -521,9 +524,9 @@ export class StoneDestructionSystem {
     _tmpColor.copy(baseMat.color);
     // Lighten obsidian dust slightly so pulverized stone reads cleanly against the dark nave
     if (color === 'b') {
-      _tmpColor.lerp(new THREE.Color(0x6d7482), 0.42);
+      _tmpColor.lerp(_dustBlackTint, 0.42);
     } else {
-      _tmpColor.lerp(new THREE.Color(0xf6efe2), 0.25);
+      _tmpColor.lerp(_dustWhiteTint, 0.25);
     }
     return _tmpColor;
   }
@@ -576,7 +579,7 @@ export class StoneDestructionSystem {
     }
 
     // 14 crisp steel-on-stone contact sparks
-    const sCol = new THREE.Color(sparkColorHex);
+    const sCol = _sparkTmpColor.setHex(sparkColorHex);
     for (let i = 0; i < 14; i++) {
       const e = this.allocEmber();
       const ang = Math.random() * Math.PI * 2;

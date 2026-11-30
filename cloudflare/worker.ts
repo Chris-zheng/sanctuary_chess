@@ -619,6 +619,9 @@ export default {
         return jsonResp({ error: 'INVALID_EMAIL' }, 400);
       }
       if (password.length < 8 || password.length > 128) return jsonResp({ error: 'WEAK_PASSWORD' }, 400);
+      if (chessComUsername && !/^[a-z0-9_-]{3,25}$/.test(chessComUsername)) {
+        return jsonResp({ error: 'INVALID_CHESSCOM_USERNAME' }, 400);
+      }
 
       const existing = await env.DB.prepare(
         'SELECT id FROM users WHERE lower(username) = lower(?) OR lower(email) = lower(?) LIMIT 1'
@@ -823,12 +826,30 @@ export default {
       let coachReport = null;
       if (coachRow?.report_json) {
         try {
-          coachReport = JSON.parse(String(coachRow.report_json));
+          const parsed = JSON.parse(String(coachRow.report_json));
+          const parsedUser =
+            typeof parsed?.username === 'string' ? parsed.username.trim().toLowerCase() : '';
+          const boundUser = String(authUser.chessComUsername || '').trim().toLowerCase();
+          if (parsed && (!boundUser || !parsedUser || parsedUser === boundUser)) {
+            coachReport = { ...parsed, ownerUserId: authUser.id };
+          }
         } catch {
           coachReport = null;
         }
       }
-      return jsonResp({ provider: 'cloudflare_d1', user: authUser, matches, badges, coachReport });
+      return jsonResp({
+        provider: 'cloudflare_d1',
+        user: {
+          id: authUser.id,
+          username: authUser.username,
+          email: authUser.email,
+          chessComUsername: authUser.chessComUsername,
+          createdAt: authUser.createdAt,
+        },
+        matches,
+        badges,
+        coachReport,
+      });
     }
 
     if (url.pathname === '/api/user/matches' && method === 'POST') {
@@ -836,6 +857,7 @@ export default {
       const list = Array.isArray(body?.matches) ? body.matches.slice(0, 50) : body?.match ? [body.match] : [];
       for (const m of list) {
         if (!m || typeof m.id !== 'string') continue;
+        const ownedMatch = { ...m, ownerUserId: authUser.id };
         await env.DB.prepare(
           `INSERT INTO match_records (id, user_id, timestamp, result, player_color, ai_elo, payload_json)
            VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -853,7 +875,7 @@ export default {
             String(m.result || 'draw').slice(0, 16),
             String(m.playerColor || 'w').slice(0, 4),
             Number(m.aiElo || 1200),
-            JSON.stringify(m)
+            JSON.stringify(ownedMatch)
           )
           .run();
       }
@@ -913,9 +935,20 @@ export default {
 
     if (url.pathname === '/api/user/coach-report' && method === 'POST') {
       const body = (await request.json().catch(() => null)) as any;
-      if (!body?.report || typeof body.report.username !== 'string') {
+      const report = body?.report;
+      const chessComUsername =
+        report && typeof report.username === 'string'
+          ? report.username.trim().toLowerCase().slice(0, 32)
+          : '';
+      if (!report || !/^[a-z0-9_-]{3,25}$/.test(chessComUsername)) {
         return jsonResp({ error: 'INVALID_REPORT' }, 400);
       }
+      const now = Date.now();
+      const boundReport = {
+        ...report,
+        username: chessComUsername,
+        ownerUserId: authUser.id,
+      };
       await env.DB.prepare(
         `INSERT INTO coach_reports (user_id, chesscom_username, updated_at, report_json)
          VALUES (?, ?, ?, ?)
@@ -924,8 +957,18 @@ export default {
            updated_at = excluded.updated_at,
            report_json = excluded.report_json`
       )
-        .bind(authUser.id, String(body.report.username).slice(0, 40), Date.now(), JSON.stringify(body.report))
+        .bind(authUser.id, chessComUsername, now, JSON.stringify(boundReport))
         .run();
+      if (authUser.chessComUsername.trim().toLowerCase() !== chessComUsername) {
+        await env.DB.prepare('UPDATE users SET chesscom_username = ?, updated_at = ? WHERE id = ?')
+          .bind(chessComUsername, now, authUser.id)
+          .run();
+      }
+      return jsonResp({ ok: true, chessComUsername });
+    }
+
+    if (url.pathname === '/api/user/coach-report' && method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM coach_reports WHERE user_id = ?').bind(authUser.id).run();
       return jsonResp({ ok: true });
     }
 
@@ -935,10 +978,23 @@ export default {
       if (chessComUsername && !/^[a-z0-9_-]{3,25}$/.test(chessComUsername)) {
         return jsonResp({ error: 'INVALID_CHESSCOM_USERNAME' }, 400);
       }
+      const prevUsername = String(authUser.chessComUsername || '').trim().toLowerCase();
       await env.DB.prepare('UPDATE users SET chesscom_username = ?, updated_at = ? WHERE id = ?')
         .bind(chessComUsername, Date.now(), authUser.id)
         .run();
-      return jsonResp({ ok: true, chessComUsername });
+      let coachReportCleared = false;
+      if (!chessComUsername) {
+        await env.DB.prepare('DELETE FROM coach_reports WHERE user_id = ?').bind(authUser.id).run();
+        coachReportCleared = true;
+      } else if (prevUsername !== chessComUsername) {
+        await env.DB.prepare(
+          'DELETE FROM coach_reports WHERE user_id = ? AND lower(chesscom_username) != lower(?)'
+        )
+          .bind(authUser.id, chessComUsername)
+          .run();
+        coachReportCleared = true;
+      }
+      return jsonResp({ ok: true, chessComUsername, coachReportCleared });
     }
 
     if (url.pathname === '/api/user/chesscom/sync' && method === 'POST') {

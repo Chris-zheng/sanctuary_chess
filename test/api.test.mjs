@@ -345,3 +345,113 @@ test('the PGN export refuses a bogus range and an empty week', async () => {
   const anonymous = await fetch(`${baseUrl}/api/user/matches/pgn?from=0&to=10000`);
   assert.equal(anonymous.status, 401);
 });
+
+test('accounts are strictly isolated across matches, badges, and chess.com coach reports', async () => {
+  const alice = await registerUser({ chessComUsername: 'alice_chess' });
+  const bob = await registerUser({ chessComUsername: 'bob_chess' });
+
+  // Alice saves a match (with analysis), badge, and Chess.com coach report
+  await api('/api/user/matches', {
+    method: 'POST',
+    token: alice.token,
+    body: {
+      matches: [
+        {
+          id: 'shared-match-id',
+          timestamp: 1_700_000_000_000,
+          result: 'win',
+          playerColor: 'w',
+          aiElo: 1400,
+          analysis: { whiteAccuracy: 92, blackAccuracy: 74, moves: [] },
+        },
+      ],
+    },
+  });
+  await api('/api/user/badges', {
+    method: 'POST',
+    token: alice.token,
+    body: { badges: [{ id: 'elo_1200', unlockedAt: 1_700_000_000_000, elo: 1400 }] },
+  });
+  const aliceReportRes = await api('/api/user/coach-report', {
+    method: 'POST',
+    token: alice.token,
+    body: { report: { username: 'alice_chess', recommendations: [{ id: 'r1' }], schedule: [] } },
+  });
+  assert.equal(aliceReportRes.status, 200);
+  assert.equal(aliceReportRes.json.chessComUsername, 'alice_chess');
+
+  // Bob sees ZERO of Alice's data
+  const bobInitial = await api('/api/user/sync', { token: bob.token });
+  assert.equal(bobInitial.status, 200);
+  assert.equal(bobInitial.json.matches.length, 0);
+  assert.equal(bobInitial.json.badges.length, 0);
+  assert.equal(bobInitial.json.coachReport, null);
+  assert.equal(bobInitial.json.user.chessComUsername, 'bob_chess');
+
+  // Even if Bob uses the exact same match id and deletes his own matches, Alice's data stays intact
+  await api('/api/user/matches', {
+    method: 'POST',
+    token: bob.token,
+    body: {
+      matches: [
+        {
+          id: 'shared-match-id',
+          timestamp: 1_700_000_500_000,
+          result: 'loss',
+          playerColor: 'b',
+          aiElo: 900,
+        },
+      ],
+    },
+  });
+  await api('/api/user/coach-report', {
+    method: 'POST',
+    token: bob.token,
+    body: { report: { username: 'bob_chess', recommendations: [{ id: 'b1' }], schedule: [] } },
+  });
+  await api('/api/user/matches', { method: 'DELETE', token: bob.token });
+  await api('/api/user/coach-report', { method: 'DELETE', token: bob.token });
+
+  const aliceAfter = await api('/api/user/sync', { token: alice.token });
+  assert.equal(aliceAfter.status, 200);
+  assert.equal(aliceAfter.json.matches.length, 1);
+  assert.equal(aliceAfter.json.matches[0].result, 'win');
+  assert.equal(aliceAfter.json.matches[0].ownerUserId, alice.user.id);
+  assert.equal(aliceAfter.json.badges.length, 1);
+  assert.equal(aliceAfter.json.coachReport.username, 'alice_chess');
+  assert.equal(aliceAfter.json.coachReport.ownerUserId, alice.user.id);
+});
+
+test('coach report binds to account chessComUsername and clears when profile switches or unbinds', async () => {
+  const user = await registerUser();
+  assert.equal(user.user.chessComUsername, '');
+
+  // Saving a coach report automatically binds chessComUsername to the user's profile
+  const saved = await api('/api/user/coach-report', {
+    method: 'POST',
+    token: user.token,
+    body: { report: { username: 'MagnusCarlsen', recommendations: [], schedule: [] } },
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.json.chessComUsername, 'magnuscarlsen');
+
+  const afterSave = await api('/api/user/sync', { token: user.token });
+  assert.equal(afterSave.json.user.chessComUsername, 'magnuscarlsen');
+  assert.equal(afterSave.json.coachReport.username, 'magnuscarlsen');
+  assert.equal(afterSave.json.coachReport.ownerUserId, user.user.id);
+
+  // Switching the profile to a different Chess.com username clears the stale coach report
+  const switched = await api('/api/user/profile', {
+    method: 'PATCH',
+    token: user.token,
+    body: { chessComUsername: 'hikaru' },
+  });
+  assert.equal(switched.status, 200);
+  assert.equal(switched.json.chessComUsername, 'hikaru');
+  assert.equal(switched.json.coachReportCleared, true);
+
+  const afterSwitch = await api('/api/user/sync', { token: user.token });
+  assert.equal(afterSwitch.json.user.chessComUsername, 'hikaru');
+  assert.equal(afterSwitch.json.coachReport, null);
+});
+

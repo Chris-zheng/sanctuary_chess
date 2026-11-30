@@ -1,6 +1,7 @@
 // Time Control Presets, Persistent Match History, and Cathedral Trophy Wall Badges
 import {
   deleteAllCloudMatches,
+  getActiveUserId,
   pushBadgesToCloud,
   pushMatchesToCloud,
 } from './cloudAccount';
@@ -114,6 +115,7 @@ export interface MatchAnalysisResult {
 
 export interface MatchRecord {
   id: string;
+  ownerUserId?: string;
   timestamp: number;
   playerColor: 'w' | 'b';
   aiElo: number;
@@ -246,18 +248,42 @@ export interface UnlockedBadgeEntry {
   elo: number;
 }
 
-const HISTORY_KEY = 'wizard_chess_match_history_v1';
-const BADGES_KEY = 'wizard_chess_badges_v1';
+const GUEST_HISTORY_KEY = 'wizard_chess_match_history_v1';
+const GUEST_BADGES_KEY = 'wizard_chess_badges_v1';
 
-export function loadMatchHistory(): MatchRecord[] {
+function getHistoryStorageKey(userId: string | null = getActiveUserId()): string {
+  return userId ? `wizard_chess_u_${userId}_match_history_v1` : GUEST_HISTORY_KEY;
+}
+
+function getBadgesStorageKey(userId: string | null = getActiveUserId()): string {
+  return userId ? `wizard_chess_u_${userId}_badges_v1` : GUEST_BADGES_KEY;
+}
+
+function readMatchListByKey(key: string, expectedUserId: string | null): MatchRecord[] {
   try {
-    const raw = localStorage.getItem(HISTORY_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    if (expectedUserId) {
+      return parsed.filter(
+        (m) => m && (!m.ownerUserId || m.ownerUserId === expectedUserId)
+      );
+    }
+    // Guest scope must never display records stamped to a logged-in account
+    return parsed.filter((m) => m && !m.ownerUserId);
   } catch {
     return [];
   }
+}
+
+export function loadMatchHistory(): MatchRecord[] {
+  const uid = getActiveUserId();
+  return readMatchListByKey(getHistoryStorageKey(uid), uid);
+}
+
+export function loadGuestMatchHistory(): MatchRecord[] {
+  return readMatchListByKey(GUEST_HISTORY_KEY, null);
 }
 
 export interface StreakStats {
@@ -328,9 +354,12 @@ export function computeStreakStats(records: MatchRecord[]): StreakStats {
 }
 
 export function replaceLocalMatchHistory(records: MatchRecord[]): MatchRecord[] {
-  const next = Array.isArray(records) ? records.slice(0, 50) : [];
+  const uid = getActiveUserId();
+  const next = (Array.isArray(records) ? records.slice(0, 50) : []).map((r) =>
+    uid ? { ...r, ownerUserId: uid } : r
+  );
   try {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+    localStorage.setItem(getHistoryStorageKey(uid), JSON.stringify(next));
   } catch {
     // ignore
   }
@@ -338,9 +367,10 @@ export function replaceLocalMatchHistory(records: MatchRecord[]): MatchRecord[] 
 }
 
 export function replaceLocalUnlockedBadges(badges: UnlockedBadgeEntry[]): UnlockedBadgeEntry[] {
+  const uid = getActiveUserId();
   const next = Array.isArray(badges) ? badges : [];
   try {
-    localStorage.setItem(BADGES_KEY, JSON.stringify(next));
+    localStorage.setItem(getBadgesStorageKey(uid), JSON.stringify(next));
   } catch {
     // ignore
   }
@@ -348,29 +378,33 @@ export function replaceLocalUnlockedBadges(badges: UnlockedBadgeEntry[]): Unlock
 }
 
 export function saveMatchRecord(record: MatchRecord): MatchRecord[] {
+  const uid = getActiveUserId();
+  const stamped: MatchRecord = uid ? { ...record, ownerUserId: uid } : { ...record };
+  if (!uid) delete stamped.ownerUserId;
   const list = loadMatchHistory();
-  const next = [record, ...list.filter((r) => r.id !== record.id)].slice(0, 50);
+  const next = [stamped, ...list.filter((r) => r.id !== stamped.id)].slice(0, 50);
   try {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+    localStorage.setItem(getHistoryStorageKey(uid), JSON.stringify(next));
   } catch {
     // ignore quota errors
   }
-  void pushMatchesToCloud([record]);
+  void pushMatchesToCloud([stamped]);
   return next;
 }
 
 export function updateMatchAnalysis(matchId: string, analysis: MatchAnalysisResult): MatchRecord[] {
+  const uid = getActiveUserId();
   const list = loadMatchHistory();
   let updatedMatch: MatchRecord | null = null;
   const next = list.map((r) => {
     if (r.id === matchId) {
-      updatedMatch = { ...r, analysis };
+      updatedMatch = uid ? { ...r, ownerUserId: uid, analysis } : { ...r, analysis };
       return updatedMatch;
     }
     return r;
   });
   try {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+    localStorage.setItem(getHistoryStorageKey(uid), JSON.stringify(next));
   } catch {
     // ignore
   }
@@ -381,8 +415,9 @@ export function updateMatchAnalysis(matchId: string, analysis: MatchAnalysisResu
 }
 
 export function clearMatchHistory(): MatchRecord[] {
+  const uid = getActiveUserId();
   try {
-    localStorage.removeItem(HISTORY_KEY);
+    localStorage.removeItem(getHistoryStorageKey(uid));
   } catch {
     // ignore
   }
@@ -390,9 +425,9 @@ export function clearMatchHistory(): MatchRecord[] {
   return [];
 }
 
-export function loadUnlockedBadges(): UnlockedBadgeEntry[] {
+function readBadgesByKey(key: string): UnlockedBadgeEntry[] {
   try {
-    const raw = localStorage.getItem(BADGES_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -401,10 +436,28 @@ export function loadUnlockedBadges(): UnlockedBadgeEntry[] {
   }
 }
 
+export function loadUnlockedBadges(): UnlockedBadgeEntry[] {
+  return readBadgesByKey(getBadgesStorageKey());
+}
+
+export function loadGuestUnlockedBadges(): UnlockedBadgeEntry[] {
+  return readBadgesByKey(GUEST_BADGES_KEY);
+}
+
+export function clearGuestProgress(): void {
+  try {
+    localStorage.removeItem(GUEST_HISTORY_KEY);
+    localStorage.removeItem(GUEST_BADGES_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export function evaluateAndUnlockBadges(record: MatchRecord): {
   unlockedAll: UnlockedBadgeEntry[];
   newlyUnlocked: string[];
 } {
+  const uid = getActiveUserId();
   const existing = loadUnlockedBadges();
   if (record.result !== 'win') {
     return { unlockedAll: existing, newlyUnlocked: [] };
@@ -442,7 +495,7 @@ export function evaluateAndUnlockBadges(record: MatchRecord): {
     const newlyCreated = earnedNow.map((id) => ({ id, unlockedAt: now, elo: record.aiElo }));
     const updated = [...existing, ...newlyCreated];
     try {
-      localStorage.setItem(BADGES_KEY, JSON.stringify(updated));
+      localStorage.setItem(getBadgesStorageKey(uid), JSON.stringify(updated));
     } catch {
       // ignore
     }

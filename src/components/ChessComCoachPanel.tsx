@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChessComCoachReport,
   ChessComTimeClass,
@@ -10,25 +10,57 @@ import {
   runStockfishBatchAudit,
   saveCoachReport,
 } from '../ai/chessComCoach';
+import { CloudAccountState, getActiveUserId } from '../data/cloudAccount';
 import { Locale, UI_TEXT } from '../i18n/locale';
 
 interface ChessComCoachPanelProps {
   locale: Locale;
+  account: CloudAccountState;
+  syncVersion: number;
+  onCoachReportChanged?: () => void;
   onLaunchScheduleDay: (day: TrainingScheduleDay) => void;
+}
+
+function resolveScopedReport(account: CloudAccountState): {
+  report: ChessComCoachReport | null;
+  usernameInput: string;
+  timeClass: ChessComTimeClass;
+} {
+  const saved = loadSavedCoachReport();
+  const boundId = account.authenticated
+    ? (account.user?.chessComUsername || '').trim().toLowerCase()
+    : '';
+  if (
+    saved &&
+    (!boundId || saved.username.trim().toLowerCase() === boundId)
+  ) {
+    return {
+      report: saved,
+      usernameInput: boundId || saved.username || '',
+      timeClass: saved.timeClassFilter || 'all',
+    };
+  }
+  return {
+    report: null,
+    usernameInput: boundId || '',
+    timeClass: 'all',
+  };
 }
 
 export const ChessComCoachPanel: React.FC<ChessComCoachPanelProps> = ({
   locale,
+  account,
+  syncVersion,
+  onCoachReportChanged,
   onLaunchScheduleDay,
 }) => {
   const isEn = locale === 'en';
   const t = UI_TEXT[locale];
 
-  const [report, setReport] = useState<ChessComCoachReport | null>(() => loadSavedCoachReport());
-  const [usernameInput, setUsernameInput] = useState<string>(() => loadSavedCoachReport()?.username || '');
-  const [timeClass, setTimeClass] = useState<ChessComTimeClass>(
-    () => loadSavedCoachReport()?.timeClassFilter || 'all'
-  );
+  const initial = resolveScopedReport(account);
+  const [report, setReport] = useState<ChessComCoachReport | null>(initial.report);
+  const [usernameInput, setUsernameInput] = useState<string>(initial.usernameInput);
+  const [timeClass, setTimeClass] = useState<ChessComTimeClass>(initial.timeClass);
   const [syncing, setSyncing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -36,16 +68,33 @@ export const ChessComCoachPanel: React.FC<ChessComCoachPanelProps> = ({
   const [auditProgress, setAuditProgress] = useState({ g: 0, tg: 0, p: 0, tp: 0 });
   const cancelSignalRef = useRef<{ cancelled: boolean }>({ cancelled: false });
 
+  // Immediately switch Chess.com report, input, and cancel in-flight audit whenever
+  // the user logs in, logs out, switches accounts, or changes their bound Chess.com ID.
+  useEffect(() => {
+    cancelSignalRef.current.cancelled = true;
+    setAuditing(false);
+    setSyncing(false);
+    setErrorMsg(null);
+    const next = resolveScopedReport(account);
+    setReport(next.report);
+    setUsernameInput(next.usernameInput);
+    setTimeClass(next.timeClass);
+  }, [account.authenticated, account.user?.id, account.user?.chessComUsername, syncVersion]);
+
   const handleSync = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (syncing || auditing) return;
+    const expectedUserId = getActiveUserId();
     setErrorMsg(null);
     setSyncing(true);
     try {
       const { games, stats } = await fetchChessComLast30Days(usernameInput, timeClass);
+      // Guard against account switch or logout while request was in flight
+      if (getActiveUserId() !== expectedUserId) return;
       const { recommendations, schedule } = buildCoachPlan(stats, null);
       const nextReport: ChessComCoachReport = {
-        username: stats.username,
+        ownerUserId: expectedUserId ?? undefined,
+        username: stats.username.trim().toLowerCase(),
         generatedAt: Date.now(),
         timeClassFilter: timeClass,
         stats,
@@ -55,17 +104,24 @@ export const ChessComCoachPanel: React.FC<ChessComCoachPanelProps> = ({
         recentGames: games,
       };
       setReport(nextReport);
+      setUsernameInput(nextReport.username);
       saveCoachReport(nextReport);
+      onCoachReportChanged?.();
     } catch (err: any) {
+      if (getActiveUserId() !== expectedUserId) return;
       const code = typeof err?.message === 'string' ? err.message : 'NETWORK_ERROR';
       setErrorMsg(formatChessComError(code, locale));
     } finally {
-      setSyncing(false);
+      if (getActiveUserId() === expectedUserId) {
+        setSyncing(false);
+      }
     }
   };
 
   const handleRunAudit = async () => {
     if (!report || auditing || syncing) return;
+    const expectedUserId = getActiveUserId();
+    const expectedReportUsername = report.username;
     setAuditing(true);
     setErrorMsg(null);
     cancelSignalRef.current = { cancelled: false };
@@ -77,7 +133,8 @@ export const ChessComCoachPanel: React.FC<ChessComCoachPanelProps> = ({
         (g, tg, p, tp) => setAuditProgress({ g, tg, p, tp }),
         cancelSignalRef.current
       );
-      if (audit.totalPlayerPlies > 0) {
+      if (cancelSignalRef.current.cancelled || getActiveUserId() !== expectedUserId) return;
+      if (audit.totalPlayerPlies > 0 && report.username === expectedReportUsername) {
         const { recommendations, schedule } = buildCoachPlan(report.stats, audit);
         // Preserve already-completed checkboxes by day number
         const completedSet = new Set(
@@ -89,15 +146,19 @@ export const ChessComCoachPanel: React.FC<ChessComCoachPanelProps> = ({
         }));
         const updated: ChessComCoachReport = {
           ...report,
+          ownerUserId: expectedUserId ?? undefined,
           audit,
           recommendations,
           schedule: mergedSchedule,
         };
         setReport(updated);
         saveCoachReport(updated);
+        onCoachReportChanged?.();
       }
     } finally {
-      setAuditing(false);
+      if (getActiveUserId() === expectedUserId) {
+        setAuditing(false);
+      }
     }
   };
 
@@ -106,9 +167,14 @@ export const ChessComCoachPanel: React.FC<ChessComCoachPanelProps> = ({
     const nextSchedule = report.schedule.map((d) =>
       d.day === dayNum ? { ...d, completed: !d.completed } : d
     );
-    const updated: ChessComCoachReport = { ...report, schedule: nextSchedule };
+    const updated: ChessComCoachReport = {
+      ...report,
+      ownerUserId: getActiveUserId() ?? undefined,
+      schedule: nextSchedule,
+    };
     setReport(updated);
     saveCoachReport(updated);
+    onCoachReportChanged?.();
   };
 
   const completedDays = report ? report.schedule.filter((d) => d.completed).length : 0;
@@ -120,8 +186,40 @@ export const ChessComCoachPanel: React.FC<ChessComCoachPanelProps> = ({
     { id: 'bullet', label: t.chessComFilterBullet },
   ];
 
+  const boundChessComId = account.authenticated ? account.user?.chessComUsername || '' : '';
+
   return (
     <div className="chesscom-wrap">
+      <div className="chesscom-account-strip">
+        {account.authenticated && account.user ? (
+          <>
+            <span className="chesscom-account-badge">
+              {isEn ? `Account: ${account.user.username}` : `当前账号：${account.user.username}`}
+            </span>
+            <span className="chesscom-account-meta">
+              {boundChessComId
+                ? isEn
+                  ? `Linked Chess.com: ${boundChessComId} · Private to your account`
+                  : `已绑定 Chess.com：${boundChessComId} · 仅本账号可见`
+                : isEn
+                ? 'Syncing below will link your Chess.com ID to this account'
+                : '下方拉取后将自动绑定至当前账号并私有同步'}
+            </span>
+          </>
+        ) : (
+          <>
+            <span className="chesscom-account-badge is-guest">
+              {isEn ? 'Guest Mode (Local Only)' : '访客模式（仅本地）'}
+            </span>
+            <span className="chesscom-account-meta">
+              {isEn
+                ? 'Sign in to isolate and sync your personal Chess.com training plan.'
+                : '登录账号后可专属绑定并云端隔离保存个人 Chess.com 训练建议。'}
+            </span>
+          </>
+        )}
+      </div>
+
       <form className="chesscom-search-card" onSubmit={handleSync}>
         <div className="chesscom-search-head">{t.chessComTitle}</div>
         <div className="chesscom-search-row">

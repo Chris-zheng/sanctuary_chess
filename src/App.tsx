@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { initWizardChess } from './wizardChessEngine.js';
 import { SanctumDrawer, EngineConfigState } from './components/SanctumDrawer';
 import { HomeOverlay } from './components/HomeOverlay';
@@ -7,22 +7,33 @@ import { BoardMinimap, BoardMinimapState } from './components/BoardMinimap';
 import { AuthAccountModal } from './components/AuthAccountModal';
 import {
   TrainingScheduleDay,
+  clearChessComSessionCache,
+  clearGuestCoachReport,
+  loadGuestCoachReport,
   loadSavedCoachReport,
   saveCoachReport,
 } from './ai/chessComCoach';
 import { ENDGAME_DRILLS, TrainingGoalId, TrainingModeId } from './ai/trainingData';
+import { analyzeMatchWithStockfish, ensureCoachingReport } from './ai/postGameAnalyzer';
 import {
+  MatchAnalysisResult,
   MatchRecord,
   TROPHY_BADGES,
+  clearGuestProgress,
   computeStreakStats,
+  loadGuestMatchHistory,
+  loadGuestUnlockedBadges,
   loadMatchHistory,
   loadUnlockedBadges,
   replaceLocalMatchHistory,
   replaceLocalUnlockedBadges,
+  updateMatchAnalysis,
 } from './data/matchRecords';
 import {
   CloudAccountState,
+  clearUserScopedCache,
   fetchSessionStatus,
+  getActiveUserId,
   getCloudAccountState,
   pullCloudDatabase,
   pushBadgesToCloud,
@@ -31,6 +42,7 @@ import {
   subscribeCloudAccount,
 } from './data/cloudAccount';
 import { PieceBadgeMode, getStoredBadgeMode } from './vfx/pieceReadability';
+import { PieceSetId, getStoredPieceSetId } from './themes/pieceSets';
 import { ChronicleMode, getStoredChronicleMode } from './ai/moveChronicle';
 import {
   BADGE_EN,
@@ -49,6 +61,7 @@ interface WizardChessApi {
   setCameraPreset?: (preset: string) => void;
   toggleSide?: () => void;
   triggerAIMoveNow?: () => Promise<boolean>;
+  setPieceSet?: (pieceSetId: PieceSetId) => void;
   setPieceTheme?: (themeId: string) => void;
   setAiElo?: (elo: number) => void;
   setTrainingMode?: (modeId: TrainingModeId) => void;
@@ -56,6 +69,7 @@ interface WizardChessApi {
   setLocale?: (locale: Locale) => void;
   setTimeControl?: (tcId: string) => void;
   loadEndgameDrill?: (drillId: string) => boolean;
+  loadFenPosition?: (fen: string, preferredSide?: 'w' | 'b' | null, drillId?: string | null) => boolean;
   resetChessBoard?: (orientCamera?: boolean, preserveScript?: boolean) => void;
   startMatch?: (opts: {
     side?: 'w' | 'b';
@@ -63,6 +77,7 @@ interface WizardChessApi {
     mode?: TrainingModeId;
     trainingGoal?: TrainingGoalId;
     timeControlId?: string;
+    pieceSetId?: PieceSetId;
     themeId?: string;
   }) => void;
   resignCurrentMatch?: () => void;
@@ -71,7 +86,7 @@ interface WizardChessApi {
   exitTrophyWallView?: (returnToHome?: boolean) => void;
   dismissEndBanner?: () => void;
   clearAllMatchHistory?: () => void;
-  refreshExternalProgress?: () => void;
+  refreshExternalProgress?: (opts?: { resetLastMatch?: boolean }) => void;
   setAudioEnabled?: (enabled: boolean) => void;
   setAudioVolume?: (volume: number) => void;
   setVfxEnabled?: (enabled: boolean) => void;
@@ -81,6 +96,7 @@ interface WizardChessApi {
   setPieceBadgesEnabled?: (enabled: boolean) => void;
   setChronicleMode?: (mode: ChronicleMode) => void;
   handleBoardSquareClick?: (r: number, c: number) => boolean;
+  setRenderPaused?: (paused: boolean) => void;
   getConfig?: () => EngineConfigState;
   subscribeConfig?: (fn: (cfg: EngineConfigState) => void) => () => void;
 }
@@ -116,10 +132,11 @@ const DEFAULT_CONFIG: EngineConfigState = {
   moveChronicle: null,
   liveEval: { cpWhite: 20, isMate: false, mateWhite: null, winPctWhite: 52 },
   materialDiff: { whiteAdvantage: 0, whiteScore: 39, blackScore: 39 },
-  activeCameraPreset: 'player',
+  activeCameraPreset: 'top',
   lockGlobalView: false,
   aiThinking: false,
-  activeThemeId: 'sanctum',
+  activePieceSetId: getStoredPieceSetId(),
+  activeThemeId: 'classic_marble',
   audioEnabled: true,
   audioVolume: 0.7,
   vfxEnabled: true,
@@ -155,12 +172,66 @@ function formatEvalLabel(evalState: EngineConfigState['liveEval'], equalText: st
   return `${pawns > 0 ? '+' : ''}${pawns.toFixed(1)}`;
 }
 
+const GUEST_COACH_TIP_UNSEEN_KEY = 'wizard_chess_unseen_coach_tip_id';
+
+function getCoachTipUnseenKey(userId: string | null = getActiveUserId()): string {
+  return userId
+    ? `wizard_chess_u_${userId}_unseen_coach_tip_id`
+    : GUEST_COACH_TIP_UNSEEN_KEY;
+}
+
+interface CoachTipIndicatorState {
+  matchId: string;
+  playerAccuracy: number;
+  unseen: boolean;
+}
+
+function readUnseenCoachTipId(): string | null {
+  try {
+    return localStorage.getItem(getCoachTipUnseenKey());
+  } catch {
+    return null;
+  }
+}
+
+function writeUnseenCoachTipId(matchId: string | null): void {
+  try {
+    const key = getCoachTipUnseenKey();
+    if (matchId) {
+      localStorage.setItem(key, matchId);
+    } else {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
+
+function deriveInitialCoachTip(list: MatchRecord[]): CoachTipIndicatorState | null {
+  const latestAnalyzed = list.find((m) => Boolean(m.analysis));
+  if (!latestAnalyzed || !latestAnalyzed.analysis) return null;
+  const playerAccuracy =
+    latestAnalyzed.playerColor === 'w'
+      ? latestAnalyzed.analysis.whiteAccuracy
+      : latestAnalyzed.analysis.blackAccuracy;
+  const unseenId = readUnseenCoachTipId();
+  return {
+    matchId: latestAnalyzed.id,
+    playerAccuracy,
+    unseen: unseenId === latestAnalyzed.id,
+  };
+}
+
 export default function App() {
   const initializedRef = useRef(false);
   const hudRightRef = useRef<HTMLDivElement | null>(null);
   const hintWrapRef = useRef<HTMLDivElement | null>(null);
   const chronicleTimerRef = useRef<number | null>(null);
   const lastChronicleSeqRef = useRef<number>(0);
+  const autoAnalyzedMatchIdRef = useRef<string | null>(null);
+  const bgAnalysisAbortRef = useRef<AbortController | null>(null);
+  const historyModalOpenRef = useRef(false);
+  const historySelectedIdRef = useRef<string | null>(null);
 
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -180,6 +251,10 @@ export default function App() {
   const [historySelectedId, setHistorySelectedId] = useState<string | null>(null);
   const [historyAutoAnalyze, setHistoryAutoAnalyze] = useState(false);
   const [historyInitialTab, setHistoryInitialTab] = useState<HistoryModalTab>('history');
+  const [coachTip, setCoachTip] = useState<CoachTipIndicatorState | null>(() =>
+    deriveInitialCoachTip(loadMatchHistory())
+  );
+  const [coachSyncVersion, setCoachSyncVersion] = useState(0);
   const [exitModalOpen, setExitModalOpen] = useState(false);
   const [wallCameFromHome, setWallCameFromHome] = useState(false);
   const [minimapOpen, setMinimapOpen] = useState<boolean>(() => {
@@ -218,26 +293,54 @@ export default function App() {
     setMatches(loadMatchHistory());
   }, []);
 
+  const bumpCoachSync = useCallback(() => {
+    setCoachSyncVersion((v) => v + 1);
+  }, []);
+
   const hydrateFromCloud = useCallback(async () => {
     const payload = await pullCloudDatabase();
     replaceLocalMatchHistory(payload.matches || []);
     replaceLocalUnlockedBadges(payload.badges || []);
-    if (payload.coachReport) {
-      saveCoachReport(payload.coachReport, true);
-    }
-    setMatches(loadMatchHistory());
-    getEngineApi()?.refreshExternalProgress?.();
+    // Always overwrite scoped coach report (including null) so another user's or
+    // stale report can never remain visible after login / account switch.
+    saveCoachReport(payload.coachReport ?? null, true);
+    const nextMatches = loadMatchHistory();
+    setMatches(nextMatches);
+    setHistorySelectedId(null);
+    setCoachTip(deriveInitialCoachTip(nextMatches));
+    setCoachSyncVersion((v) => v + 1);
+    getEngineApi()?.refreshExternalProgress?.({ resetLastMatch: true });
   }, []);
 
   const handleAuthSuccess = useCallback(
     async (mode: 'login' | 'register') => {
+      if (bgAnalysisAbortRef.current) {
+        bgAnalysisAbortRef.current.abort();
+        bgAnalysisAbortRef.current = null;
+      }
+      autoAnalyzedMatchIdRef.current = null;
+      clearChessComSessionCache();
+
       if (mode === 'register') {
-        const localMatches = loadMatchHistory();
-        const localBadges = loadUnlockedBadges();
-        const localReport = loadSavedCoachReport();
-        if (localMatches.length > 0) await pushMatchesToCloud(localMatches);
-        if (localBadges.length > 0) await pushBadgesToCloud(localBadges);
-        if (localReport) await pushCoachReportToCloud(localReport);
+        // Migrate ONLY genuine guest-mode progress (never another account's cache),
+        // and only bind a guest Chess.com report if it matches the newly registered Chess.com ID.
+        const guestMatches = loadGuestMatchHistory();
+        const guestBadges = loadGuestUnlockedBadges();
+        const guestReport = loadGuestCoachReport();
+        const boundChessCom = (getCloudAccountState().user?.chessComUsername || '')
+          .trim()
+          .toLowerCase();
+
+        if (guestMatches.length > 0) await pushMatchesToCloud(guestMatches);
+        if (guestBadges.length > 0) await pushBadgesToCloud(guestBadges);
+        if (
+          guestReport &&
+          (!boundChessCom || guestReport.username.trim().toLowerCase() === boundChessCom)
+        ) {
+          await pushCoachReportToCloud(guestReport);
+        }
+        clearGuestProgress();
+        clearGuestCoachReport();
       }
       await hydrateFromCloud();
     },
@@ -254,9 +357,31 @@ export default function App() {
     await hydrateFromCloud();
   }, [hydrateFromCloud]);
 
-  const handleLoggedOut = useCallback(() => {
-    setMatches(loadMatchHistory());
-    getEngineApi()?.refreshExternalProgress?.();
+  const handleProfileUpdated = useCallback(
+    (_chessComUsername: string, coachReportCleared: boolean) => {
+      if (coachReportCleared) {
+        saveCoachReport(null, true);
+      }
+      clearChessComSessionCache();
+      setCoachSyncVersion((v) => v + 1);
+    },
+    []
+  );
+
+  const handleLoggedOut = useCallback((prevUserId: string | null) => {
+    if (bgAnalysisAbortRef.current) {
+      bgAnalysisAbortRef.current.abort();
+      bgAnalysisAbortRef.current = null;
+    }
+    autoAnalyzedMatchIdRef.current = null;
+    clearUserScopedCache(prevUserId);
+    clearChessComSessionCache();
+    const guestMatches = loadMatchHistory();
+    setMatches(guestMatches);
+    setHistorySelectedId(null);
+    setCoachTip(deriveInitialCoachTip(guestMatches));
+    setCoachSyncVersion((v) => v + 1);
+    getEngineApi()?.refreshExternalProgress?.({ resetLastMatch: true });
   }, []);
 
   useEffect(() => {
@@ -280,17 +405,134 @@ export default function App() {
     }
     const api = getEngineApi();
     let unsub: (() => void) | undefined;
+    let lastMatchId: string | null | undefined = undefined;
     if (api?.subscribeConfig) {
       unsub = api.subscribeConfig((snap) => {
         setConfig(snap);
         if (snap.locale && (snap.locale === 'zh' || snap.locale === 'en')) {
           setLocaleState(snap.locale);
         }
-        setMatches(loadMatchHistory());
+        const recId = snap.lastRecordedMatch?.id ?? null;
+        if (lastMatchId === undefined || recId !== lastMatchId) {
+          lastMatchId = recId;
+          setMatches(loadMatchHistory());
+        }
       });
     }
     return () => {
       if (unsub) unsub();
+    };
+  }, []);
+
+  // Pause background 3D WebGL rendering when full-screen modals cover the canvas
+  // so Stockfish review & UI interactions get 100% GPU/CPU headroom.
+  useEffect(() => {
+    historyModalOpenRef.current = historyModalOpen;
+    historySelectedIdRef.current = historySelectedId;
+    getEngineApi()?.setRenderPaused?.(Boolean(historyModalOpen || authModalOpen));
+  }, [historyModalOpen, historySelectedId, authModalOpen]);
+
+  // Keep Coach Tip synced if matches are hydrated from cloud or cleared
+  useEffect(() => {
+    setCoachTip((prev) => {
+      if (prev && matches.some((m) => m.id === prev.matchId && m.analysis)) {
+        return prev;
+      }
+      return deriveInitialCoachTip(matches);
+    });
+  }, [matches]);
+
+  // Automatically generate a post-match Stockfish coaching insight in the background
+  // on the dedicated eval worker whenever a match finishes, then pulse the Coach Tip HUD indicator.
+  useEffect(() => {
+    const finished = config.lastRecordedMatch;
+    if (!finished || !finished.id || (finished.uciMoves?.length ?? 0) < 2) {
+      return;
+    }
+    if (autoAnalyzedMatchIdRef.current === finished.id) {
+      return;
+    }
+    autoAnalyzedMatchIdRef.current = finished.id;
+
+    if (bgAnalysisAbortRef.current) {
+      bgAnalysisAbortRef.current.abort();
+      bgAnalysisAbortRef.current = null;
+    }
+
+    const matchId = finished.id;
+    const expectedUserId = getActiveUserId();
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled || getActiveUserId() !== expectedUserId) return;
+      const latestRecord = loadMatchHistory().find((m) => m.id === matchId);
+      if (!latestRecord || (latestRecord.uciMoves?.length ?? 0) < 2) return;
+
+      if (latestRecord.analysis) {
+        const playerAccuracy =
+          latestRecord.playerColor === 'w'
+            ? latestRecord.analysis.whiteAccuracy
+            : latestRecord.analysis.blackAccuracy;
+        const viewingNow =
+          historyModalOpenRef.current && historySelectedIdRef.current === matchId;
+        if (!viewingNow) writeUnseenCoachTipId(matchId);
+        setCoachTip({ matchId, playerAccuracy, unseen: !viewingNow });
+        return;
+      }
+
+      const controller = new AbortController();
+      bgAnalysisAbortRef.current = controller;
+
+      analyzeMatchWithStockfish(latestRecord, undefined, {
+        useEvalWorker: true,
+        depth: 8,
+        movetimeMs: 80,
+        signal: controller.signal,
+      })
+        .then((result) => {
+          if (cancelled || controller.signal.aborted || getActiveUserId() !== expectedUserId) {
+            return;
+          }
+          const stillExists = loadMatchHistory().some((m) => m.id === matchId);
+          if (!stillExists) return;
+          updateMatchAnalysis(matchId, result);
+          setMatches(loadMatchHistory());
+          const playerAccuracy =
+            latestRecord.playerColor === 'w'
+              ? result.whiteAccuracy
+              : result.blackAccuracy;
+          const viewingNow =
+            historyModalOpenRef.current && historySelectedIdRef.current === matchId;
+          if (!viewingNow) {
+            writeUnseenCoachTipId(matchId);
+          }
+          setCoachTip({
+            matchId,
+            playerAccuracy,
+            unseen: !viewingNow,
+          });
+        })
+        .catch(() => {
+          // Silently ignore aborted or interrupted background analysis
+        })
+        .finally(() => {
+          if (bgAnalysisAbortRef.current === controller) {
+            bgAnalysisAbortRef.current = null;
+          }
+        });
+    }, 900);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [config.lastRecordedMatch?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (bgAnalysisAbortRef.current) {
+        bgAnalysisAbortRef.current.abort();
+        bgAnalysisAbortRef.current = null;
+      }
     };
   }, []);
 
@@ -368,16 +610,63 @@ export default function App() {
     }
   };
 
+  const markCoachTipSeen = useCallback((matchId: string) => {
+    if (readUnseenCoachTipId() === matchId) {
+      writeUnseenCoachTipId(null);
+    }
+    setCoachTip((prev) =>
+      prev && prev.matchId === matchId && prev.unseen ? { ...prev, unseen: false } : prev
+    );
+  }, []);
+
+  const handleAnalysisCompleted = useCallback(
+    (matchId: string, result: MatchAnalysisResult) => {
+      const target = loadMatchHistory().find((m) => m.id === matchId);
+      const playerAccuracy =
+        target?.playerColor === 'b' ? result.blackAccuracy : result.whiteAccuracy;
+      const viewingNow =
+        historyModalOpenRef.current && historySelectedIdRef.current === matchId;
+      if (!viewingNow) {
+        writeUnseenCoachTipId(matchId);
+      } else if (readUnseenCoachTipId() === matchId) {
+        writeUnseenCoachTipId(null);
+      }
+      setCoachTip({
+        matchId,
+        playerAccuracy,
+        unseen: !viewingNow,
+      });
+    },
+    []
+  );
+
   const openHistoryModal = (
     matchId: string | null = null,
     autoAnalyze = false,
     initialTab: HistoryModalTab = matchId ? 'analysis' : 'history'
   ) => {
+    if (autoAnalyze && bgAnalysisAbortRef.current) {
+      bgAnalysisAbortRef.current.abort();
+      bgAnalysisAbortRef.current = null;
+    }
+    if (matchId && initialTab === 'analysis') {
+      markCoachTipSeen(matchId);
+    }
     refreshMatches();
     setHistorySelectedId(matchId);
     setHistoryAutoAnalyze(autoAnalyze);
     setHistoryInitialTab(initialTab);
     setHistoryModalOpen(true);
+  };
+
+  const handleOpenCoachTip = () => {
+    if (!coachTip) return;
+    markCoachTipSeen(coachTip.matchId);
+    setOpenMenu(null);
+    setMobileSheetOpen(false);
+    setDrawerOpen(false);
+    getEngineApi()?.dismissEndBanner?.();
+    openHistoryModal(coachTip.matchId, false, 'analysis');
   };
 
   const handleLaunchScheduleDay = (day: TrainingScheduleDay) => {
@@ -399,6 +688,18 @@ export default function App() {
         themeId: config.activeThemeId,
       });
     }
+  };
+
+  const handlePracticeFenIn3D = (fen: string, playerColor: 'w' | 'b', aiElo: number) => {
+    const api = getEngineApi();
+    setHistoryModalOpen(false);
+    setHistoryAutoAnalyze(false);
+    setWallCameFromHome(false);
+    if (!api) return;
+    if (aiElo) {
+      api.setAiElo?.(aiElo);
+    }
+    api.loadFenPosition?.(fen, playerColor, null);
   };
 
   const handleRequestHomeOrResign = () => {
@@ -449,6 +750,21 @@ export default function App() {
   const evalTone =
     evalState.cpWhite >= 75 ? 'white-lead' : evalState.cpWhite <= -75 ? 'black-lead' : 'even';
 
+  const coachTipTooltip = useMemo(() => {
+    if (!coachTip) return '';
+    const target = matches.find((m) => m.id === coachTip.matchId);
+    const headline =
+      target && target.analysis
+        ? ensureCoachingReport(target, target.analysis, locale).headlineVerdict
+        : '';
+    return t.coachTipTooltip(coachTip.playerAccuracy, headline, coachTip.unseen);
+  }, [coachTip, matches, locale, t]);
+
+  const hasCoachPlan = useMemo(
+    () => Boolean(loadSavedCoachReport()),
+    [account.authenticated, account.user?.id, account.user?.chessComUsername, coachSyncVersion]
+  );
+
   const cameraOptions = [
     { id: 'player', label: t.camPlayer },
     { id: 'top', label: t.camTop },
@@ -494,6 +810,7 @@ export default function App() {
             setWallCameFromHome(false);
             getEngineApi()?.startMatch?.(opts);
           }}
+          onPreviewPieceSet={(pieceSetId) => getEngineApi()?.setPieceSet?.(pieceSetId)}
           onPreviewTheme={(themeId) => getEngineApi()?.setPieceTheme?.(themeId)}
           onOpenHistory={() => openHistoryModal(null, false, 'history')}
           onOpenChessComCoach={() => openHistoryModal(null, false, 'chesscom')}
@@ -649,16 +966,49 @@ export default function App() {
           )}
         </div>
 
-        <button
-          type="button"
-          className={`hud-btn mobile-controls-trigger ${mobileSheetOpen ? 'active' : ''}`}
-          id="btn-mobile-controls"
-          aria-expanded={mobileSheetOpen}
-          aria-controls="hud-right"
-          onClick={() => setMobileSheetOpen((prev) => !prev)}
-        >
-          {mobileSheetOpen ? t.close : t.controls}
-        </button>
+        <div className="mobile-top-actions">
+          {coachTip && (
+            <button
+              type="button"
+              className={`hud-btn hud-coach-tip-btn mobile-coach-tip-trigger ${
+                coachTip.unseen ? 'has-new-insight' : ''
+              }`}
+              id="btn-mobile-coach-tip"
+              onClick={handleOpenCoachTip}
+              title={coachTipTooltip}
+              aria-label={coachTip.unseen ? t.coachTipNewAria : t.coachTipViewAria}
+            >
+              <svg
+                className="hud-coach-tip-icon"
+                viewBox="0 0 16 16"
+                width="13"
+                height="13"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M8 1.4L9.55 5.45L13.6 7L9.55 8.55L8 12.6L6.45 8.55L2.4 7L6.45 5.45L8 1.4Z"
+                  stroke="currentColor"
+                  strokeWidth="1.35"
+                  strokeLinejoin="round"
+                />
+                <circle cx="13" cy="12.5" r="1.2" fill="currentColor" />
+              </svg>
+              <span>{t.btnCoachTip}</span>
+              {coachTip.unseen && <span className="hud-coach-tip-dot" aria-hidden="true" />}
+            </button>
+          )}
+          <button
+            type="button"
+            className={`hud-btn mobile-controls-trigger ${mobileSheetOpen ? 'active' : ''}`}
+            id="btn-mobile-controls"
+            aria-expanded={mobileSheetOpen}
+            aria-controls="hud-right"
+            onClick={() => setMobileSheetOpen((prev) => !prev)}
+          >
+            {mobileSheetOpen ? t.close : t.controls}
+          </button>
+        </div>
 
         <div
           className={`mobile-sheet-backdrop ${mobileSheetOpen ? 'open' : ''}`}
@@ -702,8 +1052,40 @@ export default function App() {
             </button>
           </div>
 
-          {/* DESKTOP 4-ENTRY COMPACT ACTION BAR */}
+          {/* DESKTOP COMPACT ACTION BAR */}
           <div className="desktop-action-bar">
+            {coachTip && (
+              <button
+                type="button"
+                className={`hud-btn hud-coach-tip-btn ${
+                  coachTip.unseen ? 'has-new-insight' : ''
+                }`}
+                id="btn-hud-coach-tip"
+                onClick={handleOpenCoachTip}
+                title={coachTipTooltip}
+                aria-label={coachTip.unseen ? t.coachTipNewAria : t.coachTipViewAria}
+              >
+                <svg
+                  className="hud-coach-tip-icon"
+                  viewBox="0 0 16 16"
+                  width="14"
+                  height="14"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M8 1.4L9.55 5.45L13.6 7L9.55 8.55L8 12.6L6.45 8.55L2.4 7L6.45 5.45L8 1.4Z"
+                    stroke="currentColor"
+                    strokeWidth="1.35"
+                    strokeLinejoin="round"
+                  />
+                  <circle cx="13" cy="12.5" r="1.2" fill="currentColor" />
+                </svg>
+                <span>{t.btnCoachTip}</span>
+                {coachTip.unseen && <span className="hud-coach-tip-dot" aria-hidden="true" />}
+              </button>
+            )}
+
             {/* 1. AI Sanctum Drawer */}
             <button
               type="button"
@@ -958,6 +1340,34 @@ export default function App() {
 
           {/* MOBILE BOTTOM SHEET CONTROLS (<= 768px only) */}
           <div className="mobile-sheet-section-label">{t.secAiSanctum}</div>
+          {coachTip && (
+            <button
+              type="button"
+              className={`hud-btn hud-coach-tip-btn mobile-only-sheet-btn ${
+                coachTip.unseen ? 'has-new-insight' : ''
+              }`}
+              onClick={handleOpenCoachTip}
+            >
+              <svg
+                className="hud-coach-tip-icon"
+                viewBox="0 0 16 16"
+                width="14"
+                height="14"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M8 1.4L9.55 5.45L13.6 7L9.55 8.55L8 12.6L6.45 8.55L2.4 7L6.45 5.45L8 1.4Z"
+                  stroke="currentColor"
+                  strokeWidth="1.35"
+                  strokeLinejoin="round"
+                />
+                <circle cx="13" cy="12.5" r="1.2" fill="currentColor" />
+              </svg>
+              <span>{t.btnCoachTip}</span>
+              {coachTip.unseen && <span className="hud-coach-tip-dot" aria-hidden="true" />}
+            </button>
+          )}
           <button
             type="button"
             className="hud-btn primary mobile-only-sheet-btn"
@@ -1104,6 +1514,7 @@ export default function App() {
         onSelectTimeControl={(tcId) => getEngineApi()?.setTimeControl?.(tcId)}
         onLoadDrill={(drillId) => getEngineApi()?.loadEndgameDrill?.(drillId)}
         onResetStandard={() => getEngineApi()?.resetChessBoard?.(true, false)}
+        onSelectPieceSet={(pieceSetId) => getEngineApi()?.setPieceSet?.(pieceSetId)}
         onSelectTheme={(themeId) => getEngineApi()?.setPieceTheme?.(themeId)}
         onToggleAudio={(enabled) => getEngineApi()?.setAudioEnabled?.(enabled)}
         onChangeVolume={(vol) => getEngineApi()?.setAudioVolume?.(vol)}
@@ -1115,6 +1526,8 @@ export default function App() {
       <HistoryAnalysisModal
         open={historyModalOpen}
         locale={locale}
+        account={account}
+        coachSyncVersion={coachSyncVersion}
         matches={matches}
         initialSelectedMatchId={historySelectedId}
         initialTab={historyInitialTab}
@@ -1124,11 +1537,21 @@ export default function App() {
           setHistoryAutoAnalyze(false);
         }}
         onMatchesChanged={refreshMatches}
+        onCoachReportChanged={bumpCoachSync}
+        onAnalysisCompleted={handleAnalysisCompleted}
+        onViewMatchAnalysis={markCoachTipSeen}
         onClearHistory={() => {
+          if (bgAnalysisAbortRef.current) {
+            bgAnalysisAbortRef.current.abort();
+            bgAnalysisAbortRef.current = null;
+          }
+          writeUnseenCoachTipId(null);
+          setCoachTip(null);
           getEngineApi()?.clearAllMatchHistory?.();
           refreshMatches();
         }}
         onLaunchScheduleDay={handleLaunchScheduleDay}
+        onPracticeFenIn3D={handlePracticeFenIn3D}
         onApplyCoachAction={(actionType, payload) => {
           const api = getEngineApi();
           if (!api) return;
@@ -1151,10 +1574,11 @@ export default function App() {
         account={account}
         matchCount={matches.length}
         badgeCount={config.unlockedBadgeIds.length}
-        hasCoachPlan={Boolean(loadSavedCoachReport())}
+        hasCoachPlan={hasCoachPlan}
         onClose={() => setAuthModalOpen(false)}
         onAuthSuccess={handleAuthSuccess}
         onManualSync={handleManualSync}
+        onProfileUpdated={handleProfileUpdated}
         onLoggedOut={handleLoggedOut}
       />
 

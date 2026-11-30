@@ -19,7 +19,8 @@ interface AuthAccountModalProps {
   onClose: () => void;
   onAuthSuccess: (mode: 'login' | 'register') => Promise<void>;
   onManualSync: () => Promise<void>;
-  onLoggedOut: () => void;
+  onProfileUpdated?: (chessComUsername: string, coachReportCleared: boolean) => void;
+  onLoggedOut: (prevUserId: string | null) => void;
 }
 
 function formatAuthError(code: string, locale: Locale): string {
@@ -60,6 +61,7 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
   onClose,
   onAuthSuccess,
   onManualSync,
+  onProfileUpdated,
   onLoggedOut,
 }) => {
   const isEn = locale === 'en';
@@ -141,7 +143,9 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
     setInfoMsg(null);
     setBusy(true);
     try {
-      await updateCloudChessComUsername(profileChessCom.trim());
+      const updated = await updateCloudChessComUsername(profileChessCom.trim());
+      setProfileChessCom(updated.chessComUsername);
+      onProfileUpdated?.(updated.chessComUsername, updated.coachReportCleared);
       setInfoMsg(t.authProfileSaved);
     } catch (err: any) {
       const code = typeof err?.message === 'string' ? err.message : 'ERROR';
@@ -170,9 +174,14 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
   const handleLogout = async () => {
     if (busy) return;
     setBusy(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
     try {
-      await logoutCloudAccount();
-      onLoggedOut();
+      const prevUserId = await logoutCloudAccount();
+      setPassword('');
+      setProfileChessCom('');
+      setChessComId('');
+      onLoggedOut(prevUserId);
     } finally {
       setBusy(false);
     }
