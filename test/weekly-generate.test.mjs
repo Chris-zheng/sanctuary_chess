@@ -66,8 +66,42 @@ globalThis.fetch = async (input, init) => {
     if (llmMode === 'shape') return llmResponse(JSON.stringify({ headline: 'missing everything else' }));
     return llmResponse(JSON.stringify(goodReport));
   }
+  // chess.com, so the "import before generating" path can be exercised end to end.
+  if (typeof url === 'string' && url.startsWith('https://api.chess.com/')) {
+    chessComCalls.push(url);
+    const month = 'https://api.chess.com/pub/player/bindingsmoke/games/2026/11';
+    if (url.endsWith('/games/archives')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ archives: [month] }),
+        text: async () => JSON.stringify({ archives: [month] }),
+      };
+    }
+    const payload = {
+      games: [
+        {
+          url: 'https://www.chess.com/game/live/1',
+          uuid: 'bind-1',
+          time_class: 'rapid',
+          end_time: Math.floor((weekStart + 3_600_000) / 1000),
+          pgn: '[Event "Live Chess"]\n\n1. d4 d5',
+          white: { username: 'Rival', result: 'win', rating: 1480 },
+          black: { username: 'BindingSmoke', result: 'checkmated', rating: 1510 },
+        },
+      ],
+    };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => payload,
+      text: async () => JSON.stringify(payload),
+    };
+  }
   return realFetch(input, init);
 };
+
+const chessComCalls = [];
 
 let server;
 let baseUrl;
@@ -352,4 +386,23 @@ test('a week with both sources is stored as mixed', async () => {
 
   const stored = await d1.first('SELECT source FROM weekly_reports WHERE user_id = ?', [user.id]);
   assert.equal(stored.source, 'mixed');
+});
+
+test('binding a chess.com username imports games before the report is built', async () => {
+  const user = await registerUser();
+
+  const linked = await api('/api/user/profile', {
+    method: 'PATCH',
+    body: { chessComUsername: 'bindingsmoke' },
+    token: user.token,
+  });
+  assert.equal(linked.status, 200, JSON.stringify(linked.json));
+
+  chessComCalls.length = 0;
+  const res = await api('/api/user/weekly/generate', { method: 'POST', body: {}, token: user.token });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+
+  assert.ok(chessComCalls.length > 0, 'the generator pulled games from chess.com');
+  assert.equal(res.json.facts.totals.games, 1, 'the imported game is analysed');
+  assert.equal(res.json.facts.totals.losses, 1, 'player was black and got checkmated');
 });

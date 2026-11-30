@@ -249,6 +249,15 @@ export interface GenerateOptions {
   weekStart: number;
   timezone: string;
   locale: Locale;
+  /**
+   * Best-effort import hook, called once when the week contains no chess.com games.
+   *
+   * Without it a user who binds chess.com mid-week gets "no games played" until the
+   * weekly cron runs. It is called at most once per generation, and a failure is
+   * logged and ignored — a chess.com outage must not block a report that can still
+   * be written from site games.
+   */
+  ensureGames?: (fromMs: number, toMs: number) => Promise<void>;
 }
 
 export interface GenerateResult {
@@ -279,10 +288,24 @@ export async function generateWeeklyReport(options: GenerateOptions): Promise<Ge
   await store.markRun(userId, weekStart, 'analyzing');
 
   try {
-    const [games, siteMatches] = await Promise.all([
+    let [games, siteMatches] = await Promise.all([
       store.loadGames(userId, weekStart, weekStart + WEEK_MS),
       store.loadSiteMatches(userId, weekStart, weekStart + WEEK_MS),
     ]);
+
+    // Nothing imported for this week yet: try once to pull it in, then reload.
+    // Best effort only — an import failure must not turn into a failed report.
+    if (games.length === 0 && options.ensureGames) {
+      try {
+        await options.ensureGames(weekStart, weekStart + WEEK_MS);
+        games = await store.loadGames(userId, weekStart, weekStart + WEEK_MS);
+      } catch (err) {
+        console.error(
+          `[weekly-report] import before generation failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
     const facts = computeFacts(games, weekStart, options.timezone, siteMatches);
     const messages = buildReportMessages(facts, options.locale);
 

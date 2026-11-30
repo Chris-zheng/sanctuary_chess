@@ -658,6 +658,66 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
     }
   });
 
+  /**
+   * Imports the user's recent chess.com games.
+   *
+   * Shared by the sync endpoint and by report generation, which calls it when the
+   * requested week has no imported games yet — otherwise a user who binds
+   * chess.com mid-week would see "no games played" until the weekly cron runs.
+   */
+  async function ingestChessComForUser(
+    userId: string,
+    username: string
+  ): Promise<{ months: string[]; requests: number; fetched: number; inserted: number }> {
+    const stats = await d1.first<{ n: number; last: number | null }>(
+      `SELECT COUNT(*) AS n, MAX(end_time) AS last
+         FROM external_games
+        WHERE user_id = ? AND source = 'chesscom'`,
+      [userId]
+    );
+    const before = Number(stats?.n ?? 0);
+
+    const result = await fetchRecentGames(fetch, username, {
+      now: new Date(),
+      lastSyncedEndTimeMs: stats?.last ?? null,
+    });
+
+    const ingestedAt = Date.now();
+    for (const game of result.games) {
+      await d1.query(
+        `INSERT INTO external_games
+           (source, external_id, user_id, end_time, time_class, player_color, result,
+            player_rating, opponent_rating, pgn, ingested_at)
+         VALUES ('chesscom', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(source, external_id) DO NOTHING`,
+        [
+          game.externalId,
+          userId,
+          game.endTime,
+          game.timeClass,
+          game.playerColor,
+          game.result,
+          game.playerRating,
+          game.opponentRating,
+          game.pgn,
+          ingestedAt,
+        ]
+      );
+    }
+
+    const afterRow = await d1.first<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM external_games WHERE user_id = ? AND source = 'chesscom'`,
+      [userId]
+    );
+
+    return {
+      months: result.months,
+      requests: result.requestCount,
+      fetched: result.games.length,
+      inserted: Number(afterRow?.n ?? 0) - before,
+    };
+  }
+
   app.post('/api/user/chesscom/sync', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.authUser!;
@@ -671,56 +731,13 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
         return;
       }
 
-      const stats = await d1.first<{ n: number; last: number | null }>(
-        `SELECT COUNT(*) AS n, MAX(end_time) AS last
-           FROM external_games
-          WHERE user_id = ? AND source = 'chesscom'`,
-        [user.id]
-      );
-      const before = Number(stats?.n ?? 0);
-
-      const result = await fetchRecentGames(fetch, username, {
-        now: new Date(),
-        lastSyncedEndTimeMs: stats?.last ?? null,
-      });
-
-      const ingestedAt = Date.now();
-      for (const game of result.games) {
-        await d1.query(
-          `INSERT INTO external_games
-             (source, external_id, user_id, end_time, time_class, player_color, result,
-              player_rating, opponent_rating, pgn, ingested_at)
-           VALUES ('chesscom', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(source, external_id) DO NOTHING`,
-          [
-            game.externalId,
-            user.id,
-            game.endTime,
-            game.timeClass,
-            game.playerColor,
-            game.result,
-            game.playerRating,
-            game.opponentRating,
-            game.pgn,
-            ingestedAt,
-          ]
-        );
-      }
-
-      const afterRow = await d1.first<{ n: number }>(
-        `SELECT COUNT(*) AS n FROM external_games WHERE user_id = ? AND source = 'chesscom'`,
-        [user.id]
-      );
-      const inserted = Number(afterRow?.n ?? 0) - before;
+      const stats = await ingestChessComForUser(user.id, username);
 
       res.json({
         ok: true,
         username,
-        months: result.months,
-        requests: result.requestCount,
-        fetched: result.games.length,
-        inserted,
-        skipped: result.games.length - inserted,
+        ...stats,
+        skipped: stats.fetched - stats.inserted,
       });
     } catch (err) {
       if (err instanceof ChessComError) {
@@ -783,6 +800,14 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
         weekStart,
         timezone,
         locale,
+        // Pull chess.com games in when this week looks empty, so a user who binds
+        // mid-week does not have to wait for the cron to get a real report.
+        ensureGames: async () => {
+          const username = String(user.chessComUsername || '')
+            .trim()
+            .toLowerCase();
+          if (username) await ingestChessComForUser(user.id, username);
+        },
       });
 
       res.json({

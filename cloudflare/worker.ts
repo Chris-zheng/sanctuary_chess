@@ -1174,6 +1174,14 @@ export default {
           weekStart,
           timezone,
           locale,
+          // Pull chess.com games in when this week looks empty, so a user who binds
+          // mid-week does not have to wait for the cron to get a real report.
+          ensureGames: async () => {
+            const username = String(authUser.chessComUsername || '')
+              .trim()
+              .toLowerCase();
+            if (username) await ingestChessComGames(env, authUser.id, username);
+          },
         });
 
         return jsonResp({

@@ -39,6 +39,7 @@ import {
   pushBadgesToCloud,
   pushCoachReportToCloud,
   pushMatchesToCloud,
+  syncChessComFromServer,
   subscribeCloudAccount,
 } from './data/cloudAccount';
 import { PieceBadgeMode, getStoredBadgeMode } from './vfx/pieceReadability';
@@ -348,6 +349,14 @@ export default function App() {
   );
 
   const handleManualSync = useCallback(async () => {
+    // Import from chess.com first: the server copy is what the weekly report reads,
+    // and pushing local records before importing would sync a stale history.
+    try {
+      await syncChessComFromServer();
+    } catch {
+      // No linked username, or chess.com is unreachable: still sync local records.
+    }
+
     const localMatches = loadMatchHistory();
     const localBadges = loadUnlockedBadges();
     const localReport = loadSavedCoachReport();
@@ -364,8 +373,16 @@ export default function App() {
       }
       clearChessComSessionCache();
       setCoachSyncVersion((v) => v + 1);
+
+      // Binding a username should start pulling games immediately; otherwise the
+      // weekly report stays empty until the Monday cron runs.
+      if (!coachReportCleared) {
+        void syncChessComFromServer()
+          .then(() => hydrateFromCloud())
+          .catch(() => {});
+      }
     },
-    []
+    [hydrateFromCloud]
   );
 
   const handleLoggedOut = useCallback((prevUserId: string | null) => {

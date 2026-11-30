@@ -327,3 +327,20 @@ export async function resetPassword(token: string, password: string): Promise<vo
     body: JSON.stringify({ token, password }),
   });
 }
+
+/**
+ * Asks the server to import the linked chess.com account.
+ *
+ * The weekly report reads the server's copy (`external_games`), which the cron
+ * otherwise only refreshes once a week — so binding a username or pressing "sync
+ * now" must call this, not just push local records.
+ */
+export async function syncChessComFromServer(): Promise<{
+  months: string[];
+  requests: number;
+  fetched: number;
+  inserted: number;
+  skipped: number;
+}> {
+  return apiFetch('/api/user/chesscom/sync', { method: 'POST' });
+}
