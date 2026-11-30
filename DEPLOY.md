@@ -115,11 +115,42 @@ npm run worker:deploy
 ```
 
 预期：`Total Upload` 约 50–60 KiB（静态资源单独计），bindings 列表包含
-`env.DB`、`env.ASSETS`、两个 rate limiter、四个 `[vars]`。记下输出的 URL：
+`env.DB`、`env.ASSETS`、两个 rate limiter、四个 `[vars]`，以及一条自定义域路由：
 
 ```
-https://wizard-chess-sanctum.<你的子域>.workers.dev
+Deployed wizard-chess-sanctum triggers
+  https://chess.survivalos.app (custom domain)
 ```
+
+**4.1 自定义域名（首次部署需要确认）**
+
+`wrangler.toml` 已经配好：
+
+```toml
+[[routes]]
+pattern = "chess.survivalos.app"
+custom_domain = true
+```
+
+前提与检查：
+
+- `survivalos.app` 这个 zone 必须和 Worker **在同一个 Cloudflare 账号**下（当前 NS 已指向
+  Cloudflare，域名侧无需再改）。
+- 部署后 Cloudflare 会自动创建 DNS 记录并签发证书，通常几分钟内生效。
+- 校验：
+
+  ```bash
+  dig +short chess.survivalos.app
+  # 应返回 Cloudflare 的 104.x / 172.x / 2606:4700:: 之一
+  curl -sI https://chess.survivalos.app/api/auth/me
+  ```
+
+- 若报 `522` / `1016` 或证书未签发：到控制台确认 zone 状态为 Active、Universal SSL 已启用。
+- 确认自定义域可用后，可以把 `workers_dev = false` 加到 `wrangler.toml` 并重新部署，只保留
+  自定义域（在此之前 workers.dev 地址可作为排查用的备用入口）。
+- 安全设置：SSL/TLS 用 **Full (strict)**、开启 Always Use HTTPS、Minimum TLS 1.2；
+  **暂时不要开 Bot Fight Mode**，它会挑战 `curl` 这类非浏览器请求，导致下面第 5 步全部失败。
+  HSTS 等全部验证通过后再开。
 
 ---
 
@@ -128,7 +159,7 @@ https://wizard-chess-sanctum.<你的子域>.workers.dev
 设一个变量方便复制：
 
 ```bash
-BASE=https://wizard-chess-sanctum.<你的子域>.workers.dev
+BASE=https://chess.survivalos.app
 ```
 
 **5.1 接口活着**
@@ -285,7 +316,8 @@ npx wrangler d1 time-travel info wizard-chess-db
 - [ ] `wrangler.toml` 的 `database_id` 已替换（不再是 `REPLACE_WITH_...`）
 - [ ] `npm run worker:d1:migrate` 成功，10 张表齐全
 - [ ] `LLM_API_KEY` 已写入（`npm run worker:secret:list` 可见）
-- [ ] `npm run worker:deploy` 成功，URL 可访问
+- [ ] `npm run worker:deploy` 成功
+- [ ] `chess.survivalos.app` 解析到 Cloudflare、证书有效（`curl -sI` 无证书错误）
 - [ ] 冒烟 6 项全部通过（含 429 限流）
 - [ ] 临时高频 cron 验证过线上执行，**并已改回每周**
 - [ ] 至少一个真实用户完成「绑定 chess.com → 同步 → 生成 → `/report` 可见」

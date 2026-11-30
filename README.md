@@ -1,8 +1,12 @@
-# Sanctuary Chess (`sanctuary_chess`)
+# SurvivalOS Wizard Chess (`sanctuary_chess`)
 
 A 3D wizard-chess application: a Gothic-cathedral board with sculpted stone pieces, cinematic
 captures, Stockfish-powered single-player AI, post-game analysis, and optional cloud-synced
 accounts.
+
+Production hostname: **https://chess.survivalos.app** (configured as a Worker custom domain in
+[`wrangler.toml`](wrangler.toml)). The repository is still named `sanctuary_chess`; the product name
+is SurvivalOS Wizard Chess.
 
 The long-term goal of this project is a **weekly coaching pipeline**: pull a player's recent
 chess.com games automatically, analyse them together with the games played here, and produce a

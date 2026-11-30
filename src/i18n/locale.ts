@@ -180,13 +180,13 @@ export function localizeOpeningName(opening: string | null, locale: Locale): str
 
 export const UI_TEXT = {
   zh: {
-    brand: '圣殿巫师象棋',
-    loaderTitle: '圣殿巫师象棋',
+    brand: 'SurvivalOS 巫师棋',
+    loaderTitle: 'SurvivalOS 巫师棋',
     loaderSub: '正在召唤哥特圣殿与石雕棋子...',
     // Home
-    homeEyebrow: '哥特穹顶 · 3D 巫师象棋',
-    homeTitle: '圣殿巫师象棋',
-    homeSubtitle: '在哥特穹顶圣殿与离线 Stockfish 引擎对弈，解锁专属圣殿徽章墙并复盘每一步胜负手。',
+    homeEyebrow: '3D 巫师棋 · 每周棋艺教练',
+    homeTitle: 'SurvivalOS 巫师棋',
+    homeSubtitle: '在哥特穹顶圣殿与离线 Stockfish 引擎对弈，再把每周 chess.com 对局汇成一份教练报告。',
     sideLabel: '执子阵营',
     sideWhiteHint: '白方先行',
     sideBlackHint: '黑方后手反击',
@@ -443,14 +443,14 @@ export const UI_TEXT = {
     authSyncDone: '已与数据库完成双向同步。',
   },
   en: {
-    brand: 'Wizard Chess',
-    loaderTitle: 'Wizard Chess',
+    brand: 'SurvivalOS Chess',
+    loaderTitle: 'SurvivalOS Chess',
     loaderSub: 'Summoning Sanctum Architecture & Sculpted Pieces...',
     // Home
-    homeEyebrow: 'SANCTUM EDITION · 3D WIZARD CHESS',
-    homeTitle: 'Wizard Chess 3D',
+    homeEyebrow: '3D WIZARD CHESS · WEEKLY COACH',
+    homeTitle: 'SurvivalOS Wizard Chess',
     homeSubtitle:
-      'Play offline Stockfish inside a Gothic cathedral, earn Trophy Wall crests, and review every move with coaching.',
+      'Play offline Stockfish inside a Gothic cathedral, and get a weekly coaching report built from your chess.com games.',
     sideLabel: 'Your Side',
     sideWhiteHint: 'White moves first',
     sideBlackHint: 'Black counter-play',

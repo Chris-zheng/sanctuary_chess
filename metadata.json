@@ -1,6 +1,6 @@
 {
-  "name": "Remix Wizard Chess 3D",
-  "description": "Interactive 3D Gothic Cathedral Wizard Chess with sculpted stone pieces, cinematic melee captures, stone shatter physics, and single-player AI.",
+  "name": "SurvivalOS Wizard Chess",
+  "description": "3D Gothic-cathedral wizard chess with sculpted stone pieces and cinematic captures, plus a weekly coaching report built from your chess.com games.",
   "requestFramePermissions": [],
   "majorCapabilities": []
 }

@@ -237,7 +237,7 @@ export default function ReportPage() {
     <div className="report-page">
       <header className="report-header">
         <div>
-          <p className="report-eyebrow">圣殿巫师象棋</p>
+          <p className="report-eyebrow">SurvivalOS 巫师棋</p>
           <h1>每周教练报告</h1>
         </div>
         <div className="report-header-actions">

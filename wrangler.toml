@@ -7,6 +7,14 @@ directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 
+# Production hostname. With custom_domain = true, Cloudflare creates the DNS record
+# and the edge certificate automatically once the zone is in this account.
+# Keep workers.dev enabled until this hostname is verified, then you can set
+# workers_dev = false to leave only the custom domain reachable.
+[[routes]]
+pattern = "chess.survivalos.app"
+custom_domain = true
+
 # Bind your Cloudflare D1 database:
 # 1) npx wrangler d1 create wizard-chess-db
 # 2) Paste the returned database_id below
