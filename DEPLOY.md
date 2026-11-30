@@ -50,7 +50,7 @@ database_id = "8f2c1e40-..."
 npm run worker:d1:migrate
 ```
 
-预期：逐条 `executed successfully`（共 10 张表 + 索引）。
+预期：逐条 `executed successfully`（共 13 张表 + 索引）。
 
 校验表是否建全：
 
@@ -58,16 +58,23 @@ npm run worker:d1:migrate
 npm run worker:d1:query -- "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
 ```
 
-应包含这 10 张表：
+应包含这 13 张表：
 
 ```
-coach_reports  external_games  match_records  sessions  unlocked_badges
-user_preferences  users  weekly_plan_items  weekly_reports  weekly_runs
+coach_reports  external_games  match_records  password_reset_tokens  rate_limit_counters
+schema_migrations  sessions  unlocked_badges  user_preferences  users
+weekly_plan_items  weekly_reports  weekly_runs
 ```
 
-> schema 用的是 `CREATE TABLE IF NOT EXISTS`，**不会给已有表加列**。若这个库之前跑过旧版本，
-> `user_preferences.locale` 这类新列不会自动出现；读取代码已做了 `SELECT *` + 默认值兜底，
-> 但需要写入新列时要手动 `ALTER TABLE`。
+> schema 用的是 `CREATE TABLE IF NOT EXISTS`，**不会给已有表加列**。改动已有表（`ALTER TABLE`
+> 在 SQLite 没有 `IF NOT EXISTS`）必须写成 `cloudflare/migrations/NNNN_xxx.sql`，然后用：
+>
+> ```bash
+> npm run worker:d1:migrate:delta        # 只跑没跑过的迁移，并记录到 schema_migrations
+> npm run worker:d1:migrate:delta -- --local    # 本地库
+> ```
+>
+> 规则见 `cloudflare/migrations/README.md`：一个文件一处改动、发布后不再修改、按文件名顺序执行一次。
 
 ---
 
@@ -110,7 +117,6 @@ npm run worker:secret:list
 > 没有 Key 时接口不会崩：生成接口返回 `503 LLM_NOT_CONFIGURED`，cron 只导入、不生成。
 
 ### 3.1 找回密码邮件（可选，但少了它就没有找回功能）
-
 找回密码通过 Resend 发送（`shared/email.ts` 里只有一次 HTTP 调用，换供应商改这里即可）：
 
 ```bash
@@ -345,7 +351,6 @@ npx wrangler d1 time-travel info wizard-chess-db
 ---
 
 ## 10. 上线检查清单
-
 - [ ] `npm run lint && npm test && npm run build` 全绿
 - [ ] `wrangler.toml` 的 `database_id` 已替换（不再是 `REPLACE_WITH_...`）
 - [ ] `npm run worker:d1:migrate` 成功，10 张表齐全
@@ -356,3 +361,28 @@ npx wrangler d1 time-travel info wizard-chess-db
 - [ ] 临时高频 cron 验证过线上执行，**并已改回每周**
 - [ ] 至少一个真实用户完成「绑定 chess.com → 同步 → 生成 → `/report` 可见」
 - [ ] 记录了回滚命令和当前部署 id
+
+---
+
+## 11. 保护 main 分支（防止 CI 红了还合进去）
+
+出现过一次：`01b689f` 在 CI 失败（依赖安装那步）的状态下直接进了 main，后面 4 个步骤全部跳过，
+等于 9000 多行改动没跑过类型检查和测试。
+
+仓库设置里打开保护即可（需要 admin 权限）：
+
+```bash
+gh api -X PATCH repos/Chris-zheng/sanctuary_chess/branches/main/protection \
+  -f "required_status_checks[strict]=true" \
+  -f "required_status_checks[contexts][]=verify (ubuntu-latest)" \
+  -f "required_status_checks[contexts][]=verify (windows-latest)" \
+  -f "enforce_admins=true" \
+  -F "required_pull_request_reviews=null" \
+  -F "restrictions=null"
+```
+
+或者在 GitHub 网页：Settings → Branches → Add rule → 勾选 "Require status checks to pass"
+并选中 `verify (ubuntu-latest)` / `verify (windows-latest)`。
+
+> 注意 `enforce_admins=true` 意味着**你自己**也不能直接推 main 了，需要走 PR。只想约束别人时把它设成 false。
+> 单人小项目也可以不设保护，但要养成推送后看一眼 Actions 的习惯——这次的失败就是这么发现的。
