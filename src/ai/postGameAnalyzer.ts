@@ -176,9 +176,18 @@ function cpToWinPct(cpFromSide: number): number {
   return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * clamped)) - 1);
 }
 
-function moveAccuracyFromLoss(winLossPct: number, playedEngineTop = false): number {
-  if (playedEngineTop) return 100;
-  return Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * winLossPct) - 3.1669));
+/**
+ * Per-move accuracy, using lichess's published curve
+ * (`AccuracyPercent.fromWinPercents`): 103.1668100711649 * exp(-0.04354415386753951 *
+ * winDiff) - 3.166924740191411, plus their +1 "uncertainty bonus" for imperfect
+ * analysis. Without the +1 every move scored about a point below lichess for the
+ * same win-probability drop.
+ */
+export function moveAccuracyFromLoss(winLossPct: number, playedEngineTop = false): number {
+  if (playedEngineTop || winLossPct <= 0) return 100;
+  const raw =
+    103.1668100711649 * Math.exp(-0.04354415386753951 * winLossPct) - 3.166924740191411;
+  return Math.max(0, Math.min(100, raw + 1));
 }
 
 /**

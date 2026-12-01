@@ -303,3 +303,16 @@ test("the classification boundaries sit at 2 / 5 / 10 / 20", () => {
   assert.equal(classifyWinLoss(19.9), "mistake");
   assert.equal(classifyWinLoss(20.1), "blunder");
 });
+
+// ---------------------------------------------------------------------------
+// Accuracy uses lichess's published curve, including its +1 uncertainty bonus.
+// ---------------------------------------------------------------------------
+const { moveAccuracyFromLoss } = await import("../src/ai/postGameAnalyzer.ts");
+
+test("per-move accuracy follows lichess's curve", () => {
+  assert.equal(moveAccuracyFromLoss(0), 100);
+  assert.ok(Math.abs(moveAccuracyFromLoss(10) - 64.58) < 0.02, "win-chance drop of 10 points");
+  assert.ok(Math.abs(moveAccuracyFromLoss(20) - 41.02) < 0.02);
+  assert.equal(moveAccuracyFromLoss(100), 0, "a total collapse floors at zero");
+  assert.equal(moveAccuracyFromLoss(45, true), 100, "the engine's own move is 100 by definition");
+});
