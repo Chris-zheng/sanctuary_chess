@@ -658,6 +658,131 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
     }
   });
 
+  function isValidIanaTimezone(tz: string): boolean {
+    if (!tz || tz.length > 64) return false;
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: tz });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  app.get('/api/user/preferences', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.authUser!;
+      const row = await d1.first<{
+        timezone?: string;
+        locale?: string;
+        weekly_report_enabled?: number;
+        training_days_per_week?: number;
+        updated_at?: number;
+      }>('SELECT * FROM user_preferences WHERE user_id = ?', [user.id]);
+
+      res.json({
+        timezone: typeof row?.timezone === 'string' && row.timezone ? row.timezone : 'Asia/Shanghai',
+        locale: row?.locale === 'en' ? 'en' : 'zh',
+        weeklyReportEnabled: row?.weekly_report_enabled === undefined ? true : Number(row.weekly_report_enabled) !== 0,
+        trainingDaysPerWeek:
+          row?.training_days_per_week !== undefined
+            ? Math.max(1, Math.min(7, Math.trunc(Number(row.training_days_per_week)) || 3))
+            : 3,
+        updatedAt: row?.updated_at ? Number(row.updated_at) : null,
+      });
+    } catch {
+      res.status(500).json({ error: 'PREFERENCES_FETCH_FAILED' });
+    }
+  });
+
+  app.patch('/api/user/preferences', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.authUser!;
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        timezone?: unknown;
+        locale?: unknown;
+        weeklyReportEnabled?: unknown;
+        trainingDaysPerWeek?: unknown;
+      };
+
+      const existing = await d1.first<{
+        timezone?: string;
+        locale?: string;
+        weekly_report_enabled?: number;
+        training_days_per_week?: number;
+      }>('SELECT * FROM user_preferences WHERE user_id = ?', [user.id]);
+
+      let timezone =
+        typeof existing?.timezone === 'string' && existing.timezone ? existing.timezone : 'Asia/Shanghai';
+      if (body.timezone !== undefined) {
+        const tz = String(body.timezone || '').trim();
+        if (!isValidIanaTimezone(tz)) {
+          res.status(400).json({ error: 'INVALID_TIMEZONE' });
+          return;
+        }
+        timezone = tz;
+      }
+
+      let locale: Locale = existing?.locale === 'en' ? 'en' : 'zh';
+      if (body.locale !== undefined) {
+        const loc = String(body.locale || '').trim().toLowerCase();
+        if (loc !== 'zh' && loc !== 'en') {
+          res.status(400).json({ error: 'INVALID_LOCALE' });
+          return;
+        }
+        locale = loc;
+      }
+
+      let weeklyReportEnabled =
+        existing?.weekly_report_enabled === undefined
+          ? true
+          : Number(existing.weekly_report_enabled) !== 0;
+      if (body.weeklyReportEnabled !== undefined) {
+        if (typeof body.weeklyReportEnabled !== 'boolean') {
+          res.status(400).json({ error: 'INVALID_WEEKLY_FLAG' });
+          return;
+        }
+        weeklyReportEnabled = body.weeklyReportEnabled;
+      }
+
+      let trainingDaysPerWeek =
+        existing?.training_days_per_week !== undefined
+          ? Math.max(1, Math.min(7, Math.trunc(Number(existing.training_days_per_week)) || 3))
+          : 3;
+      if (body.trainingDaysPerWeek !== undefined) {
+        const days = Number(body.trainingDaysPerWeek);
+        if (!Number.isInteger(days) || days < 1 || days > 7) {
+          res.status(400).json({ error: 'INVALID_TRAINING_DAYS' });
+          return;
+        }
+        trainingDaysPerWeek = days;
+      }
+
+      const now = Date.now();
+      await d1.query(
+        `INSERT INTO user_preferences (user_id, timezone, locale, weekly_report_enabled, training_days_per_week, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           timezone = excluded.timezone,
+           locale = excluded.locale,
+           weekly_report_enabled = excluded.weekly_report_enabled,
+           training_days_per_week = excluded.training_days_per_week,
+           updated_at = excluded.updated_at`,
+        [user.id, timezone, locale, weeklyReportEnabled ? 1 : 0, trainingDaysPerWeek, now]
+      );
+
+      res.json({
+        ok: true,
+        timezone,
+        locale,
+        weeklyReportEnabled,
+        trainingDaysPerWeek,
+        updatedAt: now,
+      });
+    } catch {
+      res.status(500).json({ error: 'PREFERENCES_UPDATE_FAILED' });
+    }
+  });
+
   /**
    * Imports the user's recent chess.com games.
    *

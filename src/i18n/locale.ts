@@ -251,6 +251,9 @@ export const UI_TEXT = {
     startMatch: '进入圣殿开局',
     historyBtn: '对战记录与复盘',
     trophyBtn: '圣殿徽章墙',
+    weeklyReportBtn: '每周 AI 周报',
+    weeklyReportShort: 'AI 周报',
+    exportPgnBtn: '导出棋谱 (PGN)',
     // HUD
     showUi: '显示界面',
     hideUi: '隐藏界面 [H]',
@@ -319,6 +322,15 @@ export const UI_TEXT = {
     chessComMinUnit: '分钟',
     chessComEmptyHint:
       '输入你的 Chess.com 用户名，系统将自动读取公开的近 30 天棋局，即时分析胜率/开局漏洞/超时习惯，并生成可直接在本圣殿一键开练的 7 天专属训练日程。',
+    weeklyBridgeTitle: '每周 AI 教练周报 & 棋谱归档',
+    weeklyBridgeSignedOut:
+      '登录后即可联动你的 Chess.com 与站内对局，每周生成结构化 AI 周报、打卡计划与 PGN 棋谱导出。',
+    weeklyBridgeEmpty: '尚未生成 AI 周报 · 前往周报中心生成上一周报告或下载 PGN',
+    weeklyBridgeLatest: (count: number, headline: string) =>
+      `已归档 ${count} 份周报 · 最新：${headline || '每周棋艺复盘'}`,
+    weeklyBridgeOpenBtn: '进入周报中心 →',
+    weeklySyncServerDone: (inserted: number) =>
+      inserted > 0 ? `已向周报库同步 ${inserted} 盘新对局` : '周报库已是最新',
     evalLabel: '局势',
     evalEqual: '均势',
     badgeMenuTitle: '头顶棋子浮标',
@@ -366,6 +378,8 @@ export const UI_TEXT = {
     drawerBackStandard: '返回标准开局',
     drawerAudioVfx: '音效与魔法特效',
     drawerSoundLabel: '走子与击杀音效',
+    drawerSoundHint: '按材质主题与棋子类型实时立体声合成',
+    drawerAmbienceLabel: '圣殿环境氛围音',
     drawerVolume: '音量',
     drawerVfxLabel: '魔法符文与粒子特效',
     stateOn: '已开启',
@@ -534,6 +548,15 @@ export const UI_TEXT = {
     authRegisterDone: '注册成功，当前设备上的本地记录已备份至数据库。',
     authProfileSaved: '已更新绑定的 Chess.com 用户名。',
     authSyncDone: '已与数据库完成双向同步。',
+    authOpenReportBtn: '查看 AI 周报',
+    prefsSectionTitle: '每周 AI 周报偏好',
+    prefsAutoWeekly: '每周自动生成周报',
+    prefsTimezone: '所在时区',
+    prefsLocale: '周报语言',
+    prefsTrainingDays: '每周训练天数',
+    prefsDaysUnit: (n: number) => `${n} 天 / 周`,
+    prefsSaveBtn: '保存偏好',
+    prefsSavedMsg: '已保存每周报告偏好设置。',
   },
   en: {
     brand: 'SurvivalOS Chess',
@@ -561,6 +584,9 @@ export const UI_TEXT = {
     startMatch: 'Enter Sanctum',
     historyBtn: 'Match History & Review',
     trophyBtn: 'Trophy Wall',
+    weeklyReportBtn: 'Weekly AI Report',
+    weeklyReportShort: 'AI Report',
+    exportPgnBtn: 'Export PGN',
     // HUD
     showUi: 'Show UI',
     hideUi: 'Hide UI [H]',
@@ -629,6 +655,15 @@ export const UI_TEXT = {
     chessComMinUnit: 'min',
     chessComEmptyHint:
       'Enter your Chess.com username to download your last 30 days of public games, diagnose opening/tactical/clock leaks, and generate a playable 7-day training plan inside this 3D Sanctum.',
+    weeklyBridgeTitle: 'Weekly AI Coaching Report & PGN Archive',
+    weeklyBridgeSignedOut:
+      'Sign in to connect your Chess.com and Sanctum matches for automated weekly AI coaching reports, checklists, and PGN exports.',
+    weeklyBridgeEmpty: 'No weekly report yet · Open the Weekly Report center to generate last week’s review or download PGN',
+    weeklyBridgeLatest: (count: number, headline: string) =>
+      `${count} weekly report${count === 1 ? '' : 's'} · Latest: ${headline || 'Weekly Coaching Review'}`,
+    weeklyBridgeOpenBtn: 'Open Weekly Reports →',
+    weeklySyncServerDone: (inserted: number) =>
+      inserted > 0 ? `Synced ${inserted} new games to weekly archive` : 'Weekly archive already up to date',
     evalLabel: 'Eval',
     evalEqual: 'Equal',
     badgeMenuTitle: 'Floating Piece Badge',
@@ -677,6 +712,8 @@ export const UI_TEXT = {
     drawerBackStandard: 'Back to Standard Game',
     drawerAudioVfx: 'Audio & Magic VFX',
     drawerSoundLabel: 'Move & Capture SFX',
+    drawerSoundHint: 'Spatial piece- & material-aware synthesis',
+    drawerAmbienceLabel: 'Cathedral Ambience',
     drawerVolume: 'Volume',
     drawerVfxLabel: 'Runes & Particle Effects',
     stateOn: 'On',
@@ -848,5 +885,14 @@ export const UI_TEXT = {
     authRegisterDone: 'Account created and local records backed up to the database.',
     authProfileSaved: 'Linked Chess.com username updated.',
     authSyncDone: 'Database sync complete.',
+    authOpenReportBtn: 'Open AI Report',
+    prefsSectionTitle: 'Weekly Report Preferences',
+    prefsAutoWeekly: 'Auto-generate weekly report',
+    prefsTimezone: 'Timezone',
+    prefsLocale: 'Report Language',
+    prefsTrainingDays: 'Training Days / Week',
+    prefsDaysUnit: (n: number) => `${n} days / wk`,
+    prefsSaveBtn: 'Save Preferences',
+    prefsSavedMsg: 'Weekly report preferences saved.',
   },
 } as const;

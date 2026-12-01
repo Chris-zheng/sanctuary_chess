@@ -1,13 +1,40 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   type CloudAccountState,
+  fetchCloudPreferences,
   loginCloudAccount,
-  requestPasswordReset,
   logoutCloudAccount,
   registerCloudAccount,
+  requestPasswordReset,
   updateCloudChessComUsername,
+  updateCloudPreferences,
 } from '../data/cloudAccount';
 import { type Locale, UI_TEXT } from '../i18n/locale';
+
+const COMMON_TIMEZONES = [
+  'Asia/Shanghai',
+  'Asia/Hong_Kong',
+  'Asia/Taipei',
+  'Asia/Tokyo',
+  'Asia/Seoul',
+  'Asia/Singapore',
+  'America/Los_Angeles',
+  'America/New_York',
+  'America/Chicago',
+  'Europe/London',
+  'Europe/Berlin',
+  'Europe/Paris',
+  'Australia/Sydney',
+  'UTC',
+];
+
+function getBrowserTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
+  } catch {
+    return 'Asia/Shanghai';
+  }
+}
 
 interface AuthAccountModalProps {
   open: boolean;
@@ -44,6 +71,8 @@ function formatAuthError(code: string, locale: Locale): string {
       return isEn
         ? 'Chess.com username must be 3–25 letters, numbers, _ or -.'
         : 'Chess.com 用户名需为 3–25 位字母、数字、下划线或连字符。';
+    case 'INVALID_TIMEZONE':
+      return isEn ? 'Please select a valid timezone.' : '请选择有效的时区。';
     default:
       return isEn
         ? `Request failed (${code}). Please try again.`
@@ -74,9 +103,22 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
   const [password, setPassword] = useState('');
   const [chessComId, setChessComId] = useState('');
   const [profileChessCom, setProfileChessCom] = useState('');
+  const [prefTimezone, setPrefTimezone] = useState<string>(() => getBrowserTimezone());
+  const [prefLocale, setPrefLocale] = useState<'zh' | 'en'>(locale);
+  const [prefWeeklyEnabled, setPrefWeeklyEnabled] = useState<boolean>(true);
+  const [prefTrainingDays, setPrefTrainingDays] = useState<number>(3);
+  const [prefsLoaded, setPrefsLoaded] = useState<boolean>(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  const timezoneOptions = useMemo(() => {
+    const set = new Set<string>(COMMON_TIMEZONES);
+    const browserTz = getBrowserTimezone();
+    if (browserTz) set.add(browserTz);
+    if (prefTimezone) set.add(prefTimezone);
+    return Array.from(set);
+  }, [prefTimezone]);
 
   useEffect(() => {
     if (open) {
@@ -85,6 +127,29 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
       setProfileChessCom(account.user?.chessComUsername || '');
     }
   }, [open, account.user?.chessComUsername]);
+
+  useEffect(() => {
+    if (!open || !account.authenticated || !account.user) {
+      setPrefsLoaded(false);
+      return;
+    }
+    let cancelled = false;
+    fetchCloudPreferences()
+      .then((prefs) => {
+        if (cancelled) return;
+        setPrefTimezone(prefs.timezone || getBrowserTimezone());
+        setPrefLocale(prefs.locale === 'en' ? 'en' : 'zh');
+        setPrefWeeklyEnabled(prefs.weeklyReportEnabled);
+        setPrefTrainingDays(prefs.trainingDaysPerWeek || 3);
+        setPrefsLoaded(true);
+      })
+      .catch(() => {
+        if (!cancelled) setPrefsLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, account.authenticated, account.user?.id]);
 
   if (!open) return null;
 
@@ -147,6 +212,31 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
       setProfileChessCom(updated.chessComUsername);
       onProfileUpdated?.(updated.chessComUsername, updated.coachReportCleared);
       setInfoMsg(t.authProfileSaved);
+    } catch (err: any) {
+      const code = typeof err?.message === 'string' ? err.message : 'ERROR';
+      setErrorMsg(formatAuthError(code, locale));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSavePreferences = async () => {
+    if (busy) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setBusy(true);
+    try {
+      const saved = await updateCloudPreferences({
+        timezone: prefTimezone,
+        locale: prefLocale,
+        weeklyReportEnabled: prefWeeklyEnabled,
+        trainingDaysPerWeek: prefTrainingDays,
+      });
+      setPrefTimezone(saved.timezone);
+      setPrefLocale(saved.locale);
+      setPrefWeeklyEnabled(saved.weeklyReportEnabled);
+      setPrefTrainingDays(saved.trainingDaysPerWeek);
+      setInfoMsg(t.prefsSavedMsg);
     } catch (err: any) {
       const code = typeof err?.message === 'string' ? err.message : 'ERROR';
       setErrorMsg(formatAuthError(code, locale));
@@ -224,6 +314,9 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
                   <div className="auth-user-name">{account.user.username}</div>
                   <div className="auth-user-email">{account.user.email}</div>
                 </div>
+                <a href="/report" className="hud-btn primary auth-report-link">
+                  {t.authOpenReportBtn}
+                </a>
               </div>
 
               <div className="auth-stats-grid">
@@ -262,6 +355,79 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
                     disabled={busy}
                   >
                     {t.authSaveBtn}
+                  </button>
+                </div>
+              </div>
+
+              <div className="auth-prefs-section">
+                <div className="auth-prefs-head">
+                  <span className="auth-label">{t.prefsSectionTitle}</span>
+                  <button
+                    type="button"
+                    className={`sanctum-switch ${prefWeeklyEnabled ? 'on' : ''}`}
+                    onClick={() => setPrefWeeklyEnabled((prev) => !prev)}
+                    aria-pressed={prefWeeklyEnabled}
+                    disabled={busy || !prefsLoaded}
+                  >
+                    {prefWeeklyEnabled ? t.stateOn : t.stateOff}
+                  </button>
+                </div>
+
+                <div className="auth-prefs-grid">
+                  <label className="auth-field-group">
+                    <span className="auth-sub-label">{t.prefsTimezone}</span>
+                    <select
+                      className="sanctum-select"
+                      value={prefTimezone}
+                      onChange={(e) => setPrefTimezone(e.target.value)}
+                      disabled={busy || !prefsLoaded}
+                    >
+                      {timezoneOptions.map((tz) => (
+                        <option key={tz} value={tz}>
+                          {tz}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="auth-field-group">
+                    <span className="auth-sub-label">{t.prefsLocale}</span>
+                    <select
+                      className="sanctum-select"
+                      value={prefLocale}
+                      onChange={(e) => setPrefLocale(e.target.value === 'en' ? 'en' : 'zh')}
+                      disabled={busy || !prefsLoaded}
+                    >
+                      <option value="zh">中文</option>
+                      <option value="en">English</option>
+                    </select>
+                  </label>
+
+                  <label className="auth-field-group">
+                    <span className="auth-sub-label">{t.prefsTrainingDays}</span>
+                    <select
+                      className="sanctum-select"
+                      value={prefTrainingDays}
+                      onChange={(e) => setPrefTrainingDays(Number(e.target.value))}
+                      disabled={busy || !prefsLoaded}
+                    >
+                      {[2, 3, 4, 5, 6, 7].map((d) => (
+                        <option key={d} value={d}>
+                          {t.prefsDaysUnit(d)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="auth-prefs-actions">
+                  <button
+                    type="button"
+                    className="hud-btn"
+                    onClick={handleSavePreferences}
+                    disabled={busy || !prefsLoaded}
+                  >
+                    {t.prefsSaveBtn}
                   </button>
                 </div>
               </div>

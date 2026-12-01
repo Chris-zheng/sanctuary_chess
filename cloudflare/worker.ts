@@ -997,6 +997,116 @@ export default {
       return jsonResp({ ok: true, chessComUsername, coachReportCleared });
     }
 
+    if (url.pathname === '/api/user/preferences' && method === 'GET') {
+      const row = await env.DB.prepare('SELECT * FROM user_preferences WHERE user_id = ?')
+        .bind(authUser.id)
+        .first<{
+          timezone?: string;
+          locale?: string;
+          weekly_report_enabled?: number;
+          training_days_per_week?: number;
+          updated_at?: number;
+        }>();
+      return jsonResp({
+        timezone: typeof row?.timezone === 'string' && row.timezone ? row.timezone : 'Asia/Shanghai',
+        locale: row?.locale === 'en' ? 'en' : 'zh',
+        weeklyReportEnabled:
+          row?.weekly_report_enabled === undefined ? true : Number(row.weekly_report_enabled) !== 0,
+        trainingDaysPerWeek:
+          row?.training_days_per_week !== undefined
+            ? Math.max(1, Math.min(7, Math.trunc(Number(row.training_days_per_week)) || 3))
+            : 3,
+        updatedAt: row?.updated_at ? Number(row.updated_at) : null,
+      });
+    }
+
+    if (url.pathname === '/api/user/preferences' && method === 'PATCH') {
+      const body = (await request.json().catch(() => null)) as {
+        timezone?: unknown;
+        locale?: unknown;
+        weeklyReportEnabled?: unknown;
+        trainingDaysPerWeek?: unknown;
+      } | null;
+
+      const existing = await env.DB.prepare('SELECT * FROM user_preferences WHERE user_id = ?')
+        .bind(authUser.id)
+        .first<{
+          timezone?: string;
+          locale?: string;
+          weekly_report_enabled?: number;
+          training_days_per_week?: number;
+        }>();
+
+      let timezone =
+        typeof existing?.timezone === 'string' && existing.timezone ? existing.timezone : 'Asia/Shanghai';
+      if (body?.timezone !== undefined) {
+        const tz = String(body.timezone || '').trim();
+        let tzValid = Boolean(tz && tz.length <= 64);
+        if (tzValid) {
+          try {
+            new Intl.DateTimeFormat('en-US', { timeZone: tz });
+          } catch {
+            tzValid = false;
+          }
+        }
+        if (!tzValid) return jsonResp({ error: 'INVALID_TIMEZONE' }, 400);
+        timezone = tz;
+      }
+
+      let locale: Locale = existing?.locale === 'en' ? 'en' : 'zh';
+      if (body?.locale !== undefined) {
+        const loc = String(body.locale || '').trim().toLowerCase();
+        if (loc !== 'zh' && loc !== 'en') return jsonResp({ error: 'INVALID_LOCALE' }, 400);
+        locale = loc;
+      }
+
+      let weeklyReportEnabled =
+        existing?.weekly_report_enabled === undefined
+          ? true
+          : Number(existing.weekly_report_enabled) !== 0;
+      if (body?.weeklyReportEnabled !== undefined) {
+        if (typeof body.weeklyReportEnabled !== 'boolean') {
+          return jsonResp({ error: 'INVALID_WEEKLY_FLAG' }, 400);
+        }
+        weeklyReportEnabled = body.weeklyReportEnabled;
+      }
+
+      let trainingDaysPerWeek =
+        existing?.training_days_per_week !== undefined
+          ? Math.max(1, Math.min(7, Math.trunc(Number(existing.training_days_per_week)) || 3))
+          : 3;
+      if (body?.trainingDaysPerWeek !== undefined) {
+        const days = Number(body.trainingDaysPerWeek);
+        if (!Number.isInteger(days) || days < 1 || days > 7) {
+          return jsonResp({ error: 'INVALID_TRAINING_DAYS' }, 400);
+        }
+        trainingDaysPerWeek = days;
+      }
+
+      const now = Date.now();
+      await env.DB.prepare(
+        `INSERT INTO user_preferences (user_id, timezone, locale, weekly_report_enabled, training_days_per_week, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           timezone = excluded.timezone,
+           locale = excluded.locale,
+           weekly_report_enabled = excluded.weekly_report_enabled,
+           training_days_per_week = excluded.training_days_per_week,
+           updated_at = excluded.updated_at`
+      )
+        .bind(authUser.id, timezone, locale, weeklyReportEnabled ? 1 : 0, trainingDaysPerWeek, now)
+        .run();
+
+      return jsonResp({
+        ok: true,
+        timezone,
+        locale,
+        weeklyReportEnabled,
+        trainingDaysPerWeek,
+        updatedAt: now,
+      });
+    }
+
     if (url.pathname === '/api/user/chesscom/sync' && method === 'POST') {
       const authUser = await getAuthenticatedUser(request, env);
       if (!authUser) return jsonResp({ error: 'UNAUTHORIZED' }, 401);

@@ -455,3 +455,55 @@ test('coach report binds to account chessComUsername and clears when profile swi
   assert.equal(afterSwitch.json.coachReport, null);
 });
 
+test('user preferences default, validate inputs, persist, and stay isolated per account', async () => {
+  const alice = await registerUser();
+  const bob = await registerUser();
+
+  const defaults = await api('/api/user/preferences', { token: alice.token });
+  assert.equal(defaults.status, 200);
+  assert.equal(defaults.json.timezone, 'Asia/Shanghai');
+  assert.equal(defaults.json.locale, 'zh');
+  assert.equal(defaults.json.weeklyReportEnabled, true);
+  assert.equal(defaults.json.trainingDaysPerWeek, 3);
+
+  const badTz = await api('/api/user/preferences', {
+    method: 'PATCH',
+    token: alice.token,
+    body: { timezone: 'Mars/Olympus' },
+  });
+  assert.equal(badTz.status, 400);
+  assert.equal(badTz.json.error, 'INVALID_TIMEZONE');
+
+  const badDays = await api('/api/user/preferences', {
+    method: 'PATCH',
+    token: alice.token,
+    body: { trainingDaysPerWeek: 9 },
+  });
+  assert.equal(badDays.status, 400);
+  assert.equal(badDays.json.error, 'INVALID_TRAINING_DAYS');
+
+  const updated = await api('/api/user/preferences', {
+    method: 'PATCH',
+    token: alice.token,
+    body: {
+      timezone: 'America/Los_Angeles',
+      locale: 'en',
+      weeklyReportEnabled: false,
+      trainingDaysPerWeek: 5,
+    },
+  });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.json.timezone, 'America/Los_Angeles');
+  assert.equal(updated.json.locale, 'en');
+  assert.equal(updated.json.weeklyReportEnabled, false);
+  assert.equal(updated.json.trainingDaysPerWeek, 5);
+
+  const bobPrefs = await api('/api/user/preferences', { token: bob.token });
+  assert.equal(bobPrefs.status, 200);
+  assert.equal(bobPrefs.json.timezone, 'Asia/Shanghai');
+  assert.equal(bobPrefs.json.locale, 'zh');
+  assert.equal(bobPrefs.json.weeklyReportEnabled, true);
+  assert.equal(bobPrefs.json.trainingDaysPerWeek, 3);
+});
+
+

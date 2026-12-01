@@ -646,6 +646,16 @@ export const HistoryAnalysisModal: React.FC<HistoryAnalysisModalProps> = ({
                   })}
                 </div>
                 <div className="history-footer-bar">
+                  <div className="history-footer-links">
+                    <a href="/report" className="hud-btn">
+                      {t.weeklyReportBtn}
+                    </a>
+                    {account.authenticated && (
+                      <a href="/api/user/matches/pgn" download className="hud-btn">
+                        {t.exportPgnBtn}
+                      </a>
+                    )}
+                  </div>
                   {confirmClear ? (
                     <div className="history-confirm-clear">
                       <span>{t.confirmClearText}</span>

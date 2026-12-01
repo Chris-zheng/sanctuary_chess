@@ -2136,6 +2136,7 @@ export function initWizardChess() {
         activePieceSetId,
         activeThemeId,
         audioEnabled: wizardAudio.isEnabled(),
+        audioAmbienceEnabled: wizardAudio.isAmbienceEnabled(),
         audioVolume: wizardAudio.getVolume(),
         vfxEnabled: magicVfx.isEnabled(),
         detectedOpening,
@@ -2380,6 +2381,7 @@ export function initWizardChess() {
       }
 
       opponentFigure.applyTheme(theme);
+      wizardAudio.setTheme(activeThemeId);
       renderer.shadowMap.needsUpdate = true;
       notifyConfigChange();
     }
@@ -3179,6 +3181,11 @@ export function initWizardChess() {
       magicVfx.hideSelectionRune();
     }
 
+    function boardColToPan(col) {
+      const normalized = ((Number(col) || 0) - 3.5) / 3.5;
+      return (playerColor === 'b' ? -normalized : normalized) * 0.36;
+    }
+
     function showSquareHighlights(r, c, moves) {
       clearSquareHighlights();
       const selGeo = new THREE.RingGeometry(0.115, 0.155, 32);
@@ -3190,7 +3197,7 @@ export function initWizardChess() {
       squareHighlightsGroup.add(selMesh);
       const selPiece = boardState[r]?.[c];
       magicVfx.showSelectionRune(selPos, selPiece?.color === 'b' ? 'b' : 'w');
-      wizardAudio.playSelect();
+      wizardAudio.playSelect(selPiece?.type || 'pawn', boardColToPan(c));
 
       for (const m of moves) {
         const pos = boardToWorld(m.r, m.c);
@@ -3374,12 +3381,12 @@ export function initWizardChess() {
       // Trigger magic launch pulse & stone movement sound
       magicVfx.spawnShockwave(startPos, piece.color, 0.45, 1.45, 0.36);
       if (isCastling) {
-        wizardAudio.playCastle();
+        wizardAudio.playCastle(boardColToPan(toC));
         if (castleRookStartPos) {
           magicVfx.spawnShockwave(castleRookStartPos, piece.color, 0.45, 1.45, 0.36);
         }
       } else {
-        wizardAudio.playMoveStart(piece.type, isCapture ? 0.9 : 0.72);
+        wizardAudio.playMoveStart(piece.type, isCapture ? 0.9 : 0.72, boardColToPan(fromC));
       }
 
       // Defending enemy statue smoothly pivots to face the incoming attacker during approach
@@ -3748,7 +3755,7 @@ export function initWizardChess() {
           promoted.hasMoved = true;
           boardState[toR][toC] = promoted;
           landedPiece = promoted;
-          wizardAudio.playPromotion();
+          wizardAudio.playPromotion(boardColToPan(toC));
           magicVfx.spawnPromotionPillar(endPos, piece.color);
           spawnSettleBounce(promoted, 1.15);
         } else {
@@ -3760,7 +3767,7 @@ export function initWizardChess() {
             piece.type === 'knight' ? 1.25 : piece.type === 'rook' ? 0.95 : 1.0
           );
           if (!isCapture) {
-            wizardAudio.playMoveLand(piece.type);
+            wizardAudio.playMoveLand(piece.type, boardColToPan(toC));
             magicVfx.spawnLandingBurst(endPos, piece.color);
             if (piece.type === 'knight') {
               stoneDestruction.spawnLandingDust(endPos, piece.color, 1.05);
@@ -3971,7 +3978,7 @@ export function initWizardChess() {
             if (!attackAnimStarted) {
               attackAnimStarted = true;
               playPieceClip(piece, 'Attack', false, 0.08);
-              wizardAudio.playAttackSwing();
+              wizardAudio.playAttackSwing(piece.type, boardColToPan(toC));
             }
 
             // Keep any bystanders immediately adjacent to strikePos yielded slightly outward during the weapon swing
@@ -4078,6 +4085,7 @@ export function initWizardChess() {
 
               if (captured) {
                 playPieceClip(captured, 'Shatter', false, 0.04);
+                wizardAudio.playCaptureContact(piece.type, captured.type, boardColToPan(toC));
                 const contactPt = new THREE.Vector3(
                   endPos.x - dirX * 0.08,
                   BOARD_SURFACE_Y + 0.26,
@@ -4132,7 +4140,7 @@ export function initWizardChess() {
                 scene.remove(captured.mesh);
                 cleanupDefenderCrackMats();
                 spawnStoneShatter(shatterOrigin, captured.color, captured.type, { x: dirX, z: dirZ });
-                wizardAudio.playCaptureImpact();
+                wizardAudio.playCaptureImpact(captured.type, boardColToPan(toC));
                 magicVfx.spawnCaptureExplosion(shatterOrigin, piece.color);
               }
             }
@@ -5328,7 +5336,7 @@ export function initWizardChess() {
         }
         magicVfx.setCheckHalo(kingPos);
         if (lastCheckedSide !== currentTurn && moveHistory.length > 0) {
-          wizardAudio.playCheck();
+          wizardAudio.playCheck(currentTurn === playerColor);
         }
         lastCheckedSide = currentTurn;
       } else {
@@ -5350,6 +5358,7 @@ export function initWizardChess() {
           }
         } else {
           turnText.textContent = isEn ? 'Stalemate — Draw' : '逼和 — 和棋';
+          wizardAudio.playDraw();
           finalizeMatch('draw', 'stalemate');
           showCheckmateBanner(
             'draw',
@@ -5532,9 +5541,15 @@ export function initWizardChess() {
         notifyConfigChange();
         return true;
       } else {
+        const hadSelection = Boolean(
+          selectedSquare && (selectedSquare.r !== clickedR || selectedSquare.c !== clickedC)
+        );
         clearSquareHighlights();
         selectedSquare = null;
         validMoves = [];
+        if (hadSelection) {
+          wizardAudio.playInvalidMove(boardColToPan(clickedC));
+        }
         syncFloatingBadgeVisibility();
         notifyConfigChange();
         return false;
@@ -5906,8 +5921,12 @@ export function initWizardChess() {
         // doubles as the gesture that resumes a suspended AudioContext.
         if (val) {
           wizardAudio.unlock();
-          wizardAudio.playSelect();
+          wizardAudio.playSelect('queen', 0);
         }
+        notifyConfigChange();
+      },
+      setAudioAmbienceEnabled: (val) => {
+        wizardAudio.setAmbienceEnabled(Boolean(val));
         notifyConfigChange();
       },
       setAudioVolume: (val) => {
@@ -6004,6 +6023,7 @@ export function initWizardChess() {
         viewingTrophyWall = false;
         scriptedGameActive = false;
         resetChessBoard(true, false);
+        wizardAudio.playMatchStart();
         updateClockDOM();
         notifyConfigChange();
       },
@@ -6495,7 +6515,7 @@ export function initWizardChess() {
             const sec = Math.ceil(whiteTimeLeft);
             if (sec !== lastLowTimeTickSec && playerColor === 'w') {
               lastLowTimeTickSec = sec;
-              wizardAudio.playLowTimeTick();
+              wizardAudio.playLowTimeTick(sec);
             }
           }
           if (whiteTimeLeft <= 0) {
@@ -6507,7 +6527,7 @@ export function initWizardChess() {
             const sec = Math.ceil(blackTimeLeft);
             if (sec !== lastLowTimeTickSec && playerColor === 'b') {
               lastLowTimeTickSec = sec;
-              wizardAudio.playLowTimeTick();
+              wizardAudio.playLowTimeTick(sec);
             }
           }
           if (blackTimeLeft <= 0) {

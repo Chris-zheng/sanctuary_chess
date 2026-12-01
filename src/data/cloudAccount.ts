@@ -344,3 +344,43 @@ export async function syncChessComFromServer(): Promise<{
 }> {
   return apiFetch('/api/user/chesscom/sync', { method: 'POST' });
 }
+
+export interface CloudUserPreferences {
+  timezone: string;
+  locale: 'zh' | 'en';
+  weeklyReportEnabled: boolean;
+  trainingDaysPerWeek: number;
+  updatedAt: number | null;
+}
+
+export async function fetchCloudPreferences(): Promise<CloudUserPreferences> {
+  return apiFetch<CloudUserPreferences>('/api/user/preferences', { method: 'GET' });
+}
+
+export async function updateCloudPreferences(
+  patch: Partial<Pick<CloudUserPreferences, 'timezone' | 'locale' | 'weeklyReportEnabled' | 'trainingDaysPerWeek'>>
+): Promise<CloudUserPreferences> {
+  return apiFetch<CloudUserPreferences>('/api/user/preferences', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export interface WeeklyReportSummaryItem {
+  weekStart: number;
+  createdAt: number;
+  headline: string;
+  model: string | null;
+  source: string;
+}
+
+export async function fetchWeeklyReportSummary(): Promise<{
+  reports: WeeklyReportSummaryItem[];
+  generationEnabled: boolean;
+}> {
+  return apiFetch<{ reports: WeeklyReportSummaryItem[]; generationEnabled: boolean }>(
+    '/api/user/weekly/reports',
+    { method: 'GET' }
+  );
+}
+

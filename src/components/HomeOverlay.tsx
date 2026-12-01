@@ -331,6 +331,9 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
           </button>
 
           <div className="home-secondary-group">
+            <a href="/report" className="home-sec-btn home-sec-link">
+              {t.weeklyReportShort}
+            </a>
             <button type="button" className="home-sec-btn" onClick={onOpenChessComCoach}>
               {t.homeChessComBtn}
             </button>

@@ -10,7 +10,13 @@ import {
   runStockfishBatchAudit,
   saveCoachReport,
 } from '../ai/chessComCoach';
-import { type CloudAccountState, getActiveUserId } from '../data/cloudAccount';
+import {
+  type CloudAccountState,
+  type WeeklyReportSummaryItem,
+  fetchWeeklyReportSummary,
+  getActiveUserId,
+  syncChessComFromServer,
+} from '../data/cloudAccount';
 import { type Locale, UI_TEXT } from '../i18n/locale';
 
 interface ChessComCoachPanelProps {
@@ -63,6 +69,8 @@ export const ChessComCoachPanel: React.FC<ChessComCoachPanelProps> = ({
   const [timeClass, setTimeClass] = useState<ChessComTimeClass>(initial.timeClass);
   const [syncing, setSyncing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [serverSyncNote, setServerSyncNote] = useState<string | null>(null);
+  const [weeklyReports, setWeeklyReports] = useState<WeeklyReportSummaryItem[]>([]);
 
   const [auditing, setAuditing] = useState(false);
   const [auditProgress, setAuditProgress] = useState({ g: 0, tg: 0, p: 0, tp: 0 });
@@ -75,17 +83,37 @@ export const ChessComCoachPanel: React.FC<ChessComCoachPanelProps> = ({
     setAuditing(false);
     setSyncing(false);
     setErrorMsg(null);
+    setServerSyncNote(null);
     const next = resolveScopedReport(account);
     setReport(next.report);
     setUsernameInput(next.usernameInput);
     setTimeClass(next.timeClass);
   }, [account.authenticated, account.user?.id, account.user?.chessComUsername, syncVersion]);
 
+  useEffect(() => {
+    if (!account.authenticated || !account.user) {
+      setWeeklyReports([]);
+      return;
+    }
+    let cancelled = false;
+    fetchWeeklyReportSummary()
+      .then((res) => {
+        if (!cancelled) setWeeklyReports(res.reports || []);
+      })
+      .catch(() => {
+        if (!cancelled) setWeeklyReports([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [account.authenticated, account.user?.id, syncVersion]);
+
   const handleSync = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (syncing || auditing) return;
     const expectedUserId = getActiveUserId();
     setErrorMsg(null);
+    setServerSyncNote(null);
     setSyncing(true);
     try {
       const { games, stats } = await fetchChessComLast30Days(usernameInput, timeClass);
@@ -107,6 +135,23 @@ export const ChessComCoachPanel: React.FC<ChessComCoachPanelProps> = ({
       setUsernameInput(nextReport.username);
       saveCoachReport(nextReport);
       onCoachReportChanged?.();
+
+      // Unify browser coach with server weekly report archive: trigger server-side
+      // ingest in the background so /report always has fresh Chess.com games.
+      if (expectedUserId) {
+        window.setTimeout(() => {
+          if (getActiveUserId() !== expectedUserId) return;
+          syncChessComFromServer()
+            .then((summary) => {
+              if (getActiveUserId() === expectedUserId) {
+                setServerSyncNote(t.weeklySyncServerDone(summary.inserted));
+              }
+            })
+            .catch(() => {
+              // Non-blocking: local 30-day report is already ready.
+            });
+        }, 350);
+      }
     } catch (err: any) {
       if (getActiveUserId() !== expectedUserId) return;
       const code = typeof err?.message === 'string' ? err.message : 'NETWORK_ERROR';
@@ -218,6 +263,24 @@ export const ChessComCoachPanel: React.FC<ChessComCoachPanelProps> = ({
             </span>
           </>
         )}
+      </div>
+
+      {/* Weekly AI Report & PGN Pipeline Bridge */}
+      <div className="weekly-bridge-strip">
+        <div className="weekly-bridge-copy">
+          <strong className="weekly-bridge-title">{t.weeklyBridgeTitle}</strong>
+          <span className="weekly-bridge-desc">
+            {!account.authenticated
+              ? t.weeklyBridgeSignedOut
+              : weeklyReports.length > 0
+              ? t.weeklyBridgeLatest(weeklyReports.length, weeklyReports[0].headline)
+              : t.weeklyBridgeEmpty}
+          </span>
+          {serverSyncNote && <span className="weekly-bridge-sync-note">{serverSyncNote}</span>}
+        </div>
+        <a href="/report" className="hud-btn primary weekly-bridge-btn">
+          {t.weeklyBridgeOpenBtn}
+        </a>
       </div>
 
       <form className="chesscom-search-card" onSubmit={handleSync}>

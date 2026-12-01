@@ -41,6 +41,7 @@ import {
   pushMatchesToCloud,
   syncChessComFromServer,
   subscribeCloudAccount,
+  updateCloudPreferences,
 } from './data/cloudAccount';
 import { type PieceBadgeMode, getStoredBadgeMode } from './vfx/pieceReadability';
 import { type PieceSetId, getStoredPieceSetId } from './themes/pieceSets';
@@ -89,6 +90,7 @@ interface WizardChessApi {
   clearAllMatchHistory?: () => void;
   refreshExternalProgress?: (opts?: { resetLastMatch?: boolean }) => void;
   setAudioEnabled?: (enabled: boolean) => void;
+  setAudioAmbienceEnabled?: (enabled: boolean) => void;
   setAudioVolume?: (volume: number) => void;
   setVfxEnabled?: (enabled: boolean) => void;
   setLockGlobalView?: (enabled: boolean) => void;
@@ -139,6 +141,7 @@ const DEFAULT_CONFIG: EngineConfigState = {
   activePieceSetId: getStoredPieceSetId(),
   activeThemeId: 'classic_marble',
   audioEnabled: true,
+  audioAmbienceEnabled: true,
   audioVolume: 0.7,
   vfxEnabled: true,
   detectedOpening: null,
@@ -256,6 +259,13 @@ export default function App() {
     deriveInitialCoachTip(loadMatchHistory())
   );
   const [coachSyncVersion, setCoachSyncVersion] = useState(0);
+  const [hudStreakPill, setHudStreakPill] = useState<{
+    type: 'win' | 'loss';
+    count: number;
+    phase: 'entering' | 'idle' | 'updating' | 'exiting';
+    pulseSeq: number;
+  } | null>(null);
+  const hudStreakTimerRef = useRef<number | null>(null);
   const [exitModalOpen, setExitModalOpen] = useState(false);
   const [wallCameFromHome, setWallCameFromHome] = useState(false);
   const [minimapOpen, setMinimapOpen] = useState<boolean>(() => {
@@ -288,6 +298,9 @@ export default function App() {
     setLocaleState(next);
     setStoredLocale(next);
     getEngineApi()?.setLocale?.(next);
+    if (getCloudAccountState().authenticated) {
+      void updateCloudPreferences({ locale: next }).catch(() => {});
+    }
   }, []);
 
   const refreshMatches = useCallback(() => {
@@ -367,16 +380,16 @@ export default function App() {
   }, [hydrateFromCloud]);
 
   const handleProfileUpdated = useCallback(
-    (_chessComUsername: string, coachReportCleared: boolean) => {
+    (chessComUsername: string, coachReportCleared: boolean) => {
       if (coachReportCleared) {
         saveCoachReport(null, true);
       }
       clearChessComSessionCache();
       setCoachSyncVersion((v) => v + 1);
 
-      // Binding a username should start pulling games immediately; otherwise the
-      // weekly report stays empty until the Monday cron runs.
-      if (!coachReportCleared) {
+      // Whenever a valid Chess.com username is bound or switched, pull games into the
+      // server archive right away so Weekly AI Reports stay populated.
+      if (chessComUsername.trim().length >= 3) {
         void syncChessComFromServer()
           .then(() => hydrateFromCloud())
           .catch(() => {});
@@ -763,6 +776,67 @@ export default function App() {
   const evalState = config.liveEval || DEFAULT_CONFIG.liveEval;
   const matDiff = config.materialDiff?.whiteAdvantage ?? 0;
   const streakStats = computeStreakStats(matches);
+
+  // Animate #hud-left win/loss streak pill on entrance, count/type update pulse, and exit
+  useEffect(() => {
+    const activeType =
+      (streakStats.currentType === 'win' || streakStats.currentType === 'loss') &&
+      streakStats.currentCount >= 2
+        ? streakStats.currentType
+        : null;
+    const activeCount = activeType ? streakStats.currentCount : 0;
+
+    if (hudStreakTimerRef.current !== null) {
+      window.clearTimeout(hudStreakTimerRef.current);
+      hudStreakTimerRef.current = null;
+    }
+
+    if (activeType) {
+      setHudStreakPill((prev) => {
+        if (!prev || prev.phase === 'exiting') {
+          return {
+            type: activeType,
+            count: activeCount,
+            phase: 'entering',
+            pulseSeq: (prev?.pulseSeq ?? 0) + 1,
+          };
+        }
+        if (prev.type !== activeType || prev.count !== activeCount) {
+          return {
+            type: activeType,
+            count: activeCount,
+            phase: 'updating',
+            pulseSeq: prev.pulseSeq + 1,
+          };
+        }
+        return prev;
+      });
+      hudStreakTimerRef.current = window.setTimeout(() => {
+        setHudStreakPill((prev) =>
+          prev && (prev.phase === 'entering' || prev.phase === 'updating')
+            ? { ...prev, phase: 'idle' }
+            : prev
+        );
+        hudStreakTimerRef.current = null;
+      }, 520);
+    } else {
+      setHudStreakPill((prev) => {
+        if (!prev || prev.phase === 'exiting') return prev;
+        return { ...prev, phase: 'exiting' };
+      });
+      hudStreakTimerRef.current = window.setTimeout(() => {
+        setHudStreakPill((prev) => (prev?.phase === 'exiting' ? null : prev));
+        hudStreakTimerRef.current = null;
+      }, 240);
+    }
+
+    return () => {
+      if (hudStreakTimerRef.current !== null) {
+        window.clearTimeout(hudStreakTimerRef.current);
+        hudStreakTimerRef.current = null;
+      }
+    };
+  }, [streakStats.currentType, streakStats.currentCount]);
   const evalLabel = formatEvalLabel(evalState, t.evalEqual);
   const evalTone =
     evalState.cpWhite >= 75 ? 'white-lead' : evalState.cpWhite <= -75 ? 'black-lead' : 'even';
@@ -965,21 +1039,27 @@ export default function App() {
               {localizedModeBadge}
             </span>
           </div>
-          {(localizedOpening || activeDrillLabel || streakStats.currentCount >= 2) && (
+          {(localizedOpening || activeDrillLabel || hudStreakPill) && (
             <div className="hud-meta-row">
               {(localizedOpening || activeDrillLabel) && (
                 <div className="opening-meta" id="opening-meta">
                   {activeDrillLabel ? `${t.drillPrefix} · ${activeDrillLabel}` : localizedOpening}
                 </div>
               )}
-              {streakStats.currentType === 'win' && streakStats.currentCount >= 2 && (
-                <span className="streak-pill streak-win hud-streak-pill">
-                  {t.winStreakBadge(streakStats.currentCount)}
-                </span>
-              )}
-              {streakStats.currentType === 'loss' && streakStats.currentCount >= 2 && (
-                <span className="streak-pill streak-loss hud-streak-pill">
-                  {t.lossStreakBadge(streakStats.currentCount)}
+              {hudStreakPill && (
+                <span
+                  key={
+                    hudStreakPill.phase === 'updating'
+                      ? `streak-upd-${hudStreakPill.pulseSeq}`
+                      : `streak-${hudStreakPill.type}`
+                  }
+                  className={`streak-pill ${
+                    hudStreakPill.type === 'win' ? 'streak-win' : 'streak-loss'
+                  } hud-streak-pill is-${hudStreakPill.phase}`}
+                >
+                  {hudStreakPill.type === 'win'
+                    ? t.winStreakBadge(hudStreakPill.count)
+                    : t.lossStreakBadge(hudStreakPill.count)}
                 </span>
               )}
             </div>
@@ -1280,6 +1360,15 @@ export default function App() {
                   >
                     <span>{t.homeChessComBtn}</span>
                   </button>
+                  <a
+                    href="/report"
+                    role="menuitem"
+                    className="hud-dropdown-item hud-dropdown-link"
+                    onClick={() => setOpenMenu(null)}
+                  >
+                    <span>{t.weeklyReportBtn}</span>
+                    <span className="hud-item-meta">PGN</span>
+                  </a>
                   <button
                     type="button"
                     role="menuitem"
@@ -1420,6 +1509,13 @@ export default function App() {
           >
             {t.btnHistory}
           </button>
+          <a
+            href="/report"
+            className="hud-btn mobile-only-sheet-btn hud-link-btn"
+            onClick={() => setMobileSheetOpen(false)}
+          >
+            {t.weeklyReportBtn}
+          </a>
           <button
             type="button"
             className="hud-btn mobile-only-sheet-btn"
@@ -1537,6 +1633,7 @@ export default function App() {
         onSelectPieceSet={(pieceSetId) => getEngineApi()?.setPieceSet?.(pieceSetId)}
         onSelectTheme={(themeId) => getEngineApi()?.setPieceTheme?.(themeId)}
         onToggleAudio={(enabled) => getEngineApi()?.setAudioEnabled?.(enabled)}
+        onToggleAmbience={(enabled) => getEngineApi()?.setAudioAmbienceEnabled?.(enabled)}
         onChangeVolume={(vol) => getEngineApi()?.setAudioVolume?.(vol)}
         onToggleVfx={(enabled) => getEngineApi()?.setVfxEnabled?.(enabled)}
         onSelectBadgeMode={(mode) => getEngineApi()?.setPieceBadgeMode?.(mode)}

@@ -59,6 +59,7 @@ export interface EngineConfigState {
   activePieceSetId: PieceSetId;
   activeThemeId: string;
   audioEnabled: boolean;
+  audioAmbienceEnabled?: boolean;
   audioVolume: number;
   vfxEnabled: boolean;
   detectedOpening: string | null;
@@ -97,6 +98,7 @@ interface SanctumDrawerProps {
   onSelectPieceSet: (pieceSetId: PieceSetId) => void;
   onSelectTheme: (themeId: string) => void;
   onToggleAudio: (enabled: boolean) => void;
+  onToggleAmbience: (enabled: boolean) => void;
   onChangeVolume: (volume: number) => void;
   onToggleVfx: (enabled: boolean) => void;
   onSelectBadgeMode: (mode: PieceBadgeMode) => void;
@@ -117,6 +119,7 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
   onSelectPieceSet,
   onSelectTheme,
   onToggleAudio,
+  onToggleAmbience,
   onChangeVolume,
   onToggleVfx,
   onSelectBadgeMode,
@@ -358,6 +361,7 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
           <section className="sanctum-section">
             <div className="sanctum-section-head">
               <span className="sanctum-label">{t.drawerAudioVfx}</span>
+              <span className="sanctum-meta-text">{t.drawerSoundHint}</span>
             </div>
 
             <div className="sanctum-toggle-row">
@@ -373,20 +377,34 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
             </div>
 
             {config.audioEnabled && (
-              <div className="sanctum-volume-row">
-                <span className="sanctum-meta-text">{t.drawerVolume}</span>
-                <input
-                  type="range"
-                  className="sanctum-slider compact"
-                  min={0}
-                  max={100}
-                  step={5}
-                  value={Math.round(config.audioVolume * 100)}
-                  onChange={(e) => onChangeVolume(parseInt(e.target.value, 10) / 100)}
-                  aria-label="Audio Volume"
-                />
-                <span className="sanctum-vol-num">{Math.round(config.audioVolume * 100)}%</span>
-              </div>
+              <>
+                <div className="sanctum-volume-row">
+                  <span className="sanctum-meta-text">{t.drawerVolume}</span>
+                  <input
+                    type="range"
+                    className="sanctum-slider compact"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={Math.round(config.audioVolume * 100)}
+                    onChange={(e) => onChangeVolume(parseInt(e.target.value, 10) / 100)}
+                    aria-label="Audio Volume"
+                  />
+                  <span className="sanctum-vol-num">{Math.round(config.audioVolume * 100)}%</span>
+                </div>
+
+                <div className="sanctum-toggle-row">
+                  <span className="sanctum-toggle-name">{t.drawerAmbienceLabel}</span>
+                  <button
+                    type="button"
+                    className={`sanctum-switch ${config.audioAmbienceEnabled ? 'on' : ''}`}
+                    onClick={() => onToggleAmbience(!config.audioAmbienceEnabled)}
+                    aria-pressed={Boolean(config.audioAmbienceEnabled)}
+                  >
+                    {config.audioAmbienceEnabled ? t.stateOn : t.stateOff}
+                  </button>
+                </div>
+              </>
             )}
 
             <div className="sanctum-toggle-row">

@@ -133,6 +133,8 @@ export default function ReportPage() {
   const [detail, setDetail] = useState<ReportDetailDto | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [syncingChessCom, setSyncingChessCom] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unauthorized, setUnauthorized] = useState(false);
 
@@ -190,6 +192,7 @@ export default function ReportPage() {
   const generate = useCallback(async () => {
     setGenerating(true);
     setError(null);
+    setSyncNotice(null);
     try {
       const result = await api<{ weekStart: number }>('/api/user/weekly/generate', {
         method: 'POST',
@@ -203,6 +206,35 @@ export default function ReportPage() {
       setGenerating(false);
     }
   }, [loadList]);
+
+  const syncChessCom = useCallback(async () => {
+    setSyncingChessCom(true);
+    setError(null);
+    setSyncNotice(null);
+    try {
+      const res = await api<{ fetched: number; inserted: number }>('/api/user/chesscom/sync', {
+        method: 'POST',
+      });
+      setSyncNotice(
+        res.inserted > 0
+          ? `已从 Chess.com 同步 ${res.inserted} 盘新对局（共检索 ${res.fetched} 盘）。`
+          : `Chess.com 对局已是最新（共检索 ${res.fetched} 盘）。`
+      );
+    } catch (err) {
+      const code = err instanceof ApiError ? err.message : 'CHESSCOM_SYNC_FAILED';
+      if (code === 'CHESSCOM_USERNAME_MISSING') {
+        setError('请先在对局页的「账号与同步」中绑定你的 Chess.com 用户名。');
+      } else if (code === 'CHESSCOM_USER_NOT_FOUND') {
+        setError('未在 Chess.com 找到绑定的用户名，请检查账号设置。');
+      } else if (code === 'CHESSCOM_RATE_LIMITED') {
+        setError('Chess.com 请求过于频繁，请稍后再试。');
+      } else {
+        setError('同步 Chess.com 对局失败，请稍后重试。');
+      }
+    } finally {
+      setSyncingChessCom(false);
+    }
+  }, []);
 
   const togglePlanItem = useCallback(
     async (item: PlanItemDto) => {
@@ -254,12 +286,27 @@ export default function ReportPage() {
           <h1>每周教练报告</h1>
         </div>
         <div className="report-header-actions">
-          {generationEnabled && (
+          {!unauthorized && (
+            <>
+              <button
+                type="button"
+                className="report-button"
+                onClick={syncChessCom}
+                disabled={syncingChessCom || generating}
+              >
+                {syncingChessCom ? '同步中…' : '同步 Chess.com'}
+              </button>
+              <a className="report-button" href="/api/user/matches/pgn" download>
+                导出站内棋谱 (PGN)
+              </a>
+            </>
+          )}
+          {generationEnabled && !unauthorized && (
             <button
               type="button"
               className="report-button primary"
               onClick={generate}
-              disabled={generating}
+              disabled={generating || syncingChessCom}
             >
               {generating ? '生成中…' : '生成上一周报告'}
             </button>
@@ -278,6 +325,12 @@ export default function ReportPage() {
             去对局页登录
           </a>
         </section>
+      )}
+
+      {!unauthorized && syncNotice && (
+        <p className="report-state" role="status">
+          {syncNotice}
+        </p>
       )}
 
       {!unauthorized && error && (
