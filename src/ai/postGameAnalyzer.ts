@@ -446,11 +446,13 @@ function getNextEloPreset(currentElo: number): number | null {
   return null;
 }
 
-function computeCoachingReport(params: {
+export function computeCoachingReport(params: {
   record: MatchRecord;
   moves: AnalyzedMoveItem[];
   whiteAccuracy: number;
   blackAccuracy: number;
+  /** Win probability of the starting position, for the first phase's slice. */
+  initialWinPct: number;
   playerCastledPly: number | null;
   earlyQueenMoves: number;
   peakPlayerCp: number;
@@ -461,6 +463,7 @@ function computeCoachingReport(params: {
     moves,
     whiteAccuracy,
     blackAccuracy,
+    initialWinPct,
     playerCastledPly,
     earlyQueenMoves,
     peakPlayerCp,
@@ -473,18 +476,42 @@ function computeCoachingReport(params: {
 
   const playerMoves = moves.filter((m) => m.side === playerSide);
 
+  const phaseOf = (move: AnalyzedMoveItem): GamePhase =>
+    move.phase || (move.ply <= 16 ? 'opening' : 'middlegame');
+
+  /**
+   * Phase accuracy uses the same aggregation as the whole game (lichess runs
+   * gameAccuracy on the phase's slice of evals). It needs the win-probability series,
+   * so it only applies to analyses that stored it; older ones fall back to the mean.
+   */
   const buildPhaseStats = (phase: GamePhase): PhaseAccuracyStats => {
-    const list = playerMoves.filter((m) => (m.phase || (m.ply <= 16 ? 'opening' : 'middlegame')) === phase);
+    const slice = moves.filter((m) => phaseOf(m) === phase);
+    const list = slice.filter((m) => m.side === playerSide);
     if (list.length === 0) {
       return { moves: 0, accuracy: null, mistakes: 0, blunders: 0 };
     }
-    const accSum = list.reduce(
-      (sum, mv) => sum + moveAccuracyFromLoss(mv.winLossPct, mv.quality === 'best' && !mv.bestUci),
-      0
-    );
+
+    const aligned = slice.every((m) => typeof m.whiteWinPct === 'number');
+    let accuracy: number;
+    if (aligned) {
+      const first = slice[0];
+      const index = moves.indexOf(first);
+      const previous = index > 0 ? moves[index - 1] : null;
+      const startWin =
+        previous && typeof previous.whiteWinPct === 'number' ? previous.whiteWinPct : initialWinPct;
+      const series = [startWin, ...slice.map((m) => m.whiteWinPct as number)];
+      accuracy = gameAccuracyFromWinPercents(series, first.side)[playerSide];
+    } else {
+      const accSum = list.reduce(
+        (sum, mv) => sum + moveAccuracyFromLoss(mv.winLossPct, mv.quality === 'best' && !mv.bestUci),
+        0
+      );
+      accuracy = Math.round(accSum / list.length);
+    }
+
     return {
       moves: list.length,
-      accuracy: Math.round(accSum / list.length),
+      accuracy,
       mistakes: list.filter((m) => m.quality === 'mistake').length,
       blunders: list.filter((m) => m.quality === 'blunder').length,
     };
@@ -829,6 +856,8 @@ export function ensureCoachingReport(
     moves: enrichedMoves,
     whiteAccuracy: analysis.whiteAccuracy,
     blackAccuracy: analysis.blackAccuracy,
+    // Older analyses have no stored series, so the phase fallback is used anyway.
+    initialWinPct: 50,
     playerCastledPly,
     earlyQueenMoves,
     peakPlayerCp: peakPlayerCp === -9999 ? 0 : peakPlayerCp,
@@ -897,6 +926,7 @@ export async function analyzeMatchWithStockfish(
       moves: [],
       whiteAccuracy: 100,
       blackAccuracy: 100,
+      initialWinPct: 50,
       playerCastledPly: null,
       earlyQueenMoves: 0,
       peakPlayerCp: 0,
@@ -999,6 +1029,7 @@ export async function analyzeMatchWithStockfish(
       displayMove: record.displayMoves?.[i] || formatUciReadable(uci),
       evalAfterWhiteCp: whiteCp,
       mateAfterWhite: mateWhite,
+      whiteWinPct: whiteWinSeries[whiteWinSeries.length - 1],
       winLossPct: Number(winLossPct.toFixed(1)),
       quality,
       bestUci: !playedEngineTop && bestBefore ? bestBefore : undefined,
@@ -1023,6 +1054,7 @@ export async function analyzeMatchWithStockfish(
     moves: analyzedMoves,
     whiteAccuracy,
     blackAccuracy,
+    initialWinPct: whiteWinSeries[0] ?? 50,
     playerCastledPly,
     earlyQueenMoves,
     peakPlayerCp: peakPlayerCp === -9999 ? 0 : peakPlayerCp,

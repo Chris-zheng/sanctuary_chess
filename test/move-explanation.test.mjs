@@ -359,3 +359,39 @@ test("mate is a decided position, not a centipawn value", () => {
   assert.equal(whiteWinPercent({ cp: 0, isMate: true, mateIn: -3 }, "w"), 0);
   assert.equal(whiteWinPercent({ cp: 0, isMate: true, mateIn: 3 }, "b"), 0);
 });
+
+// ---------------------------------------------------------------------------
+// Phase accuracy now uses the same aggregation as the whole game, so a game that
+// lives entirely in one phase must report the same number in both places.
+// ---------------------------------------------------------------------------
+const { computeCoachingReport } = await import("../src/ai/postGameAnalyzer.ts");
+
+test("phase accuracy matches whole-game accuracy for a single-phase game", () => {
+  const series = [50, 52, 53, 40, 41];
+  const moves = [
+    { ply: 1, moveNumber: 1, side: "w", uci: "e2e4", displayMove: "e4", evalAfterWhiteCp: 20, whiteWinPct: 52, winLossPct: 0, quality: "best", phase: "opening" },
+    { ply: 2, moveNumber: 1, side: "b", uci: "e7e5", displayMove: "e5", evalAfterWhiteCp: 25, whiteWinPct: 53, winLossPct: 1, quality: "good", phase: "opening" },
+    { ply: 3, moveNumber: 2, side: "w", uci: "g1f3", displayMove: "Nf3", evalAfterWhiteCp: -60, whiteWinPct: 40, winLossPct: 13, quality: "mistake", phase: "opening" },
+    { ply: 4, moveNumber: 2, side: "b", uci: "b8c6", displayMove: "Nc6", evalAfterWhiteCp: -55, whiteWinPct: 41, winLossPct: 1, quality: "good", phase: "opening" },
+  ];
+
+  const report = computeCoachingReport({
+    record: {
+      id: "m1", timestamp: 0, playerColor: "w", aiElo: 1200, aiEloLabel: "1200",
+      trainingMode: "classic", trainingModeName: "经典", timeControlId: "5+0", timeControlLabel: "5+0",
+      result: "win", winnerColor: "w", termination: "checkmate", movesCount: 4,
+      uciMoves: moves.map((m) => m.uci), displayMoves: moves.map((m) => m.displayMove),
+    },
+    moves,
+    whiteAccuracy: 84,
+    blackAccuracy: 99,
+    initialWinPct: 50,
+    playerCastledPly: null,
+    earlyQueenMoves: 0,
+    peakPlayerCp: 0,
+  });
+
+  const wholeGame = gameAccuracyFromWinPercents(series, "w").w;
+  assert.equal(report.phases.opening.accuracy, wholeGame, "one phase, one number");
+  assert.equal(report.phases.middlegame.accuracy, null);
+});

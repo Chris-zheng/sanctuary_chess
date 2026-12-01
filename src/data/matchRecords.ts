@@ -50,6 +50,9 @@ export interface AnalyzedMoveItem {
   uci: string;
   displayMove: string;
   evalAfterWhiteCp: number; // from White perspective
+  /** Win probability for White after this move; lets phase accuracy use the same
+   *  aggregation as the whole game. Absent on analyses stored before it existed. */
+  whiteWinPct?: number;
   mateAfterWhite?: number;
   winLossPct: number;
   quality: MoveQuality;
