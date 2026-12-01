@@ -369,9 +369,23 @@ npx wrangler d1 time-travel info wizard-chess-db
 出现过一次：`01b689f` 在 CI 失败（依赖安装那步）的状态下直接进了 main，后面 4 个步骤全部跳过，
 等于 9000 多行改动没跑过类型检查和测试。
 
-仓库设置里打开保护即可（需要 admin 权限）：
+### 步骤（网页版，约 2 分钟）
+
+1. 打开 `https://github.com/Chris-zheng/sanctuary_chess/settings/branches`
+2. 点 **Add branch protection rule**（如果已有 `main` 的规则就点 **Edit**）
+3. **Branch name pattern** 填 `main`
+4. 勾选 **Require status checks to pass before merging**
+   - 勾选下面的 **Require branches to be up to date before merging**（即 strict）
+   - 在搜索框里逐个添加这两个 check：`verify (ubuntu-latest)`、`verify (windows-latest)`
+   - ⚠️ 如果搜索框是空的，说明 CI 还没在这个仓库跑过：先随便推一次触发 Actions，回来再添加
+5. 勾选 **Do not allow bypassing the above settings**（等价于 `enforce_admins`）
+   - 单人项目不想被自己约束，可以**不勾**；但那样保护只对协作者生效
+6. 点 **Create**（或 **Save changes**）
+
+### 步骤（命令行版，需要 `gh` 已登录且有 admin 权限）
 
 ```bash
+gh auth status          # 确认已登录，且账号对仓库有 admin
 gh api -X PATCH repos/Chris-zheng/sanctuary_chess/branches/main/protection \
   -f "required_status_checks[strict]=true" \
   -f "required_status_checks[contexts][]=verify (ubuntu-latest)" \
@@ -381,8 +395,30 @@ gh api -X PATCH repos/Chris-zheng/sanctuary_chess/branches/main/protection \
   -F "restrictions=null"
 ```
 
-或者在 GitHub 网页：Settings → Branches → Add rule → 勾选 "Require status checks to pass"
-并选中 `verify (ubuntu-latest)` / `verify (windows-latest)`。
+### 验证是否生效
 
-> 注意 `enforce_admins=true` 意味着**你自己**也不能直接推 main 了，需要走 PR。只想约束别人时把它设成 false。
-> 单人小项目也可以不设保护，但要养成推送后看一眼 Actions 的习惯——这次的失败就是这么发现的。
+```bash
+gh api repos/Chris-zheng/sanctuary_chess/branches/main/protection \
+  --jq '{strict: .required_status_checks.strict, checks: .required_status_checks.contexts, admins: .enforce_admins.enabled}'
+```
+
+期望输出：
+
+```
+{"strict":true,"checks":["verify (ubuntu-latest)","verify (windows-latest)"],"admins":true}
+```
+
+再做一次真实验证：在 CI 未通过时尝试直接 `git push origin main`，应当被拒绝并提示
+`protected branch hook declined` 或 `Required status check ... is expected`。
+
+### 如果不想要了
+
+```bash
+gh api -X DELETE repos/Chris-zheng/sanctuary_chess/branches/main/protection
+```
+
+或在网页上删除该 rule。
+
+> `enforce_admins=true` 的副作用：**你自己**也不能直接推 main，所有改动都要走 PR（或临时关掉保护）。
+> 单人开发觉得麻烦，可以只开 "Require status checks" 而把 admins 放行，靠推送后看一眼 Actions 兜底——
+> 这次的失败就是这么发现的。

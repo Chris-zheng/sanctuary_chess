@@ -417,13 +417,47 @@ Not implemented yet, in rough dependency order:
    plan. Still missing: engine-based evaluation (accuracy, blunders) computed server-side, which is
    what would let the report make tactical claims instead of only statistical ones.
 3. **Weekly report delivery** — the report and plan now have a page (`/report`) with history and
-   completion tracking. Still missing: pushing it to the user (email or notification) so they do not
-   have to remember to open it, and any analysis of whether plans get followed through.
+   completion tracking. Pushing it to the user (email or notification) is **deferred**: the decision
+   is to finish product testing first, because a wrong or pointless weekly email is the fastest way
+   to make someone unsubscribe. Gate for starting: a week of real reports reviewed for factual
+   errors, and a delivery rule that skips weeks where nothing notable happened.
 4. ~~**Scheduled analysis**~~ — done: the weekly cron imports and then generates reports
    sequentially, skipping completed work. Scale path when that stops holding: Cloudflare Queues with
    one message per player, or Durable Objects for per-user serialisation.
 5. **Hardening for real users** — rate limiting and password reset shipped; account deletion, email
    verification, observability and D1 backups are still open.
+
+### Evaluating a "Brilliant" badge, before writing any code
+
+`!!` is the one chess.com rating we deliberately skipped. It is high status and easy to get wrong:
+calling an ordinary good move brilliant makes every other rating look unreliable, which is worse
+than not having the badge. So it goes on the roadmap as an **evaluation task**, not an
+implementation one.
+
+What it would have to satisfy, from chess.com's own description plus the PGN tradition:
+
+1. **The move is not the only good move by luck.** If several moves keep the position, none of them
+   is brilliant.
+2. **Material is given up.** A sacrifice on the board, not merely an aggressive-looking move.
+3. **The sacrifice is sound**: the engine still rates the position at least equal for the player
+   after the best defence, and it usually needs a concrete follow-up (mate or decisive material).
+4. **The player found it, the engine did not have to**: the move must not be a book move.
+
+The evaluation work, in order of cost:
+
+- **Define the acceptance set first.** Hand-label 50–100 positions from real games in this app where
+  a human would say "that is brilliant". Without that set, any rule can be tuned until it "feels"
+  right, which is exactly how badges become noise.
+- **Prototype the detector offline** (`scripts/`, not shipped): flag a move when it sacrifices at
+  least a minor piece, the position is still at least equal after the engine's best reply, and the
+  best alternative is clearly worse. Measure precision on the acceptance set; a detector that fires
+  on more than a handful of moves per hundred games is too loose.
+- **Only then decide.** If precision is high on the labelled set, ship it behind the same
+  `MoveQuality` plumbing (`'brilliant'` + NAG `$3`, which the PGN exporter already maps). If it is
+  not, the honest outcome is to leave the badge out and say so here.
+
+Cost of being wrong is asymmetric: a missing badge is invisible, a wrong one teaches the player to
+distrust the review.
 
 ## License
 
