@@ -189,6 +189,50 @@ function classifyWinLoss(lossPct: number): MoveQuality {
   return 'blunder';
 }
 
+const CAPTURE_POINTS: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+
+/** Material the engine's suggested move wins on the destination square, if any. */
+export function uciCaptureValue(
+  board: ({ type: string; color: 'w' | 'b' } | null)[][],
+  uci: string
+): number {
+  const coords = uciToCoords(uci);
+  if (!coords) return 0;
+  const target = board[coords.toR]?.[coords.toC];
+  return target ? CAPTURE_POINTS[target.type] ?? 0 : 0;
+}
+
+export interface MoveClassificationInput {
+  winLossPct: number;
+  playedEngineTop: boolean;
+  /** Material the engine's best move wins outright; 0 when it captures nothing. */
+  bestGain: number;
+  /** The engine's best move mates the opponent; the player did not play it. */
+  bestIsMate: boolean;
+  /** Win probability before the move, from the mover's side. */
+  winBefore: number;
+}
+
+/**
+ * Adds "miss" to the usual best/good/inaccuracy/mistake/blunder scale.
+ *
+ * A miss is not "your move was bad", it is "the position handed you something and
+ * you did not take it" — the distinction chess.com draws. Two cases qualify: a
+ * forced mate you did not play, and a tactic worth a piece while you were at least
+ * equal. Material is read off the best move's destination square, which is an
+ * approximation (a defended capture still looks like a gain), so the equal-position
+ * guard keeps it from firing on quiet positions.
+ */
+export function classifyMoveQuality(input: MoveClassificationInput): MoveQuality {
+  if (input.playedEngineTop) return 'best';
+
+  const base = classifyWinLoss(input.winLossPct);
+  if (input.bestIsMate) return 'miss';
+  if (base === 'best' || base === 'good') return base;
+  if (input.bestGain >= 3 && input.winBefore >= 45) return 'miss';
+  return base;
+}
+
 export function formatEvalWhite(cpWhite: number, mateWhite?: number): string {
   if (mateWhite !== undefined && mateWhite !== 0) {
     return `${mateWhite > 0 ? '+' : '-'}M${Math.abs(mateWhite)}`;
@@ -326,6 +370,7 @@ function computeCoachingReport(params: {
   const playerBlunders = playerMoves.filter((m) => m.quality === 'blunder');
   const playerMistakes = playerMoves.filter((m) => m.quality === 'mistake');
   const playerInaccs = playerMoves.filter((m) => m.quality === 'inaccuracy');
+  const playerMisses = playerMoves.filter((m) => m.quality === 'miss');
   const playerBests = playerMoves.filter((m) => m.quality === 'best');
 
   const phaseEnMap: Record<GamePhase, string> = {
@@ -334,7 +379,7 @@ function computeCoachingReport(params: {
     endgame: 'Endgame',
   };
 
-  const errorsSorted = [...playerBlunders, ...playerMistakes, ...playerInaccs]
+  const errorsSorted = [...playerBlunders, ...playerMistakes, ...playerMisses, ...playerInaccs]
     .filter((m) => m.winLossPct >= 7.5)
     .sort((a, b) => b.winLossPct - a.winLossPct)
     .slice(0, 3);
@@ -343,17 +388,26 @@ function computeCoachingReport(params: {
     const ph = mv.phase || (mv.ply <= 16 ? 'opening' : 'middlegame');
     const phaseLabel = isEn ? phaseEnMap[ph] : PHASE_CN[ph];
     const bestFmt = mv.bestUci ? formatUciReadable(mv.bestUci) : undefined;
+    const badge = isEn
+      ? {
+          best: 'Best',
+          good: 'Good',
+          inaccuracy: 'Inaccuracy',
+          mistake: 'Mistake',
+          blunder: 'Blunder',
+          miss: 'Miss',
+        }[mv.quality]
+      : {
+          best: '最佳',
+          good: '良好',
+          inaccuracy: '不精确',
+          mistake: '失误',
+          blunder: '漏着',
+          miss: '错失',
+        }[mv.quality];
     const headline = isEn
-      ? mv.quality === 'blunder'
-        ? `Move ${mv.moveNumber} · ${phaseLabel} Blunder (-${mv.winLossPct.toFixed(0)}% win)`
-        : mv.quality === 'mistake'
-        ? `Move ${mv.moveNumber} · ${phaseLabel} Mistake (-${mv.winLossPct.toFixed(0)}% win)`
-        : `Move ${mv.moveNumber} · ${phaseLabel} Inaccuracy (-${mv.winLossPct.toFixed(0)}% win)`
-      : mv.quality === 'blunder'
-      ? `第 ${mv.moveNumber} 回合 · ${phaseLabel}大漏着 (-${mv.winLossPct.toFixed(0)}% 胜率)`
-      : mv.quality === 'mistake'
-      ? `第 ${mv.moveNumber} 回合 · ${phaseLabel}失误 (-${mv.winLossPct.toFixed(0)}% 胜率)`
-      : `第 ${mv.moveNumber} 回合 · ${phaseLabel}不精准 (-${mv.winLossPct.toFixed(0)}% 胜率)`;
+      ? `Move ${mv.moveNumber} · ${phaseLabel} ${badge} (-${mv.winLossPct.toFixed(0)}% win)`
+      : `第 ${mv.moveNumber} 回合 · ${phaseLabel} ${badge} (-${mv.winLossPct.toFixed(0)}% 胜率)`;
 
     const explanation = isEn
       ? `This move dropped your win probability by ${mv.winLossPct.toFixed(1)}%${
@@ -702,8 +756,8 @@ export async function analyzeMatchWithStockfish(
   };
 
   const summary = {
-    w: { best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0 } as Record<MoveQuality, number>,
-    b: { best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0 } as Record<MoveQuality, number>,
+    w: { best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0, miss: 0 } as Record<MoveQuality, number>,
+    b: { best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0, miss: 0 } as Record<MoveQuality, number>,
   };
 
   if (totalPlies === 0) {
@@ -745,6 +799,10 @@ export async function analyzeMatchWithStockfish(
     const uci = record.uciMoves[i];
     const bestBefore = prevEval.bestMove;
     const phase = detectBoardPhase(sim, i + 1);
+    // Read the tactic off the pre-move board: the best move's destination holds the
+    // piece it wins. applyUciToSim mutates sim, so this must happen first.
+    const bestGain = bestBefore ? uciCaptureValue(sim.board, bestBefore) : 0;
+    const bestIsMate = Boolean(prevEval.isMate && (prevEval.mateIn ?? 0) > 0);
 
     const ctx = applyUciToSim(sim, uci);
     if (side === record.playerColor) {
@@ -775,7 +833,13 @@ export async function analyzeMatchWithStockfish(
     const winLossPct = Math.max(0, winBefore - winAfter);
 
     const playedEngineTop = Boolean(bestBefore && bestBefore.slice(0, 4) === uci.slice(0, 4));
-    const quality: MoveQuality = playedEngineTop ? 'best' : classifyWinLoss(winLossPct);
+    const quality: MoveQuality = classifyMoveQuality({
+      winLossPct,
+      playedEngineTop,
+      bestGain,
+      bestIsMate,
+      winBefore,
+    });
     summary[side][quality]++;
 
     const moveAcc = moveAccuracyFromLoss(winLossPct, playedEngineTop);

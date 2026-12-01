@@ -38,6 +38,7 @@ const QUALITY_BADGE_SYM: Record<MoveQuality, string> = {
   inaccuracy: '?!',
   mistake: '?',
   blunder: '??',
+  miss: '✗',
 };
 
 const QUALITY_CLS: Record<MoveQuality, string> = {
@@ -46,6 +47,7 @@ const QUALITY_CLS: Record<MoveQuality, string> = {
   inaccuracy: 'q-inacc',
   mistake: 'q-mistake',
   blunder: 'q-blunder',
+  miss: 'q-miss',
 };
 
 function cpToWhiteBarPct(cpWhite: number, mateWhite?: number): number {

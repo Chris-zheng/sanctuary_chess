@@ -174,3 +174,67 @@ test('the suggested move is justified by what it wins', () => {
   assert.match(r.explanation, /吃掉对方兵/, 'the reason is concrete material, not a vibe');
   assert.match(r.explanation, /\+1 分/);
 });
+
+// ---------------------------------------------------------------------------
+// "miss" is not another severity of mistake: it is the case where the position
+// offered something (a mate, a piece) and the player walked past it.
+// ---------------------------------------------------------------------------
+const { classifyMoveQuality } = await import("../src/ai/postGameAnalyzer.ts");
+
+test("a missed forced mate is a miss whatever the score did", () => {
+  assert.equal(
+    classifyMoveQuality({ winLossPct: 1.5, playedEngineTop: false, bestGain: 0, bestIsMate: true, winBefore: 80 }),
+    "miss",
+  );
+});
+
+test("a missed piece while at least equal is a miss", () => {
+  assert.equal(
+    classifyMoveQuality({ winLossPct: 18, playedEngineTop: false, bestGain: 3, bestIsMate: false, winBefore: 55 }),
+    "miss",
+  );
+});
+
+test("the same miss while already lost stays an ordinary mistake", () => {
+  const quality = classifyMoveQuality({
+    winLossPct: 18,
+    playedEngineTop: false,
+    bestGain: 3,
+    bestIsMate: false,
+    winBefore: 20,
+  });
+  assert.equal(quality, "mistake", "no real opportunity when you are already lost");
+});
+
+test("a pawn grab does not turn an error into a miss", () => {
+  assert.equal(
+    classifyMoveQuality({ winLossPct: 18, playedEngineTop: false, bestGain: 1, bestIsMate: false, winBefore: 80 }),
+    "mistake",
+  );
+});
+
+test("playing the engine move is still best, and a small loss is still good", () => {
+  assert.equal(
+    classifyMoveQuality({ winLossPct: 0, playedEngineTop: true, bestGain: 9, bestIsMate: true, winBefore: 70 }),
+    "best",
+  );
+  assert.equal(
+    classifyMoveQuality({ winLossPct: 4, playedEngineTop: false, bestGain: 3, bestIsMate: false, winBefore: 70 }),
+    "good",
+    "a cheap-looking loss with a tactic available is not automatically a miss",
+  );
+});
+
+test("the miss rationale names the move that was there", () => {
+  const f = frames(["e2e4", "e7e5", "g1f3", "b8c6", "b1c3"]);
+  const r = rationale({
+    frame: f[5],
+    prevFrame: f[4],
+    analyzedMove: analyzed({ quality: "miss", winLossPct: 9.2, evalAfterWhiteCp: -20, bestUci: "f3e5" }),
+    prevAnalyzedMove: analyzed({ evalAfterWhiteCp: 20 }),
+  });
+
+  assert.equal(r.badgeLabel, "错失");
+  assert.match(r.explanation, /错失良机/);
+  assert.match(r.explanation, /吃掉对方兵/, "says what the missed move would have won");
+});

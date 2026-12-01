@@ -240,8 +240,8 @@ export function buildMoveRationale(params: {
     const lossStr = `${analyzedMove.winLossPct.toFixed(1)}%`;
 
     const badgeMap: Record<MoveQuality, string> = isEn
-      ? { best: 'Best Move', good: 'Good Move', inaccuracy: 'Inaccuracy', mistake: 'Mistake', blunder: 'Blunder' }
-      : { best: '最佳', good: '良好', inaccuracy: '不精确', mistake: '失误', blunder: '漏着' };
+      ? { best: 'Best Move', good: 'Good Move', inaccuracy: 'Inaccuracy', mistake: 'Mistake', blunder: 'Blunder', miss: 'Missed Chance' }
+      : { best: '最佳', good: '良好', inaccuracy: '不精确', mistake: '失误', blunder: '漏着', miss: '错失' };
 
     const headline = `${frame.moveNumber}. ${frame.displayMove} · ${badgeMap[q]}`;
     let explanation = '';
@@ -294,6 +294,23 @@ export function buildMoveRationale(params: {
       explanation = isEn
         ? `Not a mistake, but it gives up accuracy: win chance -${lossStr} (${evalDeltaText}).${loose}${fix}`
         : `这步不算错，但不够精确：胜率下降 ${lossStr}（评分 ${evalDeltaText}）。${loose}${fix}`;
+    } else if (q === 'miss') {
+      // Not "your move was bad" but "the position handed you something and you did
+      // not take it" — the distinction is the whole point of this badge.
+      const benefit =
+        bestAlt && prevFrame && analyzedMove.bestUci
+          ? describeBenefit(prevFrame.board, analyzedMove.bestUci, locale)
+          : null;
+      const opportunity = bestAlt
+        ? isEn
+          ? `${bestAlt} was there${benefit ? ` — it could ${benefit}` : ''}.`
+          : `局面本来有 ${bestAlt}${benefit ? `：可以${benefit}` : ''}。`
+        : isEn
+          ? 'A concrete chance was available and was not taken.'
+          : '本来有具体的机会，但没有走。';
+      explanation = isEn
+        ? `Missed chance (-${lossStr} win chance). ${opportunity} What you played is not losing by itself, but you left the gain on the board.`
+        : `错失良机（胜率 -${lossStr}）。${opportunity}这步本身不算送死，但把到手的收益留在了棋盘上。`;
     } else if (q === 'mistake') {
       const worst = hangingPieces(frame.board, moverSide)[0] ?? null;
       const reason = worst

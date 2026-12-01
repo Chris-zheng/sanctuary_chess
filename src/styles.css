@@ -2218,6 +2218,7 @@ body.cinematic-ui-hidden #chess-clocks-bar {
 .am-qual.q-inacc { color: #f5d76e; }
 .am-qual.q-mistake { color: #fb923c; }
 .am-qual.q-blunder { color: #ff6b78; }
+.am-qual.q-miss { color: #a78bfa; }
 
 .am-best {
   color: #7bdcb5;
@@ -2597,6 +2598,7 @@ body.cinematic-ui-hidden #chess-clocks-bar {
 .coach-moment-head.q-inacc { color: #f5d76e; }
 .coach-moment-head.q-mistake { color: #fb923c; }
 .coach-moment-head.q-blunder { color: #ff6b78; }
+.coach-moment-head.q-miss { color: #a78bfa; }
 
 .coach-moment-moves {
   font-size: 0.72rem;
@@ -4518,6 +4520,7 @@ body.cinematic-ui-hidden #piece-hover-tip {
 .rb-sq-badge.q-inacc { background: #facc15; }
 .rb-sq-badge.q-mistake { background: #fb923c; }
 .rb-sq-badge.q-blunder { background: #f87171; color: #ffffff; }
+.rb-sq-badge.q-miss { background: #8b5cf6; color: #ffffff; }
 
 .rb-arrows-svg {
   position: absolute;
@@ -4560,6 +4563,7 @@ body.cinematic-ui-hidden #piece-hover-tip {
 .rb-cap-quality.q-inacc { color: #f5d76e; }
 .rb-cap-quality.q-mistake { color: #fb923c; }
 .rb-cap-quality.q-blunder { color: #ff6b78; }
+.rb-cap-quality.q-miss { color: #a78bfa; }
 
 .rb-ply-counter {
   margin-left: auto;

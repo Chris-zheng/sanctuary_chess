@@ -63,6 +63,7 @@ const QUALITY_CLS: Record<MoveQuality, string> = {
   inaccuracy: 'q-inacc',
   mistake: 'q-mistake',
   blunder: 'q-blunder',
+  miss: 'q-miss',
 };
 
 function formatDate(ts: number): string {

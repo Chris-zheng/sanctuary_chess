@@ -454,6 +454,7 @@ export const UI_TEXT = {
       inaccuracy: '不精确',
       mistake: '失误',
       blunder: '漏着',
+      miss: '错失',
     },
     termination: {
       checkmate: '将死',
@@ -766,6 +767,7 @@ export const UI_TEXT = {
       inaccuracy: 'Inaccuracy',
       mistake: 'Mistake',
       blunder: 'Blunder',
+      miss: 'Miss',
     },
     termination: {
       checkmate: 'Checkmate',
