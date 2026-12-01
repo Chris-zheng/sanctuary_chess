@@ -316,3 +316,46 @@ test("per-move accuracy follows lichess's curve", () => {
   assert.equal(moveAccuracyFromLoss(100), 0, "a total collapse floors at zero");
   assert.equal(moveAccuracyFromLoss(45, true), 100, "the engine's own move is 100 by definition");
 });
+
+// ---------------------------------------------------------------------------
+// Game accuracy: lichess's volatility-weighted mean averaged with the harmonic
+// mean. The point is that one disaster cannot be diluted by clean moves.
+// ---------------------------------------------------------------------------
+const { gameAccuracyFromWinPercents, whiteWinPercent } = await import("../src/ai/postGameAnalyzer.ts");
+
+test("a game with no swings is 100 for both sides", () => {
+  assert.deepEqual(gameAccuracyFromWinPercents([50, 50, 50, 50], "w"), { w: 100, b: 100 });
+  assert.deepEqual(gameAccuracyFromWinPercents([50], "w"), { w: 100, b: 100 });
+});
+
+test("one disaster scores lower than the plain average of the same moves", () => {
+  // White: two perfect moves and one that drops 10 points of win probability.
+  const series = [50, 50, 50, 50, 50, 40, 0];
+  const { w, b } = gameAccuracyFromWinPercents(series, "w");
+
+  const perMove = [100, 100, moveAccuracyFromLoss(10)];
+  const arithmetic = perMove.reduce((a, c) => a + c, 0) / perMove.length;
+
+  assert.ok(w < Math.round(arithmetic), `weighted+harmonic (${w}) should be below arithmetic (${Math.round(arithmetic)})`);
+  assert.ok(w > 70, "but still recognisably a good game");
+  assert.equal(b, 100, "the opponent did nothing wrong");
+});
+
+test("a total collapse floors the score", () => {
+  const { w } = gameAccuracyFromWinPercents([100, 0, 0], "w");
+  assert.equal(w, 0, "harmonic mean drags a zero through");
+});
+
+test("the mover is read from the starting colour", () => {
+  // Starting as Black, the first pair belongs to Black. White's win probability
+  // rising 30 -> 50 is the bad move, and it is Black's.
+  const { w, b } = gameAccuracyFromWinPercents([30, 50, 50], "b");
+  assert.equal(w, 100, "White made no move");
+  assert.ok(b < 50, `Black lost the game's only decision (${b})`);
+});
+
+test("mate is a decided position, not a centipawn value", () => {
+  assert.equal(whiteWinPercent({ cp: 0, isMate: true, mateIn: 3 }, "w"), 100);
+  assert.equal(whiteWinPercent({ cp: 0, isMate: true, mateIn: -3 }, "w"), 0);
+  assert.equal(whiteWinPercent({ cp: 0, isMate: true, mateIn: 3 }, "b"), 0);
+});

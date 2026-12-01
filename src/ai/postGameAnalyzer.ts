@@ -190,6 +190,99 @@ export function moveAccuracyFromLoss(winLossPct: number, playedEngineTop = false
   return Math.max(0, Math.min(100, raw + 1));
 }
 
+/** Win probability from White's side, treating mate as a decided game. */
+export function whiteWinPercent(
+  evaluation: { cp: number; isMate: boolean; mateIn?: number },
+  sideToMove: 'w' | 'b'
+): number {
+  if (evaluation.isMate && typeof evaluation.mateIn === 'number') {
+    const moverWins = evaluation.mateIn > 0;
+    const whiteWins = sideToMove === 'w' ? moverWins : !moverWins;
+    return whiteWins ? 100 : 0;
+  }
+  return cpToWinPct(sideToMove === 'w' ? evaluation.cp : -evaluation.cp);
+}
+
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function standardDeviation(values: number[]): number {
+  if (values.length === 0) return 0;
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  const variance =
+    values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length;
+  return Math.sqrt(variance);
+}
+
+/**
+ * Whole-game accuracy, following lichess's `AccuracyPercent.gameAccuracy`.
+ *
+ * Their reasoning: a plain average lets one disaster hide among thirty clean moves,
+ * so per-move accuracies are averaged twice — once weighted by how volatile the
+ * position was (a quiet stretch should not dominate), once by harmonic mean (which
+ * a low outlier pulls down hard) — and the two results are averaged.
+ *
+ * Input is the win-probability series from White's side, including the starting
+ * position, so `length - 1` equals the number of plies.
+ */
+export function gameAccuracyFromWinPercents(
+  winPercents: number[],
+  startColor: 'w' | 'b'
+): { w: number; b: number } {
+  const count = winPercents.length;
+  const pairs = count - 1;
+  if (pairs < 1) return { w: 100, b: 100 };
+
+  // Window size and weight bounds are lichess's own: (n-1)/10 clamped to 2..8, and
+  // the per-window standard deviation clamped to 0.5..12.
+  const windowSize = clampNumber(Math.floor((count - 1) / 10), 2, 8);
+  const prefixCopies = Math.max(0, Math.min(windowSize, count) - 2);
+  const windows: number[][] = [];
+  for (let i = 0; i < prefixCopies; i++) windows.push(winPercents.slice(0, windowSize));
+  for (let i = 0; i + windowSize <= count; i++) {
+    windows.push(winPercents.slice(i, i + windowSize));
+  }
+  const weights = windows.map((window) => clampNumber(standardDeviation(window), 0.5, 12));
+
+  const samples: { color: 'w' | 'b'; accuracy: number; weight: number }[] = [];
+  for (let i = 0; i < pairs; i++) {
+    const prev = winPercents[i];
+    const next = winPercents[i + 1];
+    const moverIsWhite = (i % 2 === 0) === (startColor === 'w');
+    const color = moverIsWhite ? 'w' : 'b';
+    // Both values are White's perspective, so Black's series is read in reverse.
+    const before = moverIsWhite ? prev : next;
+    const after = moverIsWhite ? next : prev;
+    samples.push({
+      color,
+      accuracy: moveAccuracyFromLoss(Math.max(0, before - after)),
+      weight: weights[i] ?? 1,
+    });
+  }
+
+  const forColor = (color: 'w' | 'b'): number => {
+    const list = samples.filter((sample) => sample.color === color);
+    if (list.length === 0) return 100;
+
+    const totalWeight = list.reduce((sum, sample) => sum + sample.weight, 0);
+    const weighted =
+      totalWeight > 0
+        ? list.reduce((sum, sample) => sum + sample.accuracy * sample.weight, 0) / totalWeight
+        : 0;
+    // A single zero accuracy makes the harmonic mean zero, which is the point: one
+    // total collapse cannot be averaged away.
+    const harmonic =
+      list.some((sample) => sample.accuracy <= 0)
+        ? 0
+        : list.length / list.reduce((sum, sample) => sum + 1 / sample.accuracy, 0);
+
+    return Math.round((weighted + harmonic) / 2);
+  };
+
+  return { w: forColor('w'), b: forColor('b') };
+}
+
 /**
  * Thresholds follow chess.com's expected-points model (2 / 5 / 10 / 20 percentage
  * points of win probability), which is the scale our label set comes from. The
@@ -823,7 +916,10 @@ export async function analyzeMatchWithStockfish(
   let prevWhiteCp = sim.turn === 'w' ? prevEval.cp : -prevEval.cp;
 
   const analyzedMoves: AnalyzedMoveItem[] = [];
-  const accScores = { w: [] as number[], b: [] as number[] };
+  // Full win-probability series (White's side, starting position included) for the
+  // game-level accuracy aggregation.
+  const startColor = sim.turn;
+  const whiteWinSeries: number[] = [whiteWinPercent(prevEval, sim.turn)];
   let playerCastledPly: number | null = null;
   let earlyQueenMoves = 0;
   let peakPlayerCp = -9999;
@@ -853,6 +949,7 @@ export async function analyzeMatchWithStockfish(
     const nextEval = await evalPosition(curFen);
     // nextEval.cp is from next side-to-move (sim.turn) perspective
     const whiteCp = sim.turn === 'w' ? nextEval.cp : -nextEval.cp;
+    whiteWinSeries.push(whiteWinPercent(nextEval, sim.turn));
     const mateWhite =
       nextEval.isMate && nextEval.mateIn !== undefined
         ? sim.turn === 'w'
@@ -881,9 +978,6 @@ export async function analyzeMatchWithStockfish(
       isBook,
     });
     summary[side][quality]++;
-
-    const moveAcc = moveAccuracyFromLoss(winLossPct, playedEngineTop);
-    accScores[side].push(moveAcc);
 
     const coachNote = buildMoveCoachNote({
       phase,
@@ -920,11 +1014,9 @@ export async function analyzeMatchWithStockfish(
     }
   }
 
-  const avg = (arr: number[]) =>
-    arr.length === 0 ? 100 : Math.round(arr.reduce((a, b) => a + b, 0) / arr.length);
-
-  const whiteAccuracy = avg(accScores.w);
-  const blackAccuracy = avg(accScores.b);
+  const gameAccuracy = gameAccuracyFromWinPercents(whiteWinSeries, startColor);
+  const whiteAccuracy = gameAccuracy.w;
+  const blackAccuracy = gameAccuracy.b;
 
   const coaching = computeCoachingReport({
     record,
