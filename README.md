@@ -277,6 +277,40 @@ The page chrome is Chinese (matching the default locale); the report body follow
 `user_preferences.locale`. The plan checklist writes through immediately, which is what makes next
 week's follow-through measurable.
 
+## How moves are graded
+
+Two public platforms publish enough to borrow from, and they do not use the same scale.
+What this repo uses, and where each piece comes from:
+
+| Piece | Ours | Source |
+|---|---|---|
+| Rating thresholds | 5 / 10 / 20 percentage points of win probability | chess.com's expected-points model |
+| Labels | best · good · inaccuracy · mistake · blunder · miss · book | chess.com's set |
+| Win% conversion | `50 + 50·(2/(1+e^(−0.00368208·cp)) − 1)` | lichess |
+| Per-move accuracy | `103.16681·e^(−0.04354415·Δ) − 3.16692 + 1` | lichess (`AccuracyPercent`) |
+| Game and phase accuracy | volatility-weighted mean averaged with the harmonic mean | lichess |
+| Exported annotations | PGN NAGs `$1` `$2` `$3` `$4` `$6` | PGN specification |
+
+Thresholds are chess.com's because the labels are: Book and Miss only exist there.
+Accuracy is lichess's because their formula and aggregation are published, so the
+number can be reproduced instead of guessed.
+
+Three things are deliberately not theirs:
+
+- **Book** means "inside the training repertoire in `trainingData.ts`", not a complete
+  opening database. A mainline that is missing from `OPENING_LINES` is graded normally.
+- **Miss** is our own rule built on their idea: a forced mate that was not played, or a
+  tactic worth at least three points while the position was still at least equal. We do
+  not run their model.
+- **Phase accuracy** slices the win-probability series per phase the way lichess does,
+  and falls back to a plain mean for analyses stored before `whiteWinPct` existed.
+
+The number still will not match another site for the same game: every ply here is
+evaluated at depth 8–10 with an 85–140 ms budget, while the public sites use cloud
+evaluations many plies deeper. Identical formulas over coarser inputs give different
+ratings and different accuracy. Treat the value as comparable with itself over time,
+not as a cross-platform score.
+
 ## chess.com data: two paths, on purpose
 
 - **Server** (`external_games`) — written by the weekly cron and by "sync now", read by
