@@ -411,6 +411,36 @@ gh api repos/Chris-zheng/sanctuary_chess/branches/main/protection \
 再做一次真实验证：在 CI 未通过时尝试直接 `git push origin main`，应当被拒绝并提示
 `protected branch hook declined` 或 `Required status check ... is expected`。
 
+### 如果设置完发现没生效
+
+不需要登录也能看出来（仓库是公开的）：
+
+```bash
+curl -s https://api.github.com/repos/Chris-zheng/sanctuary_chess/branches/main | grep -o '"protected":[a-z]*'
+# 期望 "protected":true
+```
+
+如果仍是 `false`，按这三个原因排查（按实际踩到的顺序）：
+
+1. **规则没保存**。新版界面是两步：先 `Create ruleset`，配置完还要点一次 **Create**；经典界面是
+   `Add rule` → 填完点 **Create**。只填不点等于没做。
+2. **目标分支选错**。规则名/pattern 必须是 `main`（不是 `master`，也不是空着）；用 Rulesets 时
+   Target 要包含 **Default branch**，且 Enforcement status 必须是 **Active**——选成 `Disabled` 或
+   `Evaluate` 都不会拦截推送。
+3. **两个入口混了**。`Settings → Branches` 是经典保护，`Settings → Rules → Rulesets` 是新机制；
+   在其中一个里看到"已配置"，不代表另一个生效。公开 API 能分别查：
+
+```bash
+# 经典保护（需登录，未登录返回 401 属正常）
+gh api repos/Chris-zheng/sanctuary_chess/branches/main/protection
+
+# Rulesets（公开可查，空数组 = 没有）
+curl -s https://api.github.com/repos/Chris-zheng/sanctuary_chess/rulesets | head -c 200
+
+# 实际作用于 main 的规则（公开可查，空数组 = 没有任何规则在拦）
+curl -s https://api.github.com/repos/Chris-zheng/sanctuary_chess/rules/branches/main | head -c 200
+```
+
 ### 如果不想要了
 
 ```bash
