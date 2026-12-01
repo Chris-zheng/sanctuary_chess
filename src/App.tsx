@@ -39,6 +39,7 @@ import {
   pushBadgesToCloud,
   pushCoachReportToCloud,
   pushMatchesToCloud,
+  markLocalePending,
   syncChessComFromServer,
   subscribeCloudAccount,
   updateCloudPreferences,
@@ -298,8 +299,12 @@ export default function App() {
     setLocaleState(next);
     setStoredLocale(next);
     getEngineApi()?.setLocale?.(next);
+    // The switch has to work signed out, but the preference lives on the server. Queue
+    // it instead of firing a request that can only fail, and push it on the next login.
     if (getCloudAccountState().authenticated) {
-      void updateCloudPreferences({ locale: next }).catch(() => {});
+      void updateCloudPreferences({ locale: next }).catch(() => markLocalePending(next));
+    } else {
+      markLocalePending(next);
     }
   }, []);
 

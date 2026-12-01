@@ -163,6 +163,7 @@ export async function registerCloudAccount(input: {
     user: res.user,
     lastSyncedAt: Date.now(),
   });
+  void flushPendingLocale();
   return res.user;
 }
 
@@ -188,6 +189,7 @@ export async function loginCloudAccount(input: {
     user: res.user,
     lastSyncedAt: Date.now(),
   });
+  void flushPendingLocale();
   return res.user;
 }
 
@@ -218,6 +220,7 @@ export async function pullCloudDatabase(): Promise<CloudSyncPayload> {
     user: data.user,
     lastSyncedAt: Date.now(),
   });
+  void flushPendingLocale();
   return data;
 }
 
@@ -345,6 +348,59 @@ export async function syncChessComFromServer(): Promise<{
   return apiFetch('/api/user/chesscom/sync', { method: 'POST' });
 }
 
+const PENDING_LOCALE_KEY = 'wizard_chess_pending_locale';
+
+function readStorage(key: string): string | null {
+  try {
+    return globalThis.localStorage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string | null): void {
+  try {
+    if (value === null) globalThis.localStorage?.removeItem(key);
+    else globalThis.localStorage?.setItem(key, value);
+  } catch {
+    // storage unavailable (private mode, quota): the queue is simply lost
+  }
+}
+
+/** A locale change that has not reached the server yet, if any. */
+export function getPendingLocale(): 'zh' | 'en' | null {
+  const value = readStorage(PENDING_LOCALE_KEY);
+  return value === 'zh' || value === 'en' ? value : null;
+}
+
+/**
+ * Queues a locale change.
+ *
+ * The language switch must work while signed out, but the preference only exists on
+ * the server, so the change is parked and pushed once an account is available. Without
+ * this the setting silently never reached the backend, and the next report came back in
+ * the other language.
+ */
+export function markLocalePending(locale: 'zh' | 'en'): void {
+  writeStorage(PENDING_LOCALE_KEY, locale);
+}
+
+/**
+ * Pushes a queued locale change. Safe to call whenever an account becomes available;
+ * does nothing when the queue is empty or the request fails (it stays queued).
+ */
+export async function flushPendingLocale(): Promise<boolean> {
+  const pending = getPendingLocale();
+  if (!pending || !currentState.authenticated) return false;
+
+  try {
+    await updateCloudPreferences({ locale: pending });
+    writeStorage(PENDING_LOCALE_KEY, null);
+    return true;
+  } catch {
+    return false;
+  }
+}
 export interface CloudUserPreferences {
   timezone: string;
   locale: 'zh' | 'en';
