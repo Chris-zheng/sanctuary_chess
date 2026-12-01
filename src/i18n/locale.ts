@@ -449,6 +449,7 @@ export const UI_TEXT = {
     defaultBestNote: '与引擎首选一致。',
     defaultRecNote: (best: string) => `引擎更推荐 ${best}。`,
     quality: {
+      book: '开局定式',
       best: '最佳',
       good: '良好',
       inaccuracy: '不精确',
@@ -762,6 +763,7 @@ export const UI_TEXT = {
     defaultBestNote: 'Matched the top engine choice.',
     defaultRecNote: (best: string) => `Engine preferred ${best}.`,
     quality: {
+      book: 'Book',
       best: 'Best',
       good: 'Good',
       inaccuracy: 'Inaccuracy',

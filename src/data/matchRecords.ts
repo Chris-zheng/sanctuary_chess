@@ -39,7 +39,7 @@ export function formatClock(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
-export type MoveQuality = 'best' | 'good' | 'inaccuracy' | 'mistake' | 'blunder' | 'miss';
+export type MoveQuality = 'book' | 'best' | 'good' | 'inaccuracy' | 'mistake' | 'blunder' | 'miss';
 
 export type GamePhase = 'opening' | 'middlegame' | 'endgame';
 

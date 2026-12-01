@@ -2,7 +2,7 @@
 // Evaluates every ply via Stockfish Web Worker to compute accuracy, phase breakdowns,
 // move-by-move player coaching notes, key turning points, and personalized improvement suggestions.
 import { stockfishAgent, uciToCoords } from './stockfishAgent.ts';
-import { ELO_PRESETS, formatEloLabel } from './trainingData.ts';
+import { ELO_PRESETS, OPENING_LINES, formatEloLabel } from './trainingData.ts';
 // Type-only: these are erased at runtime, and importing them as values makes Node
 // throw "does not provide an export named ..." when the module is loaded directly.
 import type {
@@ -202,6 +202,22 @@ export function uciCaptureValue(
   return target ? CAPTURE_POINTS[target.type] ?? 0 : 0;
 }
 
+/**
+ * True when the move history so far is a prefix of a known opening line.
+ *
+ * The book is the same UCI repertoire the training modes use (OPENING_LINES), so
+ * "book" means "this is theory we teach", not "Stockfish happens to agree". It is a
+ * small hand-written repertoire, not a full opening database — a real Ruy Lopez
+ * mainline that is not in it will simply be graded normally.
+ */
+export function isOpeningBookMove(history: string[]): boolean {
+  if (history.length === 0 || history.length > 24) return false;
+  return OPENING_LINES.some(
+    (line) =>
+      line.moves.length >= history.length && history.every((move, i) => move === line.moves[i])
+  );
+}
+
 export interface MoveClassificationInput {
   winLossPct: number;
   playedEngineTop: boolean;
@@ -211,10 +227,12 @@ export interface MoveClassificationInput {
   bestIsMate: boolean;
   /** Win probability before the move, from the mover's side. */
   winBefore: number;
+  /** The move is part of a known opening line. */
+  isBook?: boolean;
 }
 
 /**
- * Adds "miss" to the usual best/good/inaccuracy/mistake/blunder scale.
+ * Adds "miss" and "book" to the usual best/good/inaccuracy/mistake/blunder scale.
  *
  * A miss is not "your move was bad", it is "the position handed you something and
  * you did not take it" — the distinction chess.com draws. Two cases qualify: a
@@ -222,8 +240,12 @@ export interface MoveClassificationInput {
  * equal. Material is read off the best move's destination square, which is an
  * approximation (a defended capture still looks like a gain), so the equal-position
  * guard keeps it from firing on quiet positions.
+ *
+ * Book takes precedence: an opening move is not graded on engine deltas, because the
+ * point of it is that it is already known theory.
  */
 export function classifyMoveQuality(input: MoveClassificationInput): MoveQuality {
+  if (input.isBook) return 'book';
   if (input.playedEngineTop) return 'best';
 
   const base = classifyWinLoss(input.winLossPct);
@@ -390,6 +412,7 @@ function computeCoachingReport(params: {
     const bestFmt = mv.bestUci ? formatUciReadable(mv.bestUci) : undefined;
     const badge = isEn
       ? {
+          book: 'Book',
           best: 'Best',
           good: 'Good',
           inaccuracy: 'Inaccuracy',
@@ -398,6 +421,7 @@ function computeCoachingReport(params: {
           miss: 'Miss',
         }[mv.quality]
       : {
+          book: '开局定式',
           best: '最佳',
           good: '良好',
           inaccuracy: '不精确',
@@ -756,8 +780,8 @@ export async function analyzeMatchWithStockfish(
   };
 
   const summary = {
-    w: { best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0, miss: 0 } as Record<MoveQuality, number>,
-    b: { best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0, miss: 0 } as Record<MoveQuality, number>,
+    w: { book: 0, best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0, miss: 0 } as Record<MoveQuality, number>,
+    b: { book: 0, best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0, miss: 0 } as Record<MoveQuality, number>,
   };
 
   if (totalPlies === 0) {
@@ -803,6 +827,7 @@ export async function analyzeMatchWithStockfish(
     // piece it wins. applyUciToSim mutates sim, so this must happen first.
     const bestGain = bestBefore ? uciCaptureValue(sim.board, bestBefore) : 0;
     const bestIsMate = Boolean(prevEval.isMate && (prevEval.mateIn ?? 0) > 0);
+    const isBook = isOpeningBookMove(record.uciMoves.slice(0, i + 1));
 
     const ctx = applyUciToSim(sim, uci);
     if (side === record.playerColor) {
@@ -839,6 +864,7 @@ export async function analyzeMatchWithStockfish(
       bestGain,
       bestIsMate,
       winBefore,
+      isBook,
     });
     summary[side][quality]++;
 

@@ -58,6 +58,7 @@ interface HistoryAnalysisModalProps {
 }
 
 const QUALITY_CLS: Record<MoveQuality, string> = {
+  book: 'q-book',
   best: 'q-best',
   good: 'q-good',
   inaccuracy: 'q-inacc',

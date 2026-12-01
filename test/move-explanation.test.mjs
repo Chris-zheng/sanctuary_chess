@@ -238,3 +238,52 @@ test("the miss rationale names the move that was there", () => {
   assert.match(r.explanation, /错失良机/);
   assert.match(r.explanation, /吃掉对方兵/, "says what the missed move would have won");
 });
+
+// ---------------------------------------------------------------------------
+// Book: opening theory is not graded on engine deltas.
+// ---------------------------------------------------------------------------
+const { isOpeningBookMove } = await import("../src/ai/postGameAnalyzer.ts");
+
+test("a known opening prefix counts as book", () => {
+  // King's Gambit line from the training repertoire.
+  assert.equal(isOpeningBookMove(["e2e4", "e7e5", "f2f4"]), true);
+  assert.equal(
+    isOpeningBookMove(["e2e4", "e7e5", "f2f4", "e5f4", "g1f3", "g7g5", "f1c4", "g5g4"]),
+    true,
+    "the full line is still book, not only its prefix",
+  );
+});
+
+test("a sideline that leaves the book is not book", () => {
+  assert.equal(isOpeningBookMove(["e2e4", "e7e5", "a2a3"]), false);
+  assert.equal(isOpeningBookMove(["a2a4"]), false);
+  assert.equal(isOpeningBookMove([]), false);
+});
+
+test("book beats every other classification, including a big loss", () => {
+  assert.equal(
+    classifyMoveQuality({
+      winLossPct: 30,
+      playedEngineTop: false,
+      bestGain: 9,
+      bestIsMate: true,
+      winBefore: 60,
+      isBook: true,
+    }),
+    "book",
+  );
+});
+
+test("the book badge explains why it is not graded", () => {
+  const f = frames(["e2e4", "e7e5", "g1f3"]);
+  const r = rationale({
+    frame: f[1],
+    prevFrame: f[0],
+    analyzedMove: analyzed({ quality: "book", evalAfterWhiteCp: 20, bestUci: "e2e4" }),
+    prevAnalyzedMove: analyzed({ evalAfterWhiteCp: 20 }),
+    playerColor: "w",
+  });
+
+  assert.equal(r.badgeLabel, "开局定式");
+  assert.match(r.explanation, /开局定式/);
+});

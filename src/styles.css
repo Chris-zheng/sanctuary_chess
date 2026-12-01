@@ -2219,6 +2219,7 @@ body.cinematic-ui-hidden #chess-clocks-bar {
 .am-qual.q-mistake { color: #fb923c; }
 .am-qual.q-blunder { color: #ff6b78; }
 .am-qual.q-miss { color: #a78bfa; }
+.am-qual.q-book { color: #9aa7bd; }
 
 .am-best {
   color: #7bdcb5;
@@ -2599,6 +2600,7 @@ body.cinematic-ui-hidden #chess-clocks-bar {
 .coach-moment-head.q-mistake { color: #fb923c; }
 .coach-moment-head.q-blunder { color: #ff6b78; }
 .coach-moment-head.q-miss { color: #a78bfa; }
+.coach-moment-head.q-book { color: #9aa7bd; }
 
 .coach-moment-moves {
   font-size: 0.72rem;
@@ -4521,6 +4523,7 @@ body.cinematic-ui-hidden #piece-hover-tip {
 .rb-sq-badge.q-mistake { background: #fb923c; }
 .rb-sq-badge.q-blunder { background: #f87171; color: #ffffff; }
 .rb-sq-badge.q-miss { background: #8b5cf6; color: #ffffff; }
+.rb-sq-badge.q-book { background: #64748b; color: #ffffff; }
 
 .rb-arrows-svg {
   position: absolute;
@@ -4564,6 +4567,7 @@ body.cinematic-ui-hidden #piece-hover-tip {
 .rb-cap-quality.q-mistake { color: #fb923c; }
 .rb-cap-quality.q-blunder { color: #ff6b78; }
 .rb-cap-quality.q-miss { color: #a78bfa; }
+.rb-cap-quality.q-book { color: #9aa7bd; }
 
 .rb-ply-counter {
   margin-left: auto;
@@ -5335,13 +5339,13 @@ body.cinematic-ui-hidden #piece-hover-tip {
 
 /* A chip is the piece that was won, so it keeps that piece's colour. */
 .captured-chips.white .captured-chip {
-  color: #2a2f3a;
-  text-shadow: 0 0 1px rgba(255, 255, 255, 0.85);
+  color: #f6efd9;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
 }
 
 .captured-chips.black .captured-chip {
-  color: #f4efe2;
-  text-shadow: 0 0 1px rgba(0, 0, 0, 0.9);
+  color: #dfe6f2;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
 }
 
 .captured-adv {

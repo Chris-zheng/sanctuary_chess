@@ -1750,6 +1750,15 @@ export function initWizardChess() {
     // The tray shows the actual pieces, not just a count, so the types are tracked
     // alongside the counters. Each list holds the pieces that side has won.
     const capturedPieces = { w: [], b: [] };
+    // The engine names pieces in full ('knight'); the tray keys them by letter.
+    const PIECE_LETTER = {
+      pawn: 'p',
+      knight: 'n',
+      bishop: 'b',
+      rook: 'r',
+      queen: 'q',
+      king: 'k',
+    };
 
     // Player Configuration
     let playerColor = 'w';   // 'w' | 'b'
@@ -3763,7 +3772,7 @@ export function initWizardChess() {
           if (piece.color === 'w') capturedByWhite += 1;
           else capturedByBlack += 1;
           if (captured && captured.type) {
-            capturedPieces[piece.color].push(captured.type);
+            capturedPieces[piece.color].push(PIECE_LETTER[captured.type] || captured.type);
           }
           if (useDuelCam) {
             activeDuelSavedCam = null;
@@ -5421,12 +5430,14 @@ export function initWizardChess() {
       if (!inHomeScreen && !viewingTrophyWall) {
         const GLYPH = { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛', k: '♚' };
         const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
-        const total = (list) => list.reduce((sum, t) => sum + (VALUE[t] || 0), 0);
+        // Tolerate either vocabulary, so a mid-game hot reload does not blank the tray.
+        const key = (t) => PIECE_LETTER[t] || t;
+        const total = (list) => list.reduce((sum, t) => sum + (VALUE[key(t)] || 0), 0);
         const chips = (list) =>
           list
             .slice()
-            .sort((a, b) => (VALUE[b] || 0) - (VALUE[a] || 0))
-            .map((t) => `<span class="captured-chip">${GLYPH[t] || ''}</span>`)
+            .sort((a, b) => (VALUE[key(b)] || 0) - (VALUE[key(a)] || 0))
+            .map((t) => `<span class="captured-chip">${GLYPH[key(t)] || ''}</span>`)
             .join('');
         const renderSide = (color) =>
           capturedPieces[color].length

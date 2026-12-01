@@ -240,8 +240,8 @@ export function buildMoveRationale(params: {
     const lossStr = `${analyzedMove.winLossPct.toFixed(1)}%`;
 
     const badgeMap: Record<MoveQuality, string> = isEn
-      ? { best: 'Best Move', good: 'Good Move', inaccuracy: 'Inaccuracy', mistake: 'Mistake', blunder: 'Blunder', miss: 'Missed Chance' }
-      : { best: '最佳', good: '良好', inaccuracy: '不精确', mistake: '失误', blunder: '漏着', miss: '错失' };
+      ? { book: 'Book Move', best: 'Best Move', good: 'Good Move', inaccuracy: 'Inaccuracy', mistake: 'Mistake', blunder: 'Blunder', miss: 'Missed Chance' }
+      : { book: '开局定式', best: '最佳', good: '良好', inaccuracy: '不精确', mistake: '失误', blunder: '漏着', miss: '错失' };
 
     const headline = `${frame.moveNumber}. ${frame.displayMove} · ${badgeMap[q]}`;
     let explanation = '';
@@ -294,6 +294,10 @@ export function buildMoveRationale(params: {
       explanation = isEn
         ? `Not a mistake, but it gives up accuracy: win chance -${lossStr} (${evalDeltaText}).${loose}${fix}`
         : `这步不算错，但不够精确：胜率下降 ${lossStr}（评分 ${evalDeltaText}）。${loose}${fix}`;
+    } else if (q === 'book') {
+      explanation = isEn
+        ? 'Opening theory — this move is part of a known line, so it is not graded on engine deltas. Judging it by the evaluation alone would mark normal developing moves as mistakes.'
+        : '开局定式内的着法：这一路是公认的开局走法，不按引擎分数评级——否则正常的出子着法都会被判成失误。';
     } else if (q === 'miss') {
       // Not "your move was bad" but "the position handed you something and you did
       // not take it" — the distinction is the whole point of this badge.

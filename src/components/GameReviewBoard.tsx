@@ -33,6 +33,7 @@ const CAPTURED_GLYPH: Record<ReplayPieceType, string> = {
 };
 
 const QUALITY_BADGE_SYM: Record<MoveQuality, string> = {
+  book: 'B',
   best: '★',
   good: '✓',
   inaccuracy: '?!',
@@ -42,6 +43,7 @@ const QUALITY_BADGE_SYM: Record<MoveQuality, string> = {
 };
 
 const QUALITY_CLS: Record<MoveQuality, string> = {
+  book: 'q-book',
   best: 'q-best',
   good: 'q-good',
   inaccuracy: 'q-inacc',
