@@ -84,3 +84,44 @@ test('gameToPgn refuses a malformed UCI string instead of throwing', () => {
   });
   assert.equal(bad, null);
 });
+
+// ---------------------------------------------------------------------------
+// Numeric Annotation Glyphs: the only language-independent annotation in PGN, so
+// an exported game can be read by other tools with our ratings intact.
+// ---------------------------------------------------------------------------
+const { annotateMovetext } = await import("../shared/pgn.ts");
+
+test("NAGs are appended after the move they describe", () => {
+  const annotated = annotateMovetext("1. e4 e5 2. Nf3 1-0", ["blunder", null, "best"]);
+  assert.equal(annotated, "1. e4 $4 e5 2. Nf3 $1 1-0", "move numbers and the result are untouched");
+});
+
+test("ratings without a conventional glyph add nothing", () => {
+  assert.equal(annotateMovetext("1. e4 e5", ["good", "book"]), "1. e4 e5");
+  assert.equal(annotateMovetext("1. e4 e5", ["inaccuracy", "mistake"]), "1. e4 $6 e5 $2");
+  assert.equal(annotateMovetext("1. e4 e5", ["miss", null]), "1. e4 $6 e5");
+});
+
+test("an analysed game exports with its annotations", () => {
+  const pgn = rowsToPgn([
+    row(
+      {},
+      {
+        uciMoves: ["e2e4", "e7e5"],
+        analysis: {
+          moves: [
+            { ply: 1, quality: "blunder" },
+            { ply: 2, quality: "book" },
+          ],
+        },
+      },
+    ),
+  ]);
+
+  assert.match(pgn, /1\. e4 \$4 e5 1-0$/, "blunder is $4, book is not annotated");
+});
+
+test("an unanalysed game exports without NAGs", () => {
+  const pgn = rowsToPgn([row()]);
+  assert.doesNotMatch(pgn, /\$[0-9]/);
+});

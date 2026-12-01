@@ -181,11 +181,16 @@ function moveAccuracyFromLoss(winLossPct: number, playedEngineTop = false): numb
   return Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * winLossPct) - 3.1669));
 }
 
-function classifyWinLoss(lossPct: number): MoveQuality {
-  if (lossPct <= 2.2) return 'best';
-  if (lossPct <= 6.5) return 'good';
-  if (lossPct <= 13.5) return 'inaccuracy';
-  if (lossPct <= 24.5) return 'mistake';
+/**
+ * Thresholds follow chess.com's expected-points model (2 / 5 / 10 / 20 percentage
+ * points of win probability), which is the scale our label set comes from. The
+ * previous 2.2 / 6.5 / 13.5 / 24.5 numbers had no source and under-reported errors.
+ */
+export function classifyWinLoss(lossPct: number): MoveQuality {
+  if (lossPct <= 2) return 'best';
+  if (lossPct <= 5) return 'good';
+  if (lossPct <= 10) return 'inaccuracy';
+  if (lossPct <= 20) return 'mistake';
   return 'blunder';
 }
 

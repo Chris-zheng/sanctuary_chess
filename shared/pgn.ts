@@ -42,6 +42,50 @@ export interface SiteGameForPgn {
   result: string;
   aiElo: number | null;
   payload: ReturnType<typeof parseSiteMatchPayload>;
+  /** Move quality per ply (1-based index into uciMoves), when the game was analysed. */
+  qualities?: (string | null)[];
+}
+
+/**
+ * Standard Numeric Annotation Glyphs (PGN `$1`..`$6`) for each rating.
+ *
+ * NAGs are the only language-independent part of move annotation, so exporting them
+ * makes the file readable by other tools instead of only by us. Ratings without a
+ * conventional glyph (good, book) contribute nothing.
+ */
+const QUALITY_NAG: Record<string, string> = {
+  brilliant: '$3',
+  best: '$1',
+  inaccuracy: '$6',
+  mistake: '$2',
+  blunder: '$4',
+  miss: '$6',
+};
+
+/**
+ * Appends NAGs to a movetext string, in ply order.
+ *
+ * chess.js writes plain SAN without annotations, and it has no API for NAGs, so the
+ * tokens are walked and annotated here. Move numbers (`12.`, `12...`) and the result
+ * token are passed through untouched.
+ */
+export function annotateMovetext(movetext: string, qualities: (string | null)[]): string {
+  const tokens = movetext.trim().split(/\s+/);
+  const out: string[] = [];
+  let ply = 0;
+
+  for (const token of tokens) {
+    if (/^\d+\.+$/.test(token) || /^(1-0|0-1|1\/2-1\/2|\*)$/.test(token)) {
+      out.push(token);
+      continue;
+    }
+
+    const nag = QUALITY_NAG[String(qualities[ply] ?? '')] ?? null;
+    ply += 1;
+    out.push(nag ? `${token} ${nag}` : token);
+  }
+
+  return out.join(' ');
 }
 
 /**
@@ -79,7 +123,16 @@ export function gameToPgn(game: SiteGameForPgn, options: PgnOptions = {}): strin
   chess.setHeader('TimeControl', game.payload.timeControl);
   if (game.payload.termination) chess.setHeader('Termination', game.payload.termination);
 
-  return chess.pgn();
+  const pgn = chess.pgn();
+  if (game.qualities && game.qualities.some(Boolean)) {
+    const split = pgn.indexOf('\n\n');
+    if (split > 0) {
+      const headers = pgn.slice(0, split);
+      const movetext = pgn.slice(split + 2);
+      return `${headers}\n\n${annotateMovetext(movetext, game.qualities)}`;
+    }
+  }
+  return pgn;
 }
 
 /** Converts stored rows into one multi-game PGN document. */
@@ -87,13 +140,15 @@ export function rowsToPgn(rows: SiteMatchRow[], options: PgnOptions = {}): strin
   const games: string[] = [];
 
   for (const row of rows) {
+    const payload = parseSiteMatchPayload(row.payload_json);
     const pgn = gameToPgn(
       {
         timestamp: Number(row.timestamp),
         playerColor: row.player_color === 'b' ? 'b' : 'w',
         result: String(row.result),
         aiElo: row.ai_elo === null ? null : Number(row.ai_elo),
-        payload: parseSiteMatchPayload(row.payload_json),
+        payload,
+        qualities: payload.qualities,
       },
       options,
     );

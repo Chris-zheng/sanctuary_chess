@@ -287,3 +287,19 @@ test("the book badge explains why it is not graded", () => {
   assert.equal(r.badgeLabel, "开局定式");
   assert.match(r.explanation, /开局定式/);
 });
+
+// ---------------------------------------------------------------------------
+// Thresholds follow chess.com's expected-points scale: 2 / 5 / 10 / 20.
+// ---------------------------------------------------------------------------
+const { classifyWinLoss } = await import("../src/ai/postGameAnalyzer.ts");
+
+test("the classification boundaries sit at 2 / 5 / 10 / 20", () => {
+  assert.equal(classifyWinLoss(1.9), "best");
+  assert.equal(classifyWinLoss(2.1), "good");
+  assert.equal(classifyWinLoss(4.9), "good");
+  assert.equal(classifyWinLoss(5.1), "inaccuracy");
+  assert.equal(classifyWinLoss(9.9), "inaccuracy");
+  assert.equal(classifyWinLoss(10.1), "mistake");
+  assert.equal(classifyWinLoss(19.9), "mistake");
+  assert.equal(classifyWinLoss(20.1), "blunder");
+});

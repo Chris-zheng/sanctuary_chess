@@ -381,6 +381,8 @@ export interface SiteMatchPayload {
   termination: string;
   movesCount: number;
   uciMoves: string[];
+  /** Per-ply move quality taken from a stored analysis, when the game has one. */
+  qualities: (string | null)[];
 }
 
 export function parseSiteMatchPayload(raw: string): SiteMatchPayload {
@@ -396,12 +398,27 @@ export function parseSiteMatchPayload(raw: string): SiteMatchPayload {
     ? payload.uciMoves.filter((move): move is string => typeof move === 'string')
     : [];
 
+  // The client stores the whole analysis inside the record. It is optional: a game
+  // exported before being analysed simply has no annotations.
+  const analysis = payload.analysis as { moves?: unknown } | undefined;
+  const analysisMoves = Array.isArray(analysis?.moves)
+    ? (analysis.moves as { ply?: unknown; quality?: unknown }[])
+    : [];
+  const qualityByPly = new Map<number, string>();
+  for (const item of analysisMoves) {
+    if (typeof item?.ply === 'number' && typeof item?.quality === 'string') {
+      qualityByPly.set(item.ply, item.quality);
+    }
+  }
+  const qualities = moves.map((_, index) => qualityByPly.get(index + 1) ?? null);
+
   return {
     timeControl: typeof payload.timeControlLabel === 'string' ? payload.timeControlLabel : 'unknown',
     trainingMode: typeof payload.trainingModeName === 'string' ? payload.trainingModeName : '',
     termination: typeof payload.termination === 'string' ? payload.termination : '',
     movesCount: Number.isFinite(movesCount) && movesCount > 0 ? movesCount : moves.length,
     uciMoves: moves,
+    qualities,
   };
 }
 
