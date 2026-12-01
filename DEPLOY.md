@@ -420,13 +420,31 @@ curl -s https://api.github.com/repos/Chris-zheng/sanctuary_chess/branches/main |
 # 期望 "protected":true
 ```
 
-如果仍是 `false`，按这三个原因排查（按实际踩到的顺序）：
+如果仍是 `false`，先看规则到底挂在哪个分支上——这一步能直接指认原因：
 
-1. **规则没保存**。新版界面是两步：先 `Create ruleset`，配置完还要点一次 **Create**；经典界面是
+```bash
+# 列出所有 ruleset 的 id / 名称 / 是否生效
+curl -s https://api.github.com/repos/Chris-zheng/sanctuary_chess/rulesets | grep -E '"(id|name|enforcement)"'
+
+# 逐个看它匹配的分支（把 <id> 换成上面的 id）
+curl -s https://api.github.com/repos/Chris-zheng/sanctuary_chess/rulesets/<id> \
+  | grep -A3 '"ref_name"'
+```
+
+**真实案例（2026-12）**：建了两个 ruleset，`enforcement: active`，但 `include refs` 是
+`refs/heads/rule#1` —— 也就是规则被挂到了一个叫 `rule#1` 的分支上（把规则名填进了目标分支）。
+`main` 因此完全没被保护，而界面上看起来"已经配置好了"。
+
+正确做法：编辑该 ruleset → **Target branches** 里删掉 `rule#1`，改成 `main`
+（或直接选 "Include default branch"）→ Save。两个 ruleset 都要改，或者合并成一个。
+
+按这三个原因排查（按实际踩到的顺序）：
+
+1. **目标分支选错**。规则名/pattern 必须是 `main`（不是 `master`，不是规则名，也不能空着）；用
+   Rulesets 时 Target 要包含 **Default branch**，且 Enforcement status 必须是 **Active**——选成
+   `Disabled` 或 `Evaluate` 都不会拦截推送。
+2. **规则没保存**。新版界面是两步：先 `Create ruleset`，配置完还要点一次 **Create**；经典界面是
    `Add rule` → 填完点 **Create**。只填不点等于没做。
-2. **目标分支选错**。规则名/pattern 必须是 `main`（不是 `master`，也不是空着）；用 Rulesets 时
-   Target 要包含 **Default branch**，且 Enforcement status 必须是 **Active**——选成 `Disabled` 或
-   `Evaluate` 都不会拦截推送。
 3. **两个入口混了**。`Settings → Branches` 是经典保护，`Settings → Rules → Rulesets` 是新机制；
    在其中一个里看到"已配置"，不代表另一个生效。公开 API 能分别查：
 
