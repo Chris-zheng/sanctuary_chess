@@ -16,6 +16,8 @@ export interface CronUser {
   username: string;
   timezone: string;
   locale: Locale;
+  /** How many training days the generated plan should fill. */
+  trainingDaysPerWeek: number;
 }
 
 export type SkipReason = 'delivered' | 'recently-failed' | 'report-exists';

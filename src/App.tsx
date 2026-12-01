@@ -141,7 +141,7 @@ const DEFAULT_CONFIG: EngineConfigState = {
   activePieceSetId: getStoredPieceSetId(),
   activeThemeId: 'classic_marble',
   audioEnabled: true,
-  audioAmbienceEnabled: true,
+  audioAmbienceEnabled: false,
   audioVolume: 0.7,
   vfxEnabled: true,
   detectedOpening: null,

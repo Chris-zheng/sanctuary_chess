@@ -286,3 +286,36 @@ test('the site guidance is absent when the player played nothing here', () => {
   assert.doesNotMatch(zh.user, /绝不能相加/);
   assert.match(zh.user, /"site":\{"games":0/, 'the block is still present, just empty');
 });
+
+// ---------------------------------------------------------------------------
+// The training-days preference has to reach the model and be checked, otherwise
+// the setting is decorative.
+// ---------------------------------------------------------------------------
+
+test('the requested number of training days is stated in the prompt', () => {
+  const facts = computeFacts([storedGame()], 0, 'UTC');
+  assert.match(buildReportMessages(facts, 'zh', 5).user, /每周训练 5 天/);
+  assert.match(buildReportMessages(facts, 'en', 5).user, /trains 5 day/);
+  assert.doesNotMatch(
+    buildReportMessages(facts, 'zh').user,
+    /每周训练/,
+    'no instruction when the preference is unknown',
+  );
+});
+
+test('a plan far from the requested size is rejected, a near miss is not', () => {
+  const plan = (n) =>
+    Array.from({ length: n }, (_, i) => ({ kind: 'puzzle', title: `set ${i}`, detail: '20 puzzles' }));
+
+  // 4 on a 5-day request: accepted, because losing the whole report over one item is worse.
+  assert.equal(parseWeeklyReport({ ...validReport, trainingPlan: plan(4) }, 5).trainingPlan.length, 4);
+  assert.equal(parseWeeklyReport({ ...validReport, trainingPlan: plan(7) }, 5).trainingPlan.length, 7);
+
+  for (const count of [2, 9]) {
+    assert.throws(
+      () => parseWeeklyReport({ ...validReport, trainingPlan: plan(count) }, 5),
+      (err) => err instanceof ReportValidationError && /expected about 5/.test(err.message),
+      `${count} items must not pass for a 5-day plan`,
+    );
+  }
+});

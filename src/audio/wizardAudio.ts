@@ -111,7 +111,7 @@ class WizardAudioEngine {
   // Cathedral ambient bed nodes
   private ambienceGain: GainNode | null = null;
   private ambienceNodesStarted = false;
-  private ambienceEnabled = true;
+  private ambienceEnabled = false;
 
   private enabled = true;
   private volume = 0.7;
@@ -123,7 +123,8 @@ class WizardAudioEngine {
     try {
       const savedEnabled = localStorage.getItem('wizard_chess_audio_enabled');
       if (savedEnabled !== null) this.enabled = savedEnabled === 'true';
-      const savedAmb = localStorage.getItem('wizard_chess_audio_ambience');
+      // Ambience is a background bed, not feedback: opt-in rather than opt-out.
+    const savedAmb = localStorage.getItem('wizard_chess_audio_ambience');
       if (savedAmb !== null) this.ambienceEnabled = savedAmb === 'true';
       const savedVol = localStorage.getItem('wizard_chess_audio_volume');
       if (savedVol !== null) {
