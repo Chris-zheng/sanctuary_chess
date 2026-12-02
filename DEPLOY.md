@@ -411,6 +411,47 @@ gh api repos/Chris-zheng/sanctuary_chess/branches/main/protection \
 再做一次真实验证：在 CI 未通过时尝试直接 `git push origin main`，应当被拒绝并提示
 `protected branch hook declined` 或 `Required status check ... is expected`。
 
+### 补必需检查（规则已建但列表为空时）
+
+`protected=true` 不代表 CI 会拦。规则里的 `required_status_checks` 如果是个空数组，就只挡强推和删号，
+红的构建照样能进 main。检查：
+
+```bash
+curl -s https://api.github.com/repos/Chris-zheng/sanctuary_chess/rulesets/<规则id> \
+  | python -c "import json,sys; r=json.load(sys.stdin); print([x['parameters']['required_status_checks']['contexts'] for x in r['rules'] if x['type']=='required_status_checks'])"
+# 期望 ['verify (ubuntu-latest)', 'verify (windows-latest)']，空列表 = 没配
+```
+
+补上（网页）：
+
+1. `Settings → Rules → Rulesets` → 点开名字里带 `required_status_checks` 的那个
+2. 找到 **Required status checks** → 点搜索框
+3. 逐个选中 `verify (ubuntu-latest)`、`verify (windows-latest)`
+   ⚠️ 搜不到说明该 check 近期没在这个仓库跑过；先推一次触发 Actions，再回来
+4. **Save changes**
+
+补上（API，需要带 admin 权限的 token）：
+
+```bash
+gh api -X PUT repos/Chris-zheng/sanctuary_chess/rulesets/<规则id> --input - <<'JSON'
+{
+  "rules": [{
+    "type": "required_status_checks",
+    "parameters": {
+      "strict_required_status_checks_policy": true,
+      "required_status_checks": [
+        { "context": "verify (ubuntu-latest)" },
+        { "context": "verify (windows-latest)" }
+      ]
+    }
+  }]
+}
+JSON
+```
+
+> `e2e (ubuntu-latest)` 目前**不**设为必需：浏览器测试偶发不稳，强制它会促使人绕过保护。
+> 先观察一段时间再决定。
+
 ### 如果设置完发现没生效
 
 不需要登录也能看出来（仓库是公开的）：
