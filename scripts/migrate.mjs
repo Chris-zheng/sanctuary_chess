@@ -83,9 +83,10 @@ for (const name of pending) {
   const file = path.join(MIGRATIONS_DIR, name);
   console.log(`applying ${version}...`);
   try {
-    // The file is read here and passed as text: d1 execute --file resolves paths
-    // relative to the process, which makes this harder to reason about.
-    wrangler(['--command', readFileSync(file, 'utf8')]);
+    // The SQL is passed as ONE argv element via `--command=...`. Passing it as a
+    // separate value breaks as soon as the file starts with a `--` comment: wrangler's
+    // argument parser reads that comment as unknown flags.
+    wrangler([`--command=${readFileSync(file, 'utf8')}`]);
     wrangler([
       '--command',
       `INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('${version}', ${Date.now()})`,

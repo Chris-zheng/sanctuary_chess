@@ -19,6 +19,9 @@ export type PlanKind = 'drill' | 'opening' | 'puzzle' | 'game' | 'study';
 
 const PLAN_KINDS: PlanKind[] = ['drill', 'opening', 'puzzle', 'game', 'study'];
 
+/** Seven training days plus one spare, so a slightly long plan still fits. */
+const MAX_PLAN_ITEMS = 8;
+
 export interface PlanItem {
   kind: PlanKind;
   title: string;
@@ -90,7 +93,9 @@ function planItems(value: unknown, issues: string[]): PlanItem[] {
     return [];
   }
 
-  return value.slice(0, 4).map((entry, index) => {
+  // The cap bounds the output size, not the plan: the user can ask for up to seven
+  // training days, and truncating to four made that preference impossible to honour.
+  return value.slice(0, MAX_PLAN_ITEMS).map((entry, index) => {
     const record = (entry ?? {}) as Record<string, unknown>;
     const rawKind = String(record.kind ?? '').trim().toLowerCase();
     const kind = (PLAN_KINDS as string[]).includes(rawKind) ? (rawKind as PlanKind) : 'study';
@@ -106,8 +111,29 @@ function planItems(value: unknown, issues: string[]): PlanItem[] {
   });
 }
 
+/**
+ * The plan length is a user preference (how many training days they want), so it is
+ * checked here — but leniently. Losing a whole report because the model wrote four
+ * items instead of five is a worse outcome than a plan that is one item short, so
+ * only a gross mismatch (less than N-1, or more than N+2) fails validation and walks
+ * to the next provider.
+ */
+function checkedPlan(value: unknown, issues: string[], expectedPlanDays?: number): PlanItem[] {
+  const plan = planItems(value, issues);
+  if (!expectedPlanDays || plan.length === 0) return plan;
+
+  const min = Math.max(1, expectedPlanDays - 1);
+  const max = expectedPlanDays + 2;
+  if (plan.length < min || plan.length > max) {
+    issues.push(
+      `trainingPlan has ${plan.length} items, expected about ${expectedPlanDays} (allowed ${min}-${max})`,
+    );
+  }
+  return plan;
+}
+
 /** Validates and normalises model output into the stored report shape. */
-export function parseWeeklyReport(raw: unknown): WeeklyReport {
+export function parseWeeklyReport(raw: unknown, expectedPlanDays?: number): WeeklyReport {
   const issues: string[] = [];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new ReportValidationError(['output must be a JSON object']);
@@ -120,7 +146,7 @@ export function parseWeeklyReport(raw: unknown): WeeklyReport {
     summary: requiredString(value.summary, 'summary', 400, issues),
     strengths: itemList(value.strengths, 'strengths', 3, issues),
     weaknesses: itemList(value.weaknesses, 'weaknesses', 3, issues),
-    trainingPlan: planItems(value.trainingPlan, issues),
+    trainingPlan: checkedPlan(value.trainingPlan, issues, expectedPlanDays),
     encouragement: optionalString(value.encouragement, 80),
   };
 
@@ -171,6 +197,7 @@ const OUTPUT_SHAPE = `{
 export function buildReportMessages(
   facts: WeeklyFacts,
   locale: Locale,
+  planDays?: number,
 ): { system: string; user: string } {
   const noGames = facts.totals.games === 0 && facts.site.games === 0;
   const hasSite = facts.site.games > 0;
@@ -178,6 +205,14 @@ export function buildReportMessages(
   const hasMistakes = facts.mistakes.harvestedCount > 0 || facts.mistakes.dueCount > 0;
   const languageRule =
     locale === 'en' ? 'Write the JSON string values in English.' : 'JSON 的字符串内容用简体中文书写。';
+
+  // The user picks how many days a week they can train; the plan has to match it or
+  // the setting is decorative.
+  const planRule = planDays
+    ? locale === 'en'
+      ? `The player trains ${planDays} day(s) per week. The trainingPlan must contain exactly ${planDays} items, one per training day.`
+      : `该棋手每周训练 ${planDays} 天。trainingPlan 必须正好 ${planDays} 条，每条对应一个训练日。`
+    : '';
 
   const noGamesRule = noGames
     ? locale === 'en'
@@ -211,6 +246,7 @@ export function buildReportMessages(
     OUTPUT_SHAPE,
     '',
     languageRule,
+    planRule,
     siteRule,
     behavioralRule,
     noGamesRule,
@@ -261,6 +297,8 @@ export interface GenerateOptions {
   weekStart: number;
   timezone: string;
   locale: Locale;
+  /** How many training days the plan should fill (user preference). */
+  trainingDaysPerWeek?: number;
   /**
    * Best-effort import hook, called once when the week contains no external games.
    *
@@ -322,7 +360,7 @@ export async function generateWeeklyReport(options: GenerateOptions): Promise<Ge
     }
 
     const facts = computeFacts(games, weekStart, options.timezone, siteMatches, mistakeSummary);
-    const messages = buildReportMessages(facts, options.locale);
+    const messages = buildReportMessages(facts, options.locale, options.trainingDaysPerWeek);
 
     // Walk the provider chain. A failure — missing model, upstream error, or output
     // that fails validation — falls through to the next provider, because a second
@@ -340,7 +378,7 @@ export async function generateWeeklyReport(options: GenerateOptions): Promise<Ge
           // Reasoning models bill thinking against this budget; 900 truncated them.
           maxTokens: 2500,
         });
-        report = parseWeeklyReport(result.data);
+        report = parseWeeklyReport(result.data, options.trainingDaysPerWeek);
         completion = result;
         break;
       } catch (err) {
