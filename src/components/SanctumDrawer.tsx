@@ -24,6 +24,7 @@ import type { BoardMinimapState } from './BoardMinimap';
 import { EloControl } from './EloControl';
 import type { PieceBadgeMode } from '../vfx/pieceReadability';
 import type { ChronicleMode } from '../ai/moveChronicle';
+import type { DeliberateCandidateState, VisionDrillUiState } from './OtbVisionOverlay';
 
 export interface LiveEvalState {
   cpWhite: number;
@@ -55,6 +56,11 @@ export interface EngineConfigState {
   materialDiff: MaterialDiffState;
   activeCameraPreset: string;
   lockGlobalView?: boolean;
+  tournamentFocusMode?: boolean;
+  deliberateMode?: boolean;
+  deliberateCandidate?: DeliberateCandidateState | null;
+  deliberateStats?: { reviewed: number; reconsidered: number; threatsSpotted: number };
+  visionDrill?: VisionDrillUiState;
   aiThinking: boolean;
   activePieceSetId: PieceSetId;
   activeThemeId: string;
@@ -103,6 +109,9 @@ interface SanctumDrawerProps {
   onToggleVfx: (enabled: boolean) => void;
   onSelectBadgeMode: (mode: PieceBadgeMode) => void;
   onSelectChronicleMode: (mode: ChronicleMode) => void;
+  onToggleTournamentFocus: (enabled: boolean) => void;
+  onToggleDeliberateMode: (enabled: boolean) => void;
+  onStartVisionDrill: () => void;
 }
 
 export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
@@ -124,6 +133,9 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
   onToggleVfx,
   onSelectBadgeMode,
   onSelectChronicleMode,
+  onToggleTournamentFocus,
+  onToggleDeliberateMode,
+  onStartVisionDrill,
 }) => {
   const isEn = locale === 'en';
   const t = UI_TEXT[locale];
@@ -353,6 +365,61 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
                 );
               })}
             </div>
+          </section>
+
+          <hr className="sanctum-hr" />
+
+          {/* 3.5 OTB 3D Deliberate Training Arena */}
+          <section className="sanctum-section">
+            <div className="sanctum-section-head">
+              <span className="sanctum-label">{t.otbSectionTitle}</span>
+              <span className="sanctum-meta-text">{t.otbSectionSub}</span>
+            </div>
+
+            <div className="sanctum-toggle-row">
+              <div className="sanctum-toggle-copy">
+                <span className="sanctum-toggle-name">{t.otbFocusLabel}</span>
+                <span className="sanctum-select-hint">{t.otbFocusDesc}</span>
+              </div>
+              <button
+                type="button"
+                id="btn-otb-focus-toggle"
+                className={`sanctum-switch ${config.tournamentFocusMode ? 'on' : ''}`}
+                onClick={() => onToggleTournamentFocus(!config.tournamentFocusMode)}
+                aria-pressed={Boolean(config.tournamentFocusMode)}
+              >
+                {config.tournamentFocusMode ? t.stateOn : t.stateOff}
+              </button>
+            </div>
+
+            <div className="sanctum-toggle-row">
+              <div className="sanctum-toggle-copy">
+                <span className="sanctum-toggle-name">{t.otbDeliberateLabel}</span>
+                <span className="sanctum-select-hint">{t.otbDeliberateDesc}</span>
+              </div>
+              <button
+                type="button"
+                id="btn-otb-deliberate-toggle"
+                className={`sanctum-switch ${config.deliberateMode ? 'on' : ''}`}
+                onClick={() => onToggleDeliberateMode(!config.deliberateMode)}
+                aria-pressed={Boolean(config.deliberateMode)}
+              >
+                {config.deliberateMode ? t.stateOn : t.stateOff}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              id="btn-otb-vision-start"
+              className={`sanctum-drill-item ${config.visionDrill?.active ? 'active' : ''}`}
+              onClick={() => {
+                onStartVisionDrill();
+                onClose();
+              }}
+            >
+              <span className="sanctum-drill-name">{t.otbVisionLaunchBtn}</span>
+              <span className="sanctum-drill-sub">{t.otbVisionLaunchSub}</span>
+            </button>
           </section>
 
           <hr className="sanctum-hr" />

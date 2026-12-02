@@ -30,6 +30,7 @@ const EXPECTED_TABLES = [
   'weekly_plan_items',
   'unlocked_badges',
   'coach_reports',
+  'mistake_cards',
 ];
 
 let server;
@@ -146,10 +147,37 @@ test('deleting a user cascades to imported games, runs, reports and plan items',
     'INSERT INTO weekly_plan_items (id, report_id, user_id, week_start, position, kind, title) VALUES (?, ?, ?, ?, ?, ?, ?)',
     ['item-1', 'report-cascade', userId, weekStart, 0, 'drill', 'K+P endgames'],
   );
+  await d1.query(
+    `INSERT INTO mistake_cards (
+      id, user_id, source, source_game_id, ply, fen, player_color, played_uci, best_uci,
+      win_loss_pct, phase, next_review_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      'mc-cascade-1',
+      userId,
+      'site',
+      'match-1',
+      12,
+      'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
+      'w',
+      'e2e4',
+      'd2d4',
+      22.5,
+      'middlegame',
+      weekStart,
+      1,
+    ],
+  );
 
   await d1.query('DELETE FROM users WHERE id = ?', [userId]);
 
-  for (const table of ['external_games', 'weekly_runs', 'weekly_reports', 'weekly_plan_items']) {
+  for (const table of [
+    'external_games',
+    'weekly_runs',
+    'weekly_reports',
+    'weekly_plan_items',
+    'mistake_cards',
+  ]) {
     const res = await d1.query(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`, [userId]);
     assert.equal(res.results[0].n, 0, `${table} rows survived the user delete`);
   }
@@ -170,3 +198,33 @@ test('re-importing the same chess.com game is a no-op on (source, external_id)',
   const res = await d1.query("SELECT COUNT(*) AS n FROM external_games WHERE external_id = 'same-game'");
   assert.equal(res.results[0].n, 1);
 });
+
+test('mistake_cards enforces uniqueness on (user_id, source, source_game_id, ply)', async () => {
+  const userId = await insertUser('mc-unique');
+  const insertCard = (id) =>
+    d1.query(
+      `INSERT INTO mistake_cards (
+        id, user_id, source, source_game_id, ply, fen, player_color, played_uci, best_uci,
+        win_loss_pct, phase, next_review_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        userId,
+        'lichess',
+        'lich-game-1',
+        18,
+        'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
+        'b',
+        'e7e5',
+        'c7c5',
+        19.4,
+        'opening',
+        1000,
+        1000,
+      ],
+    );
+
+  await insertCard('mc-u-1');
+  await assert.rejects(() => insertCard('mc-u-2'), /UNIQUE|constraint/i);
+});
+

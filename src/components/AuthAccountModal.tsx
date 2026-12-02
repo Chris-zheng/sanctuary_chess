@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   type CloudAccountState,
+  deleteCloudAccount,
   fetchCloudPreferences,
   loginCloudAccount,
   logoutCloudAccount,
   registerCloudAccount,
   requestPasswordReset,
-  updateCloudChessComUsername,
+  updateCloudExternalAccounts,
   updateCloudPreferences,
 } from '../data/cloudAccount';
 import { type Locale, UI_TEXT } from '../i18n/locale';
@@ -46,7 +47,12 @@ interface AuthAccountModalProps {
   onClose: () => void;
   onAuthSuccess: (mode: 'login' | 'register') => Promise<void>;
   onManualSync: () => Promise<void>;
-  onProfileUpdated?: (chessComUsername: string, coachReportCleared: boolean) => void;
+  onProfileUpdated?: (updated: {
+    chessComUsername: string;
+    lichessUsername: string;
+    coachReportCleared: boolean;
+    changedField: 'chesscom' | 'lichess';
+  }) => void;
   onLoggedOut: (prevUserId: string | null) => void;
 }
 
@@ -71,8 +77,16 @@ function formatAuthError(code: string, locale: Locale): string {
       return isEn
         ? 'Chess.com username must be 3–25 letters, numbers, _ or -.'
         : 'Chess.com 用户名需为 3–25 位字母、数字、下划线或连字符。';
+    case 'INVALID_LICHESS_USERNAME':
+      return isEn
+        ? 'Lichess username must be 2–20 letters, numbers, _ or -.'
+        : 'Lichess 用户名需为 2–20 位字母、数字、下划线或连字符。';
     case 'INVALID_TIMEZONE':
       return isEn ? 'Please select a valid timezone.' : '请选择有效的时区。';
+    case 'PASSWORD_REQUIRED':
+      return isEn ? 'Please enter your current password to confirm.' : '请输入当前账号密码以确认操作。';
+    case 'INVALID_PASSWORD':
+      return isEn ? 'Password does not match your account.' : '登录密码不正确，未执行注销。';
     default:
       return isEn
         ? `Request failed (${code}). Please try again.`
@@ -102,7 +116,9 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [chessComId, setChessComId] = useState('');
+  const [lichessId, setLichessId] = useState('');
   const [profileChessCom, setProfileChessCom] = useState('');
+  const [profileLichess, setProfileLichess] = useState('');
   const [prefTimezone, setPrefTimezone] = useState<string>(() => getBrowserTimezone());
   const [prefLocale, setPrefLocale] = useState<'zh' | 'en'>(locale);
   const [prefWeeklyEnabled, setPrefWeeklyEnabled] = useState<boolean>(true);
@@ -111,6 +127,8 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
 
   const timezoneOptions = useMemo(() => {
     const set = new Set<string>(COMMON_TIMEZONES);
@@ -124,9 +142,12 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
     if (open) {
       setErrorMsg(null);
       setInfoMsg(null);
+      setConfirmDeleteOpen(false);
+      setDeletePassword('');
       setProfileChessCom(account.user?.chessComUsername || '');
+      setProfileLichess(account.user?.lichessUsername || '');
     }
-  }, [open, account.user?.chessComUsername]);
+  }, [open, account.user?.chessComUsername, account.user?.lichessUsername]);
 
   useEffect(() => {
     if (!open || !account.authenticated || !account.user) {
@@ -166,6 +187,7 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
           email,
           password,
           chessComUsername: chessComId.trim() || undefined,
+          lichessUsername: lichessId.trim() || undefined,
         });
         await onAuthSuccess('register');
         setPassword('');
@@ -208,10 +230,42 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
     setInfoMsg(null);
     setBusy(true);
     try {
-      const updated = await updateCloudChessComUsername(profileChessCom.trim());
+      const updated = await updateCloudExternalAccounts({
+        chessComUsername: profileChessCom.trim(),
+      });
       setProfileChessCom(updated.chessComUsername);
-      onProfileUpdated?.(updated.chessComUsername, updated.coachReportCleared);
+      onProfileUpdated?.({
+        chessComUsername: updated.chessComUsername,
+        lichessUsername: updated.lichessUsername,
+        coachReportCleared: updated.coachReportCleared,
+        changedField: 'chesscom',
+      });
       setInfoMsg(t.authProfileSaved);
+    } catch (err: any) {
+      const code = typeof err?.message === 'string' ? err.message : 'ERROR';
+      setErrorMsg(formatAuthError(code, locale));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveLichess = async () => {
+    if (busy) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setBusy(true);
+    try {
+      const updated = await updateCloudExternalAccounts({
+        lichessUsername: profileLichess.trim(),
+      });
+      setProfileLichess(updated.lichessUsername);
+      onProfileUpdated?.({
+        chessComUsername: updated.chessComUsername,
+        lichessUsername: updated.lichessUsername,
+        coachReportCleared: updated.coachReportCleared,
+        changedField: 'lichess',
+      });
+      setInfoMsg(t.authLichessSaved);
     } catch (err: any) {
       const code = typeof err?.message === 'string' ? err.message : 'ERROR';
       setErrorMsg(formatAuthError(code, locale));
@@ -270,8 +324,36 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
       const prevUserId = await logoutCloudAccount();
       setPassword('');
       setProfileChessCom('');
+      setProfileLichess('');
       setChessComId('');
+      setLichessId('');
       onLoggedOut(prevUserId);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    if (busy) return;
+    if (!deletePassword.trim()) {
+      setErrorMsg(formatAuthError('PASSWORD_REQUIRED', locale));
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      const prevUserId = await deleteCloudAccount(deletePassword);
+      setDeletePassword('');
+      setConfirmDeleteOpen(false);
+      setPassword('');
+      setProfileChessCom('');
+      setProfileLichess('');
+      onLoggedOut(prevUserId);
+      onClose();
+    } catch (err: any) {
+      const code = typeof err?.message === 'string' ? err.message : 'DELETE_FAILED';
+      setErrorMsg(formatAuthError(code, locale));
     } finally {
       setBusy(false);
     }
@@ -359,6 +441,31 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
                 </div>
               </div>
 
+              <div className="auth-field-group">
+                <label className="auth-label" htmlFor="profile-lichess-input">
+                  {t.authLichessLabel}
+                </label>
+                <div className="auth-inline-row">
+                  <input
+                    id="profile-lichess-input"
+                    type="text"
+                    className="chesscom-input"
+                    value={profileLichess}
+                    onChange={(e) => setProfileLichess(e.target.value)}
+                    placeholder={t.authLichessPlaceholder}
+                    autoComplete="off"
+                  />
+                  <button
+                    type="button"
+                    className="hud-btn"
+                    onClick={handleSaveLichess}
+                    disabled={busy}
+                  >
+                    {t.authSaveBtn}
+                  </button>
+                </div>
+              </div>
+
               <div className="auth-prefs-section">
                 <div className="auth-prefs-head">
                   <span className="auth-label">{t.prefsSectionTitle}</span>
@@ -430,6 +537,51 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
                     {t.prefsSaveBtn}
                   </button>
                 </div>
+              </div>
+
+              <div className="auth-data-section">
+                <span className="auth-label">{t.authDataSectionTitle}</span>
+                <div className="auth-data-actions">
+                  <a href="/api/user/export" download className="hud-btn">
+                    {t.authExportDataBtn}
+                  </a>
+                  <button
+                    type="button"
+                    className="hud-btn danger"
+                    onClick={() => {
+                      setConfirmDeleteOpen((prev) => !prev);
+                      setDeletePassword('');
+                      setErrorMsg(null);
+                    }}
+                    disabled={busy}
+                  >
+                    {t.authDeleteBtn}
+                  </button>
+                </div>
+
+                {confirmDeleteOpen && (
+                  <div className="auth-delete-panel">
+                    <p className="auth-delete-warn">{t.authDeleteWarn}</p>
+                    <div className="auth-inline-row">
+                      <input
+                        type="password"
+                        className="chesscom-input"
+                        value={deletePassword}
+                        onChange={(e) => setDeletePassword(e.target.value)}
+                        placeholder={t.authDeletePasswordPlaceholder}
+                        autoComplete="current-password"
+                      />
+                      <button
+                        type="button"
+                        className="hud-btn danger"
+                        onClick={handleDeleteAccount}
+                        disabled={busy || !deletePassword.trim()}
+                      >
+                        {busy ? t.authWorking : t.authDeleteConfirmBtn}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {errorMsg && <div className="chesscom-error">{errorMsg}</div>}
@@ -562,6 +714,20 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
                       value={chessComId}
                       onChange={(e) => setChessComId(e.target.value)}
                       placeholder={t.authChessComPlaceholder}
+                      autoComplete="off"
+                    />
+                  </div>
+                  <div className="auth-field-group">
+                    <label className="auth-label" htmlFor="auth-lichess">
+                      {t.authLichessOptional}
+                    </label>
+                    <input
+                      id="auth-lichess"
+                      type="text"
+                      className="chesscom-input"
+                      value={lichessId}
+                      onChange={(e) => setLichessId(e.target.value)}
+                      placeholder={t.authLichessPlaceholder}
                       autoComplete="off"
                     />
                   </div>

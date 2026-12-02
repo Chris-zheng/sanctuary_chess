@@ -5,6 +5,8 @@
 // Auth uses the same HttpOnly session cookie as the game (credentials: 'include'),
 // with the CSRF header the API expects on mutations.
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { buildPlanItemLaunchUrl } from '../../shared/launchIntent';
+import LongitudinalPanel, { type LongitudinalDataDto } from './LongitudinalPanel';
 import './report.css';
 
 interface ReportListItem {
@@ -42,7 +44,23 @@ interface FactsDto {
   rating: { first: number | null; last: number | null; delta: number | null; avgOpponent: number | null };
   openings: Array<RecordBucket & { key: string; label: string }>;
   recentForm: string[];
-  /** Games played here against the engine — a separate population from chess.com. */
+  bySource?: { chesscom: RecordBucket; lichess: RecordBucket };
+  clockStats?: {
+    gamesWithClock: number;
+    avgSecondsPerMove: number | null;
+    impulsiveMoves: number;
+    impulsiveRate: number | null;
+    timeTroubleGames: number;
+    timeTroubleLossRate: number | null;
+  };
+  mistakes?: {
+    harvestedCount: number;
+    byPhase: { opening: number; middlegame: number; endgame: number };
+    avgWinLossPct: number | null;
+    dueCount: number;
+    reviewedThisWeek: number;
+  };
+  /** Games played here against the engine — a separate population from chess.com / Lichess. */
   site: {
     games: number;
     wins: number;
@@ -134,9 +152,20 @@ export default function ReportPage() {
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [syncingChessCom, setSyncingChessCom] = useState(false);
+  const [syncingLichess, setSyncingLichess] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unauthorized, setUnauthorized] = useState(false);
+  const [longitudinal, setLongitudinal] = useState<LongitudinalDataDto | null>(null);
+
+  const loadLongitudinal = useCallback(async () => {
+    try {
+      const data = await api<LongitudinalDataDto>('/api/user/weekly/longitudinal');
+      setLongitudinal(data);
+    } catch {
+      // Non-fatal: individual report still renders even if longitudinal fails
+    }
+  }, []);
 
   const loadList = useCallback(async (preferWeek?: number) => {
     try {
@@ -150,16 +179,18 @@ export default function ReportPage() {
       const target =
         preferWeek ?? (data.reports.length > 0 ? data.reports[0].weekStart : null);
       setSelectedWeek(target);
+      void loadLongitudinal();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setUnauthorized(true);
         setList([]);
+        setLongitudinal(null);
         return;
       }
       setError('无法加载周报列表。');
       setList([]);
     }
-  }, []);
+  }, [loadLongitudinal]);
 
   useEffect(() => {
     void loadList();
@@ -220,6 +251,7 @@ export default function ReportPage() {
           ? `已从 Chess.com 同步 ${res.inserted} 盘新对局（共检索 ${res.fetched} 盘）。`
           : `Chess.com 对局已是最新（共检索 ${res.fetched} 盘）。`
       );
+      void loadLongitudinal();
     } catch (err) {
       const code = err instanceof ApiError ? err.message : 'CHESSCOM_SYNC_FAILED';
       if (code === 'CHESSCOM_USERNAME_MISSING') {
@@ -234,7 +266,37 @@ export default function ReportPage() {
     } finally {
       setSyncingChessCom(false);
     }
-  }, []);
+  }, [loadLongitudinal]);
+
+  const syncLichess = useCallback(async () => {
+    setSyncingLichess(true);
+    setError(null);
+    setSyncNotice(null);
+    try {
+      const res = await api<{ fetched: number; inserted: number }>('/api/user/lichess/sync', {
+        method: 'POST',
+      });
+      setSyncNotice(
+        res.inserted > 0
+          ? `已从 Lichess 同步 ${res.inserted} 盘新对局（共检索 ${res.fetched} 盘）。`
+          : `Lichess 对局已是最新（共检索 ${res.fetched} 盘）。`
+      );
+      void loadLongitudinal();
+    } catch (err) {
+      const code = err instanceof ApiError ? err.message : 'LICHESS_SYNC_FAILED';
+      if (code === 'LICHESS_USERNAME_MISSING') {
+        setError('请先在对局页的「账号与同步」中绑定你的 Lichess 用户名。');
+      } else if (code === 'LICHESS_USER_NOT_FOUND') {
+        setError('未在 Lichess 找到绑定的用户名，请检查账号设置。');
+      } else if (code === 'LICHESS_RATE_LIMITED') {
+        setError('Lichess 请求过于频繁，请稍后再试。');
+      } else {
+        setError('同步 Lichess 对局失败，请稍后重试。');
+      }
+    } finally {
+      setSyncingLichess(false);
+    }
+  }, [loadLongitudinal]);
 
   const togglePlanItem = useCallback(
     async (item: PlanItemDto) => {
@@ -292,9 +354,17 @@ export default function ReportPage() {
                 type="button"
                 className="report-button"
                 onClick={syncChessCom}
-                disabled={syncingChessCom || generating}
+                disabled={syncingChessCom || syncingLichess || generating}
               >
                 {syncingChessCom ? '同步中…' : '同步 Chess.com'}
+              </button>
+              <button
+                type="button"
+                className="report-button"
+                onClick={syncLichess}
+                disabled={syncingLichess || syncingChessCom || generating}
+              >
+                {syncingLichess ? '同步中…' : '同步 Lichess'}
               </button>
               <a className="report-button" href="/api/user/matches/pgn" download>
                 导出站内棋谱 (PGN)
@@ -306,7 +376,7 @@ export default function ReportPage() {
               type="button"
               className="report-button primary"
               onClick={generate}
-              disabled={generating || syncingChessCom}
+              disabled={generating || syncingChessCom || syncingLichess}
             >
               {generating ? '生成中…' : '生成上一周报告'}
             </button>
@@ -345,12 +415,16 @@ export default function ReportPage() {
         </p>
       )}
 
+      {!unauthorized && longitudinal && (
+        <LongitudinalPanel data={longitudinal} selectedWeekStart={selectedWeek} />
+      )}
+
       {!unauthorized && list !== null && list.length === 0 && (
         <section className="report-card report-state">
           <h2>还没有周报</h2>
           <p>
             {generationEnabled
-              ? '生成上一周的周报，会结合你在 chess.com 的对局统计，给出优势、短板和下周计划。'
+              ? '生成上一周的周报，会结合你在 Chess.com / Lichess 的实战对局、用时纪律与错题复盘数据，给出优势、短板和下周计划。'
               : '服务端还没有配置模型 API Key，因此暂时无法生成周报。'}
           </p>
           {generationEnabled && (
@@ -407,7 +481,11 @@ export default function ReportPage() {
 
                 <section className="report-facts">
                   <div className="report-fact">
-                    <span className="report-fact-label">chess.com 对局</span>
+                    <span className="report-fact-label">
+                      {detail.facts.bySource && detail.facts.bySource.lichess.games > 0
+                        ? `实战对局 (C:${detail.facts.bySource.chesscom.games} · L:${detail.facts.bySource.lichess.games})`
+                        : 'chess.com 对局'}
+                    </span>
                     <strong>{detail.facts.totals.games}</strong>
                   </div>
                   <div className="report-fact">
@@ -472,6 +550,73 @@ export default function ReportPage() {
                   </section>
                 )}
 
+                {((detail.facts.clockStats && detail.facts.clockStats.gamesWithClock > 0) ||
+                  (detail.facts.mistakes &&
+                    (detail.facts.mistakes.harvestedCount > 0 ||
+                      detail.facts.mistakes.dueCount > 0 ||
+                      detail.facts.mistakes.reviewedThisWeek > 0))) && (
+                  <section className="report-card">
+                    <h3>用时纪律与错题复盘指标</h3>
+                    <p className="report-muted">
+                      基于 Chess.com / Lichess PGN 时钟标签与个人错题本（SM-2 间隔重复）统计。
+                    </p>
+                    <div className="report-facts" style={{ marginTop: 12 }}>
+                      {detail.facts.clockStats && detail.facts.clockStats.gamesWithClock > 0 && (
+                        <>
+                          <div className="report-fact">
+                            <span className="report-fact-label">平均每步耗时</span>
+                            <strong>
+                              {detail.facts.clockStats.avgSecondsPerMove !== null
+                                ? `${detail.facts.clockStats.avgSecondsPerMove.toFixed(1)} 秒`
+                                : '—'}
+                            </strong>
+                          </div>
+                          <div className="report-fact">
+                            <span className="report-fact-label">冲动走子占比 (&lt;3秒)</span>
+                            <strong>{percent(detail.facts.clockStats.impulsiveRate)}</strong>
+                          </div>
+                          <div className="report-fact">
+                            <span className="report-fact-label">读秒危局 (&lt;30秒)</span>
+                            <strong>
+                              {detail.facts.clockStats.timeTroubleGames} 盘
+                              {detail.facts.clockStats.timeTroubleGames > 0 &&
+                              detail.facts.clockStats.timeTroubleLossRate !== null
+                                ? ` · 败率 ${percent(detail.facts.clockStats.timeTroubleLossRate)}`
+                                : ''}
+                            </strong>
+                          </div>
+                        </>
+                      )}
+                      {detail.facts.mistakes &&
+                        (detail.facts.mistakes.harvestedCount > 0 ||
+                          detail.facts.mistakes.dueCount > 0 ||
+                          detail.facts.mistakes.reviewedThisWeek > 0) && (
+                          <>
+                            <div className="report-fact">
+                              <span className="report-fact-label">本周入库错题</span>
+                              <strong>{detail.facts.mistakes.harvestedCount}</strong>
+                            </div>
+                            <div className="report-fact">
+                              <span className="report-fact-label">阶段分布 (开/中/残)</span>
+                              <strong>
+                                {detail.facts.mistakes.byPhase.opening} /{' '}
+                                {detail.facts.mistakes.byPhase.middlegame} /{' '}
+                                {detail.facts.mistakes.byPhase.endgame}
+                              </strong>
+                            </div>
+                            <div className="report-fact">
+                              <span className="report-fact-label">错题本待复习 / 本周已练</span>
+                              <strong>
+                                {detail.facts.mistakes.dueCount} /{' '}
+                                {detail.facts.mistakes.reviewedThisWeek}
+                              </strong>
+                            </div>
+                          </>
+                        )}
+                    </div>
+                  </section>
+                )}
+
                 <div className="report-columns">
                   <section className="report-card">
                     <h3>优势</h3>
@@ -514,23 +659,29 @@ export default function ReportPage() {
                     </span>
                   </div>
                   <ul className="report-plan">
-                    {detail.planItems.map((item) => (
-                      <li key={item.id} className={item.status === 'done' ? 'done' : ''}>
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={item.status === 'done'}
-                            onChange={() => void togglePlanItem(item)}
-                            aria-label={`标记完成：${item.title}`}
-                          />
-                          <span className="report-plan-body">
-                            <strong>{item.title}</strong>
-                            {item.detail && <span>{item.detail}</span>}
-                            <span className="report-plan-kind">{item.kind}</span>
-                          </span>
-                        </label>
-                      </li>
-                    ))}
+                    {detail.planItems.map((item) => {
+                      const launch = buildPlanItemLaunchUrl(item);
+                      return (
+                        <li key={item.id} className={item.status === 'done' ? 'done' : ''}>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={item.status === 'done'}
+                              onChange={() => void togglePlanItem(item)}
+                              aria-label={`标记完成：${item.title}`}
+                            />
+                            <span className="report-plan-body">
+                              <strong>{item.title}</strong>
+                              {item.detail && <span>{item.detail}</span>}
+                              <span className="report-plan-kind">{item.kind}</span>
+                            </span>
+                          </label>
+                          <a className="report-plan-launch" href={launch.url}>
+                            {launch.labelZh} →
+                          </a>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </section>
 

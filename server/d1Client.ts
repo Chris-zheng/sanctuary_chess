@@ -123,6 +123,16 @@ export class D1Client {
     for (const statement of readSchemaStatements()) {
       await this.query(statement, []);
     }
+    // Seamlessly add columns introduced after initial table creation on existing databases.
+    try {
+      const cols = await this.query<{ name?: string }>('PRAGMA table_info(users)', []);
+      const hasLichess = cols.results.some((c) => c.name === 'lichess_username');
+      if (!hasLichess) {
+        await this.query("ALTER TABLE users ADD COLUMN lichess_username TEXT DEFAULT ''", []);
+      }
+    } catch {
+      // Ignore if PRAGMA is unsupported or column already exists
+    }
     this.schemaReady = true;
   }
 

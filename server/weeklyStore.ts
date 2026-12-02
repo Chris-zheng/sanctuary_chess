@@ -6,6 +6,7 @@ import type { SiteMatchRow, StoredGame } from '../shared/week.ts';
 import type { PlanItem, RunStatus, SaveReportInput, WeeklyStore } from '../shared/weeklyReport.ts';
 
 interface GameRow {
+  source?: string;
   external_id: string;
   end_time: number;
   time_class: string;
@@ -18,6 +19,7 @@ interface GameRow {
 
 function toStoredGame(row: GameRow): StoredGame {
   return {
+    source: row.source === 'lichess' ? 'lichess' : 'chesscom',
     externalId: String(row.external_id),
     endTime: Number(row.end_time),
     timeClass: String(row.time_class),
@@ -33,10 +35,10 @@ export function createWeeklyStore(d1: D1Client): WeeklyStore {
   return {
     async loadGames(userId, fromMs, toMs) {
       const res = await d1.query<GameRow>(
-        `SELECT external_id, end_time, time_class, player_color, result,
+        `SELECT source, external_id, end_time, time_class, player_color, result,
                 player_rating, opponent_rating, pgn
            FROM external_games
-          WHERE user_id = ? AND source = 'chesscom'
+          WHERE user_id = ? AND source IN ('chesscom', 'lichess')
             AND end_time >= ? AND end_time < ?
           ORDER BY end_time ASC`,
         [userId, fromMs, toMs]
@@ -53,6 +55,51 @@ export function createWeeklyStore(d1: D1Client): WeeklyStore {
         [userId, fromMs, toMs]
       );
       return res.results.map(toSiteMatch);
+    },
+
+    async loadMistakeSummary(userId, fromMs, toMs) {
+      const rows = await d1.query<{
+        phase: string;
+        win_loss_pct: number;
+        created_at: number;
+        next_review_at: number;
+        last_reviewed_at: number | null;
+      }>(
+        `SELECT phase, win_loss_pct, created_at, next_review_at, last_reviewed_at
+           FROM mistake_cards
+          WHERE user_id = ?`,
+        [userId]
+      );
+      const byPhase = { opening: 0, middlegame: 0, endgame: 0 };
+      let harvestedCount = 0;
+      let winLossSum = 0;
+      let dueCount = 0;
+      let reviewedThisWeek = 0;
+      const now = Date.now();
+      for (const r of rows.results) {
+        const created = Number(r.created_at || 0);
+        if (created >= fromMs && created < toMs) {
+          harvestedCount += 1;
+          winLossSum += Number(r.win_loss_pct || 0);
+          if (r.phase === 'opening' || r.phase === 'middlegame' || r.phase === 'endgame') {
+            byPhase[r.phase] += 1;
+          }
+        }
+        if (Number(r.next_review_at || 0) <= now) {
+          dueCount += 1;
+        }
+        const reviewed = r.last_reviewed_at === null ? null : Number(r.last_reviewed_at);
+        if (reviewed !== null && reviewed >= fromMs && reviewed < toMs) {
+          reviewedThisWeek += 1;
+        }
+      }
+      return {
+        harvestedCount,
+        byPhase,
+        avgWinLossPct: harvestedCount > 0 ? Number((winLossSum / harvestedCount).toFixed(1)) : null,
+        dueCount,
+        reviewedThisWeek,
+      };
     },
 
     async saveReport(input: SaveReportInput) {

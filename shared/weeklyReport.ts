@@ -7,9 +7,9 @@
 import { completeJsonAuto, LlmError } from './llm.ts';
 import type { FetchLike, LlmConfig } from './llm.ts';
 import { computeFacts } from './week.ts';
-import type { SiteMatch, StoredGame, WeeklyFacts } from './week.ts';
+import type { MistakeWeekSummary, SiteMatch, StoredGame, WeeklyFacts } from './week.ts';
 
-export const PROMPT_VERSION = 'weekly-v1';
+export const PROMPT_VERSION = 'weekly-v2';
 export const REPORT_VERSION = 1;
 export const WEEK_MS = 7 * 86_400_000;
 
@@ -18,9 +18,6 @@ export type RunStatus = 'queued' | 'fetching' | 'analyzing' | 'delivered' | 'fai
 export type PlanKind = 'drill' | 'opening' | 'puzzle' | 'game' | 'study';
 
 const PLAN_KINDS: PlanKind[] = ['drill', 'opening', 'puzzle', 'game', 'study'];
-
-/** Seven training days plus one spare, so a slightly long plan still fits. */
-const MAX_PLAN_ITEMS = 8;
 
 export interface PlanItem {
   kind: PlanKind;
@@ -93,9 +90,7 @@ function planItems(value: unknown, issues: string[]): PlanItem[] {
     return [];
   }
 
-  // The cap bounds the output size, not the plan: the user can ask for up to seven
-  // training days, and truncating to four made that preference impossible to honour.
-  return value.slice(0, MAX_PLAN_ITEMS).map((entry, index) => {
+  return value.slice(0, 4).map((entry, index) => {
     const record = (entry ?? {}) as Record<string, unknown>;
     const rawKind = String(record.kind ?? '').trim().toLowerCase();
     const kind = (PLAN_KINDS as string[]).includes(rawKind) ? (rawKind as PlanKind) : 'study';
@@ -111,29 +106,8 @@ function planItems(value: unknown, issues: string[]): PlanItem[] {
   });
 }
 
-/**
- * The plan length is a user preference (how many training days they want), so it is
- * checked here — but leniently. Losing a whole report because the model wrote four
- * items instead of five is a worse outcome than a plan that is one item short, so
- * only a gross mismatch (less than N-1, or more than N+2) fails validation and walks
- * to the next provider.
- */
-function checkedPlan(value: unknown, issues: string[], expectedPlanDays?: number): PlanItem[] {
-  const plan = planItems(value, issues);
-  if (!expectedPlanDays || plan.length === 0) return plan;
-
-  const min = Math.max(1, expectedPlanDays - 1);
-  const max = expectedPlanDays + 2;
-  if (plan.length < min || plan.length > max) {
-    issues.push(
-      `trainingPlan has ${plan.length} items, expected about ${expectedPlanDays} (allowed ${min}-${max})`,
-    );
-  }
-  return plan;
-}
-
 /** Validates and normalises model output into the stored report shape. */
-export function parseWeeklyReport(raw: unknown, expectedPlanDays?: number): WeeklyReport {
+export function parseWeeklyReport(raw: unknown): WeeklyReport {
   const issues: string[] = [];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new ReportValidationError(['output must be a JSON object']);
@@ -146,7 +120,7 @@ export function parseWeeklyReport(raw: unknown, expectedPlanDays?: number): Week
     summary: requiredString(value.summary, 'summary', 400, issues),
     strengths: itemList(value.strengths, 'strengths', 3, issues),
     weaknesses: itemList(value.weaknesses, 'weaknesses', 3, issues),
-    trainingPlan: checkedPlan(value.trainingPlan, issues, expectedPlanDays),
+    trainingPlan: planItems(value.trainingPlan, issues),
     encouragement: optionalString(value.encouragement, 80),
   };
 
@@ -160,20 +134,20 @@ export function parseWeeklyReport(raw: unknown, expectedPlanDays?: number): Week
 
 const SYSTEM_PROMPT: Record<Locale, string> = {
   zh: [
-    '你是一位严谨、务实的国际象棋教练。你会收到一位业余棋手过去一周的对局统计（JSON）。',
+    '你是一位严谨、务实的国际象棋教练。你会收到一位业余棋手过去一周的跨平台对局统计与习惯指标（JSON）。',
     '硬性约束：',
-    '1. 只能引用 JSON 中存在的数字、开局名和着法序列。不得编造准确率、失误率、引擎评估或具体战术，因为本次分析没有引擎数据。',
-    '2. 结论要能追溯到给定数据；证据里尽量带上数字（例如“黑方 2 胜 5 负”“对 1.e4 的 5 局只赢 1 局”）。',
-    '3. 训练计划必须具体、可在下周执行：写清做什么、做多少（盘数/题数/分钟）。优先针对本周暴露的薄弱点。',
+    '1. 只能引用 JSON 中存在的数字、开局名、用时指标（clockStats）、错题本统计（mistakes）和着法序列。不得编造未出现在 JSON 中的准确率、引擎评估或具体战术。',
+    '2. 结论要能追溯到给定数据；证据里尽量带上数字（例如“黑方 2 胜 5 负”“读秒局败率 80%”“本周错题本新增 5 题，其中中局 3 题”）。',
+    '3. 训练计划必须具体、可在下周执行：写清做什么、做多少（盘数/题数/分钟）。优先针对本周暴露的薄弱点（开局、用时纪律、错题高发阶段）。',
     '4. 语气直接但不打击人，像真实教练。',
     '5. 只输出一个 JSON 对象，不要任何解释性文字或 Markdown。',
   ].join('\n'),
   en: [
-    'You are a rigorous, pragmatic chess coach. You receive a JSON summary of an amateur player’s games over one week.',
+    'You are a rigorous, pragmatic chess coach. You receive a JSON summary of an amateur player’s cross-platform games and behavioral metrics over one week.',
     'Hard constraints:',
-    '1. Use only the numbers, opening names and move sequences present in the JSON. Do not invent accuracy, blunder rates, engine evaluations or specific tactics — no engine data was computed.',
-    '2. Every claim must trace back to the data; include the numbers in the evidence (e.g. "2W-5L as Black", "1/5 against 1.e4").',
-    '3. The training plan must be concrete and doable next week: what to do and how much (games/puzzles/minutes). Target this week’s weaknesses.',
+    '1. Use only the numbers, opening names, clock discipline stats (`clockStats`), blunder vault metrics (`mistakes`), and move sequences present in the JSON. Never invent unmeasured accuracy, engine evaluations, or tactics.',
+    '2. Every claim must trace back to the data; include numbers in the evidence (e.g. "2W-5L as Black", "80% loss rate in time trouble", "5 harvested mistakes, 3 in middlegame").',
+    '3. The training plan must be concrete and doable next week: what to do and how much (games/puzzles/minutes). Target this week’s weakest areas (openings, clock habits, high-error phase).',
     '4. Be direct but not discouraging, like a real coach.',
     '5. Output a single JSON object with no prose and no Markdown.',
   ].join('\n'),
@@ -197,20 +171,13 @@ const OUTPUT_SHAPE = `{
 export function buildReportMessages(
   facts: WeeklyFacts,
   locale: Locale,
-  planDays?: number,
 ): { system: string; user: string } {
   const noGames = facts.totals.games === 0 && facts.site.games === 0;
   const hasSite = facts.site.games > 0;
+  const hasClock = facts.clockStats.gamesWithClock > 0;
+  const hasMistakes = facts.mistakes.harvestedCount > 0 || facts.mistakes.dueCount > 0;
   const languageRule =
     locale === 'en' ? 'Write the JSON string values in English.' : 'JSON 的字符串内容用简体中文书写。';
-
-  // The user picks how many days a week they can train; the plan has to match it or
-  // the setting is decorative.
-  const planRule = planDays
-    ? locale === 'en'
-      ? `The player trains ${planDays} day(s) per week. The trainingPlan must contain exactly ${planDays} items, one per training day.`
-      : `该棋手每周训练 ${planDays} 天。trainingPlan 必须正好 ${planDays} 条，每条对应一个训练日。`
-    : '';
 
   const noGamesRule = noGames
     ? locale === 'en'
@@ -218,13 +185,20 @@ export function buildReportMessages(
       : '该玩家本周没有对局。如实说明，不要编造战绩或弱点；训练计划给一份“保持手感”的方案（例如复习一个开局、做固定数量的战术题、下 N 盘棋）。'
     : '';
 
-  // The two populations must never be summed: facts.totals is chess.com (rated,
-  // human opponents) and facts.site is games against the built-in engine.
+  // The two populations must never be summed: facts.totals is external human rated
+  // games (Chess.com / Lichess) and facts.site is games against the built-in engine.
   const siteRule = hasSite
     ? locale === 'en'
-      ? `\`facts.totals\`, \`byTimeClass\`, \`byColor\`, \`rating\`, \`openings\` and \`sampleLines\` describe chess.com games. \`facts.site\` describes games the player played inside this app against the engine: different population, no rating, no real opponent. Treat them as separate evidence, never add them together, and say explicitly which group a claim comes from.`
-      : `\`facts.totals\`、\`byTimeClass\`、\`byColor\`、\`rating\`、\`openings\`、\`sampleLines\` 描述的是 chess.com 上的对局；\`facts.site\` 描述的是在本站与引擎下的对局——人群不同、没有等级分、对手是引擎。两组数据要分开引用，**绝不能相加**，并且说明某个结论来自哪一组。`
+      ? `\`facts.totals\`, \`bySource\`, \`byTimeClass\`, \`byColor\`, \`rating\`, \`openings\`, \`clockStats\` and \`sampleLines\` describe external human games (chess.com / lichess). \`facts.site\` describes games the player played inside this app against the engine: different population, no rating, no real opponent. Treat them as separate evidence, never add them together, and say explicitly which group a claim comes from.`
+      : `\`facts.totals\`、\`bySource\`、\`byTimeClass\`、\`byColor\`、\`rating\`、\`openings\`、\`clockStats\`、\`sampleLines\` 描述的是外部实战平台（chess.com / lichess）的对局；\`facts.site\` 描述的是在本站与引擎下的对局——人群不同、没有等级分、对手是引擎。两组数据要分开引用，**绝不能相加**，并且说明某个结论来自哪一组。`
     : '';
+
+  const behavioralRule =
+    hasClock || hasMistakes
+      ? locale === 'en'
+        ? `When non-empty, incorporate \`facts.clockStats\` (impulsive moves <3s, time-trouble loss rate) and \`facts.mistakes\` (client Stockfish blunder vault counts by phase and SRS review activity) into strengths/weaknesses and prescribe mistake-vault reviews when \`dueCount > 0\`.`
+        : `若 \`facts.clockStats\`（秒走冲动率、读秒局败率）或 \`facts.mistakes\`（本地 Stockfish 抓出的个人错题阶段分布与复习进度）有数据，请结合它们分析行为短板，并在 \`dueCount > 0\` 时安排错题本间隔复习任务。`
+      : '';
 
   const user = [
     `Week start (epoch ms): ${facts.weekStart}`,
@@ -237,8 +211,8 @@ export function buildReportMessages(
     OUTPUT_SHAPE,
     '',
     languageRule,
-    planRule,
     siteRule,
+    behavioralRule,
     noGamesRule,
   ]
     .filter(Boolean)
@@ -267,6 +241,8 @@ export interface WeeklyStore {
   loadGames(userId: string, fromMs: number, toMs: number): Promise<StoredGame[]>;
   /** Games played in this app during the window; empty when the user played none. */
   loadSiteMatches(userId: string, fromMs: number, toMs: number): Promise<SiteMatch[]>;
+  /** Optional summary of harvested mistake cards & SRS progress for the week. */
+  loadMistakeSummary?(userId: string, fromMs: number, toMs: number): Promise<MistakeWeekSummary>;
   saveReport(input: SaveReportInput): Promise<{ reportId: string }>;
   savePlanItems(reportId: string, userId: string, weekStart: number, items: PlanItem[]): Promise<void>;
   markRun(userId: string, weekStart: number, status: RunStatus, error?: string | null): Promise<void>;
@@ -285,15 +261,13 @@ export interface GenerateOptions {
   weekStart: number;
   timezone: string;
   locale: Locale;
-  /** How many training days the plan should fill (user preference). */
-  trainingDaysPerWeek?: number;
   /**
-   * Best-effort import hook, called once when the week contains no chess.com games.
+   * Best-effort import hook, called once when the week contains no external games.
    *
-   * Without it a user who binds chess.com mid-week gets "no games played" until the
-   * weekly cron runs. It is called at most once per generation, and a failure is
-   * logged and ignored — a chess.com outage must not block a report that can still
-   * be written from site games.
+   * Without it a user who binds chess.com/lichess mid-week gets "no games played"
+   * until the weekly cron runs. It is called at most once per generation, and a
+   * failure is logged and ignored — an upstream outage must not block a report that
+   * can still be written from site games.
    */
   ensureGames?: (fromMs: number, toMs: number) => Promise<void>;
 }
@@ -326,9 +300,12 @@ export async function generateWeeklyReport(options: GenerateOptions): Promise<Ge
   await store.markRun(userId, weekStart, 'analyzing');
 
   try {
-    let [games, siteMatches] = await Promise.all([
+    let [games, siteMatches, mistakeSummary] = await Promise.all([
       store.loadGames(userId, weekStart, weekStart + WEEK_MS),
       store.loadSiteMatches(userId, weekStart, weekStart + WEEK_MS),
+      store.loadMistakeSummary
+        ? store.loadMistakeSummary(userId, weekStart, weekStart + WEEK_MS)
+        : Promise.resolve(undefined),
     ]);
 
     // Nothing imported for this week yet: try once to pull it in, then reload.
@@ -344,8 +321,8 @@ export async function generateWeeklyReport(options: GenerateOptions): Promise<Ge
       }
     }
 
-    const facts = computeFacts(games, weekStart, options.timezone, siteMatches);
-    const messages = buildReportMessages(facts, options.locale, options.trainingDaysPerWeek);
+    const facts = computeFacts(games, weekStart, options.timezone, siteMatches, mistakeSummary);
+    const messages = buildReportMessages(facts, options.locale);
 
     // Walk the provider chain. A failure — missing model, upstream error, or output
     // that fails validation — falls through to the next provider, because a second
@@ -363,7 +340,7 @@ export async function generateWeeklyReport(options: GenerateOptions): Promise<Ge
           // Reasoning models bill thinking against this budget; 900 truncated them.
           maxTokens: 2500,
         });
-        report = parseWeeklyReport(result.data, options.trainingDaysPerWeek);
+        report = parseWeeklyReport(result.data);
         completion = result;
         break;
       } catch (err) {
@@ -385,17 +362,23 @@ export async function generateWeeklyReport(options: GenerateOptions): Promise<Ge
       );
     }
 
-    const { reportId } = await store.saveReport({
-      userId,
-      weekStart,
-      source:
-        games.length > 0 && siteMatches.length > 0
-          ? 'mixed'
-          : games.length > 0
+    const hasChessCom = facts.bySource.chesscom.games > 0;
+    const hasLichess = facts.bySource.lichess.games > 0;
+    const resolvedSource =
+      (games.length > 0 && siteMatches.length > 0) || (hasChessCom && hasLichess)
+        ? 'mixed'
+        : hasLichess
+          ? 'lichess'
+          : hasChessCom
             ? 'chesscom'
             : siteMatches.length > 0
               ? 'site'
-              : 'none',
+              : 'none';
+
+    const { reportId } = await store.saveReport({
+      userId,
+      weekStart,
+      source: resolvedSource,
       facts,
       report,
       model: completion.model,

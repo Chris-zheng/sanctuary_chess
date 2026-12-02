@@ -29,10 +29,15 @@ import {
 } from '../i18n/locale';
 import { ChessComCoachPanel } from './ChessComCoachPanel';
 import { GameReviewBoard } from './GameReviewBoard';
+import { MistakeVaultPanel } from './MistakeVaultPanel';
+import { SkillProfilePanel } from './SkillProfilePanel';
 import type { TrainingScheduleDay } from '../ai/chessComCoach';
 import { type CloudAccountState, getActiveUserId } from '../data/cloudAccount';
+import { addMistakeCards, extractMistakeCardsFromMatch } from '../data/mistakeVault';
+import type { MistakeCard } from '../../shared/srs';
+import type { SkillDimensionId, SkillPrescription } from '../../shared/skillProfile';
 
-export type HistoryModalTab = 'history' | 'analysis' | 'chesscom';
+export type HistoryModalTab = 'history' | 'analysis' | 'mistakes' | 'profile' | 'chesscom';
 
 interface HistoryAnalysisModalProps {
   open: boolean;
@@ -40,11 +45,14 @@ interface HistoryAnalysisModalProps {
   account: CloudAccountState;
   coachSyncVersion: number;
   matches: MatchRecord[];
+  mistakeCards: MistakeCard[];
   initialSelectedMatchId: string | null;
   initialTab?: HistoryModalTab;
   autoAnalyze: boolean;
   onClose: () => void;
   onMatchesChanged: () => void;
+  onMistakeCardsChanged: (cards: MistakeCard[]) => void;
+  onOpenAccount?: () => void;
   onCoachReportChanged?: () => void;
   onClearHistory: () => void;
   onApplyCoachAction?: (
@@ -52,6 +60,7 @@ interface HistoryAnalysisModalProps {
     payload: string
   ) => void;
   onLaunchScheduleDay?: (day: TrainingScheduleDay) => void;
+  onLaunchSkillPrescription?: (prescription: SkillPrescription, dimensionId: SkillDimensionId) => void;
   onPracticeFenIn3D?: (fen: string, playerColor: 'w' | 'b', aiElo: number) => void;
   onAnalysisCompleted?: (matchId: string, result: MatchAnalysisResult) => void;
   onViewMatchAnalysis?: (matchId: string) => void;
@@ -82,15 +91,19 @@ export const HistoryAnalysisModal: React.FC<HistoryAnalysisModalProps> = ({
   account,
   coachSyncVersion,
   matches,
+  mistakeCards,
   initialSelectedMatchId,
   initialTab = 'history',
   autoAnalyze,
   onClose,
   onMatchesChanged,
+  onMistakeCardsChanged,
+  onOpenAccount,
   onCoachReportChanged,
   onClearHistory,
   onApplyCoachAction,
   onLaunchScheduleDay,
+  onLaunchSkillPrescription,
   onPracticeFenIn3D,
   onAnalysisCompleted,
   onViewMatchAnalysis,
@@ -219,8 +232,8 @@ export const HistoryAnalysisModal: React.FC<HistoryAnalysisModalProps> = ({
       setConfirmClear(false);
       return;
     }
-    if (initialTab === 'chesscom') {
-      setTab('chesscom');
+    if (initialTab === 'chesscom' || initialTab === 'mistakes' || initialTab === 'profile') {
+      setTab(initialTab);
       return;
     }
     if (initialSelectedMatchId) {
@@ -248,6 +261,16 @@ export const HistoryAnalysisModal: React.FC<HistoryAnalysisModalProps> = ({
       updateMatchAnalysis(match.id, result);
       onMatchesChanged();
       onAnalysisCompleted?.(match.id, result);
+      const harvested = extractMistakeCardsFromMatch({ ...match, analysis: result });
+      if (harvested.length > 0) {
+        void addMistakeCards(harvested)
+          .then((res) => {
+            if (getActiveUserId() === expectedUserId) {
+              onMistakeCardsChanged(res.cards);
+            }
+          })
+          .catch(() => {});
+      }
     } finally {
       setAnalyzing(false);
     }
@@ -460,10 +483,14 @@ export const HistoryAnalysisModal: React.FC<HistoryAnalysisModalProps> = ({
   const getTermLabel = (term: string) =>
     t.termination[term as keyof typeof t.termination] || term;
 
+  const dueMistakeCount = mistakeCards.filter((c) => c.nextReviewAt <= Date.now()).length;
+
   return (
     <div className="modal-backdrop open" onClick={onClose}>
       <div
-        className={`history-modal ${tab === 'analysis' ? 'is-analysis-wide' : ''}`}
+        className={`history-modal ${
+          tab === 'analysis' || tab === 'mistakes' || tab === 'profile' ? 'is-analysis-wide' : ''
+        }`}
         role="dialog"
         aria-label={t.modalTitle}
         onClick={(e) => e.stopPropagation()}
@@ -538,6 +565,21 @@ export const HistoryAnalysisModal: React.FC<HistoryAnalysisModalProps> = ({
             </button>
             <button
               type="button"
+              className={`history-tab-btn ${tab === 'mistakes' ? 'active' : ''}`}
+              onClick={() => setTab('mistakes')}
+            >
+              {t.tabMistakes}
+              {dueMistakeCount > 0 ? ` (${dueMistakeCount})` : ''}
+            </button>
+            <button
+              type="button"
+              className={`history-tab-btn ${tab === 'profile' ? 'active' : ''}`}
+              onClick={() => setTab('profile')}
+            >
+              {t.tabProfile}
+            </button>
+            <button
+              type="button"
               className={`history-tab-btn ${tab === 'chesscom' ? 'active' : ''}`}
               onClick={() => setTab('chesscom')}
             >
@@ -555,7 +597,36 @@ export const HistoryAnalysisModal: React.FC<HistoryAnalysisModalProps> = ({
         </div>
 
         <div className="history-modal-body">
-          {tab === 'chesscom' ? (
+          {tab === 'mistakes' ? (
+            <MistakeVaultPanel
+              key={account.authenticated && account.user ? `mv_${account.user.id}` : 'mv_guest'}
+              cards={mistakeCards}
+              records={matches}
+              authenticated={account.authenticated}
+              hasExternalAccount={Boolean(
+                account.user?.chessComUsername || account.user?.lichessUsername
+              )}
+              locale={locale}
+              onCardsUpdated={onMistakeCardsChanged}
+              onPlayOutIn3D={onPracticeFenIn3D || (() => {})}
+              onOpenAccount={onOpenAccount}
+            />
+          ) : tab === 'profile' ? (
+            <SkillProfilePanel
+              matches={matches}
+              mistakeCards={mistakeCards}
+              locale={locale}
+              onOpenHistory={() => setTab('history')}
+              onOpenMistakes={() => setTab('mistakes')}
+              onLaunchPrescription={(prescription, dimId) => {
+                if (prescription.kind === 'mistakes') {
+                  setTab('mistakes');
+                  return;
+                }
+                onLaunchSkillPrescription?.(prescription, dimId);
+              }}
+            />
+          ) : tab === 'chesscom' ? (
             <ChessComCoachPanel
               key={account.authenticated && account.user ? `u_${account.user.id}` : 'guest'}
               locale={locale}

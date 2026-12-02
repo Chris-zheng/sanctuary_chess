@@ -28,6 +28,8 @@ interface HomeOverlayProps {
   account: CloudAccountState;
   onOpenAccount: () => void;
   matchCount: number;
+  dueMistakeCount: number;
+  totalMistakeCount: number;
   streakStats: StreakStats;
   onStartMatch: (opts: {
     side: 'w' | 'b';
@@ -41,6 +43,7 @@ interface HomeOverlayProps {
   onPreviewPieceSet: (pieceSetId: PieceSetId) => void;
   onPreviewTheme: (themeId: string) => void;
   onOpenHistory: () => void;
+  onOpenMistakes: () => void;
   onOpenChessComCoach: () => void;
   onEnterTrophyWall: () => void;
 }
@@ -52,11 +55,14 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
   account,
   onOpenAccount,
   matchCount,
+  dueMistakeCount,
+  totalMistakeCount,
   streakStats,
   onStartMatch,
   onPreviewPieceSet,
   onPreviewTheme,
   onOpenHistory,
+  onOpenMistakes,
   onOpenChessComCoach,
   onEnterTrophyWall,
 }) => {
@@ -334,6 +340,14 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
             <a href="/report" className="home-sec-btn home-sec-link">
               {t.weeklyReportShort}
             </a>
+            <button type="button" className="home-sec-btn" onClick={onOpenMistakes}>
+              {t.homeMistakesBtn}
+              {(dueMistakeCount > 0 || totalMistakeCount > 0) && (
+                <span className="home-count-num">
+                  {dueMistakeCount > 0 ? dueMistakeCount : totalMistakeCount}
+                </span>
+              )}
+            </button>
             <button type="button" className="home-sec-btn" onClick={onOpenChessComCoach}>
               {t.homeChessComBtn}
             </button>

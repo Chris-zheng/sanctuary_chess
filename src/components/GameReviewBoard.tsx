@@ -65,7 +65,7 @@ function cpToWhiteBarPct(cpWhite: number, mateWhite?: number): number {
  * Crisp Staunton-style inline SVG chess pieces (consistent across macOS/Windows/Linux
  * with unmistakable silhouettes and high contrast on both light and dark squares).
  */
-const ChessPieceSvg: React.FC<{ cell: ReplayCell }> = React.memo(({ cell }) => {
+export const ChessPieceSvg: React.FC<{ cell: ReplayCell }> = React.memo(({ cell }) => {
   const isWhite = cell.color === 'w';
   const fill = isWhite ? '#f8f5ec' : '#1b202b';
   const stroke = isWhite ? '#1b1d24' : '#e6dcc2';

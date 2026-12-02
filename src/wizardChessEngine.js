@@ -40,6 +40,12 @@ import {
   setStoredBadgeMode
 } from './vfx/pieceReadability.ts';
 import {
+  algebraicToRc,
+  evaluateVisionClick,
+  generateVisionChallenge,
+  rcToAlgebraic
+} from '../shared/otbVisionDrill.ts';
+import {
   buildNeutralMoveChronicle,
   getStoredChronicleMode,
   setStoredChronicleMode
@@ -124,6 +130,28 @@ export function initWizardChess() {
     renderer.toneMappingExposure = 1.24;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
+
+    let webglContextLost = false;
+    renderer.domElement.addEventListener(
+      'webglcontextlost',
+      (ev) => {
+        ev.preventDefault();
+        webglContextLost = true;
+      },
+      false
+    );
+    renderer.domElement.addEventListener(
+      'webglcontextrestored',
+      () => {
+        webglContextLost = false;
+        renderer.shadowMap.needsUpdate = !isSoftwareGl;
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        if (typeof clock !== 'undefined' && clock) {
+          clock.getDelta();
+        }
+      },
+      false
+    );
 
     let cachedCanvasRect = null;
     function getCachedCanvasRect() {
@@ -1796,6 +1824,32 @@ export function initWizardChess() {
     try {
       lockGlobalView = localStorage.getItem('wizard_chess_lock_global_view') === '1';
     } catch (e) {}
+    let tournamentFocusMode = false;
+    try {
+      tournamentFocusMode = localStorage.getItem('wizard_chess_otb_focus') === '1';
+    } catch (e) {}
+    let deliberateMode = false;
+    try {
+      deliberateMode = localStorage.getItem('wizard_chess_otb_deliberate') === '1';
+    } catch (e) {}
+    let deliberateCandidate = null;
+    const deliberateStats = { reviewed: 0, reconsidered: 0, threatsSpotted: 0 };
+    const visionDrillState = {
+      active: false,
+      category: 'mixed',
+      challenge: null,
+      challengeIndex: 0,
+      foundSquares: [],
+      wrongSquares: [],
+      revealed: false,
+      solvedCount: 0,
+      streak: 0,
+      attempts: 0,
+      startedAtMs: 0,
+      reactionTimesMs: [],
+      avgReactionMs: null,
+      lastFeedback: null
+    };
     let chronicleMode = getStoredChronicleMode();
     let lastChronicleText = null;
     let lastChronicleSeq = 0;
@@ -1950,7 +2004,9 @@ export function initWizardChess() {
         for (let c = 0; c < 8; c++) {
           const p = row[c];
           if (!p || !p.badgeSprite) continue;
-          if (pieceBadgeMode === 'always') {
+          if (tournamentFocusMode) {
+            p.badgeSprite.visible = false;
+          } else if (pieceBadgeMode === 'always') {
             p.badgeSprite.visible = true;
           } else if (pieceBadgeMode === 'hover') {
             p.badgeSprite.visible = p === hoveredPiece || p === selPiece;
@@ -2132,6 +2188,25 @@ export function initWizardChess() {
         materialDiff: { ...materialDiff },
         activeCameraPreset,
         lockGlobalView,
+        tournamentFocusMode,
+        deliberateMode,
+        deliberateCandidate: deliberateCandidate ? { ...deliberateCandidate } : null,
+        deliberateStats: { ...deliberateStats },
+        visionDrill: visionDrillState.active
+          ? {
+              active: true,
+              category: visionDrillState.category,
+              challenge: visionDrillState.challenge,
+              foundSquares: [...visionDrillState.foundSquares],
+              wrongSquares: [...visionDrillState.wrongSquares],
+              revealed: visionDrillState.revealed,
+              solvedCount: visionDrillState.solvedCount,
+              streak: visionDrillState.streak,
+              attempts: visionDrillState.attempts,
+              avgReactionMs: visionDrillState.avgReactionMs,
+              lastFeedback: visionDrillState.lastFeedback
+            }
+          : { active: false },
         aiThinking,
         activePieceSetId,
         activeThemeId,
@@ -2804,6 +2879,8 @@ export function initWizardChess() {
       aiThinking = false;
       stockfishAgent.notifyNewGame(aiElo);
       preMoveHighlightTask = null;
+      deliberateCandidate = null;
+      visionDrillState.active = false;
       activeMoveTweens.length = 0;
       clearCheckmateSequence();
       if (activeDuelSavedCam) {
@@ -3199,6 +3276,9 @@ export function initWizardChess() {
       magicVfx.showSelectionRune(selPos, selPiece?.color === 'b' ? 'b' : 'w');
       wizardAudio.playSelect(selPiece?.type || 'pawn', boardColToPan(c));
 
+      // Tournament Focus Mode hides legal move dots and capture hints for authentic OTB calculation
+      if (tournamentFocusMode) return;
+
       for (const m of moves) {
         const pos = boardToWorld(m.r, m.c);
         if (m.capture) {
@@ -3222,6 +3302,253 @@ export function initWizardChess() {
           squareHighlightsGroup.add(dotMesh);
         }
       }
+    }
+
+    function addOtbHighlightRing(r, c, colorHex, yOffset = 0.012, innerR = 0.115, outerR = 0.162) {
+      const geo = new THREE.RingGeometry(innerR, outerR, 32);
+      geo.rotateX(-Math.PI / 2);
+      const mat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      const pos = boardToWorld(r, c);
+      mesh.position.set(pos.x, BOARD_SURFACE_Y + yOffset, pos.z);
+      squareHighlightsGroup.add(mesh);
+    }
+
+    function analyzeCandidateOpponentThreats(fromR, fromC, toR, toC) {
+      const sim = boardState.map((row) => row.map((p) => (p ? { ...p } : null)));
+      const moving = sim[fromR]?.[fromC];
+      if (!moving) return { attackerSquares: [], threatTargetSquares: [] };
+      const moverColor = moving.color;
+      const oppColor = moverColor === 'w' ? 'b' : 'w';
+      sim[toR][toC] = moving;
+      sim[fromR][fromC] = null;
+
+      const attackerSquares = new Set();
+      const threatTargetSquares = new Set();
+
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = sim[r][c];
+          if (!p || p.color !== oppColor) continue;
+          const pseudo = getPseudoMovesForPiece(r, c, sim);
+          for (const m of pseudo) {
+            const target = sim[m.r]?.[m.c];
+            if (target && target.color === moverColor) {
+              attackerSquares.add(rcToAlgebraic(r, c));
+              threatTargetSquares.add(rcToAlgebraic(m.r, m.c));
+            }
+          }
+        }
+      }
+
+      return {
+        attackerSquares: [...attackerSquares],
+        threatTargetSquares: [...threatTargetSquares]
+      };
+    }
+
+    function renderDeliberateHighlights() {
+      clearSquareHighlights();
+      if (!deliberateCandidate) return;
+      addOtbHighlightRing(deliberateCandidate.fromR, deliberateCandidate.fromC, 0xf5d76e, 0.01);
+      addOtbHighlightRing(deliberateCandidate.toR, deliberateCandidate.toC, 0xf59e0b, 0.013, 0.105, 0.165);
+      if (deliberateCandidate.threatR !== null && deliberateCandidate.threatC !== null) {
+        addOtbHighlightRing(
+          deliberateCandidate.threatR,
+          deliberateCandidate.threatC,
+          0xef4444,
+          0.015,
+          0.115,
+          0.172
+        );
+      }
+    }
+
+    function markDeliberateThreat(r, c) {
+      if (!deliberateCandidate) return false;
+      const sq = rcToAlgebraic(r, c);
+      const isReal =
+        deliberateCandidate.attackerSquares.includes(sq) ||
+        deliberateCandidate.threatTargetSquares.includes(sq);
+      const piece = boardState[r]?.[c];
+      const dict = PIECE_LABEL[uiLocale === 'en' ? 'en' : 'zh'];
+      const pieceLabel = piece
+        ? uiLocale === 'en'
+          ? `${dict[piece.color]} ${dict[piece.type]}`
+          : `${dict[piece.color]}${dict[piece.type]}`
+        : null;
+
+      deliberateCandidate = {
+        ...deliberateCandidate,
+        threatR: r,
+        threatC: c,
+        threatSq: sq,
+        threatPieceLabel: pieceLabel,
+        markedIsRealThreat: isReal
+      };
+      if (isReal) {
+        deliberateStats.threatsSpotted += 1;
+        wizardAudio.playSelect('knight', boardColToPan(c));
+      } else {
+        wizardAudio.playSelect('pawn', boardColToPan(c));
+      }
+      renderDeliberateHighlights();
+      notifyConfigChange();
+      return true;
+    }
+
+    function confirmDeliberateMove() {
+      if (!deliberateCandidate) return false;
+      const { fromR, fromC, toR, toC } = deliberateCandidate;
+      deliberateCandidate = null;
+      deliberateStats.reviewed += 1;
+      executeChessMove(fromR, fromC, toR, toC);
+      syncFloatingBadgeVisibility();
+      notifyConfigChange();
+      return true;
+    }
+
+    function cancelDeliberateMove() {
+      if (!deliberateCandidate) return false;
+      deliberateCandidate = null;
+      deliberateStats.reconsidered += 1;
+      clearSquareHighlights();
+      selectedSquare = null;
+      validMoves = [];
+      wizardAudio.playSelect('pawn', 0);
+      syncFloatingBadgeVisibility();
+      notifyConfigChange();
+      return true;
+    }
+
+    function renderVisionDrillHighlights() {
+      clearSquareHighlights();
+      const ch = visionDrillState.challenge;
+      if (!visionDrillState.active || !ch) return;
+
+      const focal = algebraicToRc(ch.focalSquare);
+      if (focal) {
+        addOtbHighlightRing(focal.r, focal.c, 0xf5d76e, 0.011, 0.115, 0.162);
+      }
+      for (const sq of visionDrillState.foundSquares) {
+        const rc = algebraicToRc(sq);
+        if (rc) addOtbHighlightRing(rc.r, rc.c, 0x34d399, 0.014, 0.105, 0.165);
+      }
+      for (const sq of visionDrillState.wrongSquares) {
+        const rc = algebraicToRc(sq);
+        if (rc) addOtbHighlightRing(rc.r, rc.c, 0xef4444, 0.014, 0.115, 0.162);
+      }
+      if (visionDrillState.revealed) {
+        for (const sq of ch.targetSquares) {
+          if (visionDrillState.foundSquares.includes(sq)) continue;
+          const rc = algebraicToRc(sq);
+          if (rc) addOtbHighlightRing(rc.r, rc.c, 0x38bdf8, 0.015, 0.105, 0.165);
+        }
+      }
+    }
+
+    function loadVisionDrillChallenge(category, index) {
+      const challenge = generateVisionChallenge(category, index);
+      visionDrillState.active = true;
+      visionDrillState.category = category;
+      visionDrillState.challenge = challenge;
+      visionDrillState.challengeIndex = index;
+      visionDrillState.foundSquares = [];
+      visionDrillState.wrongSquares = [];
+      visionDrillState.revealed = false;
+      visionDrillState.startedAtMs = Date.now();
+      visionDrillState.lastFeedback = null;
+      deliberateCandidate = null;
+
+      loadFenPosition(challenge.fen, 'w', null);
+      // Use authentic 3D over-the-board player angle so 3D perspective blind spots are genuinely exercised
+      setCameraPreset('player');
+      renderVisionDrillHighlights();
+      notifyConfigChange();
+      return challenge;
+    }
+
+    function startOtbVisionDrill(category = 'mixed') {
+      const normalized =
+        category === 'knight' || category === 'diagonal' ? category : 'mixed';
+      wizardAudio.unlock();
+      inHomeScreen = false;
+      viewingTrophyWall = false;
+      const nextIdx = visionDrillState.active ? visionDrillState.challengeIndex + 1 : 0;
+      return loadVisionDrillChallenge(normalized, nextIdx);
+    }
+
+    function nextOtbVisionChallenge() {
+      if (!visionDrillState.active) return startOtbVisionDrill('mixed');
+      return loadVisionDrillChallenge(
+        visionDrillState.category,
+        visionDrillState.challengeIndex + 1
+      );
+    }
+
+    function revealOtbVisionTargets() {
+      if (!visionDrillState.active || !visionDrillState.challenge) return false;
+      visionDrillState.revealed = true;
+      visionDrillState.streak = 0;
+      visionDrillState.lastFeedback = 'revealed';
+      renderVisionDrillHighlights();
+      notifyConfigChange();
+      return true;
+    }
+
+    function stopOtbVisionDrill() {
+      if (!visionDrillState.active) return false;
+      visionDrillState.active = false;
+      visionDrillState.challenge = null;
+      visionDrillState.foundSquares = [];
+      visionDrillState.wrongSquares = [];
+      visionDrillState.revealed = false;
+      visionDrillState.lastFeedback = null;
+      clearSquareHighlights();
+      resetChessBoard(true, false);
+      notifyConfigChange();
+      return true;
+    }
+
+    function handleVisionDrillSquareClick(clickedR, clickedC) {
+      const ch = visionDrillState.challenge;
+      if (!visionDrillState.active || !ch) return false;
+      const evalRes = evaluateVisionClick(ch, visionDrillState.foundSquares, clickedR, clickedC);
+      visionDrillState.attempts += 1;
+
+      if (evalRes.status === 'hit') {
+        visionDrillState.foundSquares = evalRes.foundSquares;
+        visionDrillState.lastFeedback = evalRes.completed ? 'completed' : 'hit';
+        if (evalRes.completed) {
+          const elapsed = Math.max(150, Date.now() - visionDrillState.startedAtMs);
+          visionDrillState.solvedCount += 1;
+          visionDrillState.streak += 1;
+          visionDrillState.reactionTimesMs = [...visionDrillState.reactionTimesMs.slice(-19), elapsed];
+          visionDrillState.avgReactionMs = Math.round(
+            visionDrillState.reactionTimesMs.reduce((s, v) => s + v, 0) /
+              visionDrillState.reactionTimesMs.length
+          );
+          wizardAudio.playSelect('queen', boardColToPan(clickedC));
+        } else {
+          wizardAudio.playSelect('knight', boardColToPan(clickedC));
+        }
+      } else if (evalRes.status === 'miss') {
+        if (!visionDrillState.wrongSquares.includes(evalRes.square)) {
+          visionDrillState.wrongSquares = [...visionDrillState.wrongSquares, evalRes.square];
+        }
+        visionDrillState.streak = 0;
+        visionDrillState.lastFeedback = 'miss';
+        wizardAudio.playInvalidMove(boardColToPan(clickedC));
+      }
+
+      renderVisionDrillHighlights();
+      notifyConfigChange();
+      return true;
     }
 
     // =========================================================================
@@ -4366,7 +4693,7 @@ export function initWizardChess() {
         aiTimer = null;
       }
       if (gameOver || isAnimatingMove || preMoveHighlightTask || aiThinking) return;
-      if (inHomeScreen || viewingTrophyWall) return;
+      if (inHomeScreen || viewingTrophyWall || visionDrillState.active) return;
       if (scriptedGameActive) return;
       if (!aiAutoPlay) return;
 
@@ -5509,6 +5836,9 @@ export function initWizardChess() {
     function handleBoardSquareClick(clickedR, clickedC) {
       if (clickedR < 0 || clickedR > 7 || clickedC < 0 || clickedC > 7) return false;
       if (inHomeScreen || viewingTrophyWall) return false;
+      if (visionDrillState.active) {
+        return handleVisionDrillSquareClick(clickedR, clickedC);
+      }
       if (isAnimatingMove || gameOver || aiThinking) return false;
       if (!scriptedGameActive && currentTurn !== playerColor && (aiTimer !== null || aiThinking)) {
         return false;
@@ -5518,6 +5848,17 @@ export function initWizardChess() {
         preMoveHighlightTask = null;
       }
 
+      // Deliberate Mode: allow player to mark opponent threat square before committing candidate move
+      if (deliberateCandidate) {
+        if (clickedR === deliberateCandidate.toR && clickedC === deliberateCandidate.toC) {
+          return confirmDeliberateMove();
+        }
+        if (clickedR === deliberateCandidate.fromR && clickedC === deliberateCandidate.fromC) {
+          return cancelDeliberateMove();
+        }
+        return markDeliberateThreat(clickedR, clickedC);
+      }
+
       if (selectedSquare) {
         const move = validMoves.find(
           (m) =>
@@ -5525,6 +5866,37 @@ export function initWizardChess() {
             (m.castle && m.r === clickedR && m.rookFromC === clickedC)
         );
         if (move) {
+          if (deliberateMode && !scriptedGameActive && currentTurn === playerColor) {
+            const movingPiece = boardState[selectedSquare.r]?.[selectedSquare.c];
+            const threats = analyzeCandidateOpponentThreats(
+              selectedSquare.r,
+              selectedSquare.c,
+              move.r,
+              move.c
+            );
+            deliberateCandidate = {
+              fromR: selectedSquare.r,
+              fromC: selectedSquare.c,
+              toR: move.r,
+              toC: move.c,
+              fromSq: rcToAlgebraic(selectedSquare.r, selectedSquare.c),
+              toSq: rcToAlgebraic(move.r, move.c),
+              pieceType: movingPiece?.type || 'pawn',
+              isCapture: Boolean(move.capture),
+              threatR: null,
+              threatC: null,
+              threatSq: null,
+              threatPieceLabel: null,
+              attackerSquares: threats.attackerSquares,
+              threatTargetSquares: threats.threatTargetSquares,
+              opponentThreatCount: threats.attackerSquares.length,
+              markedIsRealThreat: false
+            };
+            renderDeliberateHighlights();
+            wizardAudio.playSelect(movingPiece?.type || 'pawn', boardColToPan(move.c));
+            notifyConfigChange();
+            return true;
+          }
           executeChessMove(selectedSquare.r, selectedSquare.c, move.r, move.c);
           syncFloatingBadgeVisibility();
           notifyConfigChange();
@@ -5944,6 +6316,35 @@ export function initWizardChess() {
         } catch (e) {}
         notifyConfigChange();
       },
+      setTournamentFocusMode: (val) => {
+        tournamentFocusMode = Boolean(val);
+        try {
+          localStorage.setItem('wizard_chess_otb_focus', tournamentFocusMode ? '1' : '0');
+        } catch (e) {}
+        if (selectedSquare && !deliberateCandidate && !visionDrillState.active) {
+          showSquareHighlights(selectedSquare.r, selectedSquare.c, validMoves);
+        }
+        syncFloatingBadgeVisibility();
+        notifyConfigChange();
+      },
+      setDeliberateMode: (val) => {
+        deliberateMode = Boolean(val);
+        try {
+          localStorage.setItem('wizard_chess_otb_deliberate', deliberateMode ? '1' : '0');
+        } catch (e) {}
+        if (!deliberateMode && deliberateCandidate) {
+          deliberateCandidate = null;
+          clearSquareHighlights();
+        }
+        notifyConfigChange();
+      },
+      confirmDeliberateMove: () => confirmDeliberateMove(),
+      cancelDeliberateMove: () => cancelDeliberateMove(),
+      markDeliberateThreat: (r, c) => markDeliberateThreat(r, c),
+      startOtbVisionDrill: (category = 'mixed') => startOtbVisionDrill(category),
+      nextOtbVisionChallenge: () => nextOtbVisionChallenge(),
+      revealOtbVisionTargets: () => revealOtbVisionTargets(),
+      stopOtbVisionDrill: () => stopOtbVisionDrill(),
       resetCameraView: () => resetCurrentCameraView(),
       setPieceBadgeMode: (mode) => {
         const nextMode = mode === 'off' || mode === 'hover' || mode === 'always' ? mode : 'hover';
@@ -6600,7 +7001,7 @@ export function initWizardChess() {
 
     function animate() {
       if (manualStepMode) return;
-      if (renderPaused || document.hidden) {
+      if (renderPaused || webglContextLost || document.hidden) {
         clock.getDelta();
         window.setTimeout(() => {
           if (!manualStepMode) requestAnimationFrame(animate);

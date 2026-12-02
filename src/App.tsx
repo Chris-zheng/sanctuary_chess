@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import './styles.css';
 import { initWizardChess } from './wizardChessEngine.js';
 import { SanctumDrawer, type EngineConfigState } from './components/SanctumDrawer';
 import { HomeOverlay } from './components/HomeOverlay';
 import { HistoryAnalysisModal, type HistoryModalTab } from './components/HistoryAnalysisModal';
 import { BoardMinimap, type BoardMinimapState } from './components/BoardMinimap';
 import { AuthAccountModal } from './components/AuthAccountModal';
+import { OtbVisionOverlay } from './components/OtbVisionOverlay';
+import type { VisionDrillCategory } from '../shared/otbVisionDrill';
 import {
   type TrainingScheduleDay,
   clearChessComSessionCache,
@@ -41,9 +44,20 @@ import {
   pushMatchesToCloud,
   markLocalePending,
   syncChessComFromServer,
+  syncLichessFromServer,
   subscribeCloudAccount,
   updateCloudPreferences,
+  updateWeeklyPlanItemStatus,
 } from './data/cloudAccount';
+import {
+  addMistakeCards,
+  extractMistakeCardsFromMatch,
+  hydrateMistakeVaultFromCloud,
+  loadMistakeVault,
+} from './data/mistakeVault';
+import type { MistakeCard } from '../shared/srs';
+import type { SkillPrescription } from '../shared/skillProfile';
+import { parseLaunchIntent } from '../shared/launchIntent';
 import { type PieceBadgeMode, getStoredBadgeMode } from './vfx/pieceReadability';
 import { type PieceSetId, getStoredPieceSetId } from './themes/pieceSets';
 import { type ChronicleMode, getStoredChronicleMode } from './ai/moveChronicle';
@@ -95,6 +109,15 @@ interface WizardChessApi {
   setAudioVolume?: (volume: number) => void;
   setVfxEnabled?: (enabled: boolean) => void;
   setLockGlobalView?: (enabled: boolean) => void;
+  setTournamentFocusMode?: (enabled: boolean) => void;
+  setDeliberateMode?: (enabled: boolean) => void;
+  confirmDeliberateMove?: () => boolean;
+  cancelDeliberateMove?: () => boolean;
+  markDeliberateThreat?: (r: number, c: number) => boolean;
+  startOtbVisionDrill?: (category?: VisionDrillCategory) => unknown;
+  nextOtbVisionChallenge?: () => unknown;
+  revealOtbVisionTargets?: () => boolean;
+  stopOtbVisionDrill?: () => boolean;
   resetCameraView?: () => void;
   setPieceBadgeMode?: (mode: PieceBadgeMode) => void;
   setPieceBadgesEnabled?: (enabled: boolean) => void;
@@ -138,6 +161,11 @@ const DEFAULT_CONFIG: EngineConfigState = {
   materialDiff: { whiteAdvantage: 0, whiteScore: 39, blackScore: 39 },
   activeCameraPreset: 'top',
   lockGlobalView: false,
+  tournamentFocusMode: false,
+  deliberateMode: false,
+  deliberateCandidate: null,
+  deliberateStats: { reviewed: 0, reconsidered: 0, threatsSpotted: 0 },
+  visionDrill: { active: false },
   aiThinking: false,
   activePieceSetId: getStoredPieceSetId(),
   activeThemeId: 'classic_marble',
@@ -250,6 +278,7 @@ export default function App() {
   const [locale, setLocaleState] = useState<Locale>(INITIAL_LOCALE);
   const [config, setConfig] = useState<EngineConfigState>(DEFAULT_CONFIG);
   const [matches, setMatches] = useState<MatchRecord[]>(() => loadMatchHistory());
+  const [mistakeCards, setMistakeCards] = useState<MistakeCard[]>(() => loadMistakeVault());
   const [account, setAccount] = useState<CloudAccountState>(() => getCloudAccountState());
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
@@ -269,6 +298,12 @@ export default function App() {
   const hudStreakTimerRef = useRef<number | null>(null);
   const [exitModalOpen, setExitModalOpen] = useState(false);
   const [wallCameFromHome, setWallCameFromHome] = useState(false);
+  const [weeklyMission, setWeeklyMission] = useState<{
+    planItemId?: string;
+    title: string;
+    completed: boolean;
+    saving: boolean;
+  } | null>(null);
   const [minimapOpen, setMinimapOpen] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('wizard_chess_minimap_open');
@@ -328,6 +363,8 @@ export default function App() {
     setHistorySelectedId(null);
     setCoachTip(deriveInitialCoachTip(nextMatches));
     setCoachSyncVersion((v) => v + 1);
+    const vault = await hydrateMistakeVaultFromCloud();
+    setMistakeCards(vault.cards);
     getEngineApi()?.refreshExternalProgress?.({ resetLastMatch: true });
   }, []);
 
@@ -367,12 +404,17 @@ export default function App() {
   );
 
   const handleManualSync = useCallback(async () => {
-    // Import from chess.com first: the server copy is what the weekly report reads,
-    // and pushing local records before importing would sync a stale history.
+    // Import from chess.com & lichess first: the server copy is what the weekly report
+    // and blunder vault scanner read.
     try {
       await syncChessComFromServer();
     } catch {
       // No linked username, or chess.com is unreachable: still sync local records.
+    }
+    try {
+      await syncLichessFromServer();
+    } catch {
+      // No linked Lichess username, or Lichess is unreachable.
     }
 
     const localMatches = loadMatchHistory();
@@ -385,17 +427,28 @@ export default function App() {
   }, [hydrateFromCloud]);
 
   const handleProfileUpdated = useCallback(
-    (chessComUsername: string, coachReportCleared: boolean) => {
-      if (coachReportCleared) {
+    (updated: {
+      chessComUsername: string;
+      lichessUsername: string;
+      coachReportCleared: boolean;
+      changedField: 'chesscom' | 'lichess';
+    }) => {
+      if (updated.coachReportCleared) {
         saveCoachReport(null, true);
       }
-      clearChessComSessionCache();
+      if (updated.changedField === 'chesscom') {
+        clearChessComSessionCache();
+      }
       setCoachSyncVersion((v) => v + 1);
 
-      // Whenever a valid Chess.com username is bound or switched, pull games into the
-      // server archive right away so Weekly AI Reports stay populated.
-      if (chessComUsername.trim().length >= 3) {
+      // Immediately pull newly bound platform games into the server archive so
+      // Weekly AI Reports and the Blunder Vault scanner are ready right away.
+      if (updated.changedField === 'chesscom' && updated.chessComUsername.trim().length >= 3) {
         void syncChessComFromServer()
+          .then(() => hydrateFromCloud())
+          .catch(() => {});
+      } else if (updated.changedField === 'lichess' && updated.lichessUsername.trim().length >= 2) {
+        void syncLichessFromServer()
           .then(() => hydrateFromCloud())
           .catch(() => {});
       }
@@ -413,6 +466,7 @@ export default function App() {
     clearChessComSessionCache();
     const guestMatches = loadMatchHistory();
     setMatches(guestMatches);
+    setMistakeCards(loadMistakeVault());
     setHistorySelectedId(null);
     setCoachTip(deriveInitialCoachTip(guestMatches));
     setCoachSyncVersion((v) => v + 1);
@@ -454,6 +508,57 @@ export default function App() {
         }
       });
     }
+
+    // Consume deep-link launch parameters (e.g. from /report weekly plan items)
+    if (typeof window !== 'undefined' && window.location.search) {
+      const intent = parseLaunchIntent(window.location.search);
+      if (intent) {
+        try {
+          window.history.replaceState({}, '', window.location.pathname);
+        } catch {
+          // ignore history restrictions
+        }
+        if (intent.planItemId || intent.title) {
+          setWeeklyMission({
+            planItemId: intent.planItemId,
+            title: intent.title || (intent.kind === 'drill' ? '3D Endgame Drill' : 'Weekly Training'),
+            completed: false,
+            saving: false,
+          });
+        }
+        if (intent.kind === 'mistakes') {
+          setHistorySelectedId(null);
+          setHistoryAutoAnalyze(false);
+          setHistoryInitialTab('mistakes');
+          setHistoryModalOpen(true);
+        } else if (intent.kind === 'profile') {
+          setHistorySelectedId(null);
+          setHistoryAutoAnalyze(false);
+          setHistoryInitialTab('profile');
+          setHistoryModalOpen(true);
+        } else if (intent.kind === 'history') {
+          setHistorySelectedId(null);
+          setHistoryAutoAnalyze(false);
+          setHistoryInitialTab('history');
+          setHistoryModalOpen(true);
+        } else if (intent.kind === 'drill' && api) {
+          api.setAiElo?.(intent.elo);
+          api.loadEndgameDrill?.(intent.drillId || 'lucena');
+        } else if (intent.kind === 'vision' && api) {
+          api.startOtbVisionDrill?.('mixed');
+        } else if (intent.kind === 'match' && api) {
+          api.startMatch?.({
+            side: 'w',
+            elo: intent.elo,
+            mode: intent.mode || 'balanced',
+            trainingGoal: intent.goal || 'adaptive_mix',
+            timeControlId: '10+0',
+            themeId: api.getConfig?.()?.activeThemeId || 'classic_marble',
+          });
+        }
+      }
+    }
+
     return () => {
       if (unsub) unsub();
     };
@@ -531,6 +636,16 @@ export default function App() {
           if (!stillExists) return;
           updateMatchAnalysis(matchId, result);
           setMatches(loadMatchHistory());
+          const harvested = extractMistakeCardsFromMatch({ ...latestRecord, analysis: result });
+          if (harvested.length > 0) {
+            void addMistakeCards(harvested)
+              .then((res) => {
+                if (getActiveUserId() === expectedUserId) {
+                  setMistakeCards(res.cards);
+                }
+              })
+              .catch(() => {});
+          }
           const playerAccuracy =
             latestRecord.playerColor === 'w'
               ? result.whiteAccuracy
@@ -737,6 +852,42 @@ export default function App() {
     api.loadFenPosition?.(fen, playerColor, null);
   };
 
+  const handleLaunchSkillPrescription = (prescription: SkillPrescription) => {
+    const api = getEngineApi();
+    setHistoryModalOpen(false);
+    setHistoryAutoAnalyze(false);
+    setWallCameFromHome(false);
+    if (!api) return;
+    if (prescription.kind === 'drill') {
+      api.setAiElo?.(prescription.recommendedElo);
+      api.loadEndgameDrill?.(prescription.drillId || 'lucena');
+    } else if (prescription.kind === 'match') {
+      api.startMatch?.({
+        side: 'w',
+        elo: prescription.recommendedElo,
+        mode: prescription.mode || 'balanced',
+        trainingGoal: prescription.goal || 'adaptive_mix',
+        timeControlId: config.timeControlId || '10+0',
+        themeId: config.activeThemeId,
+      });
+    }
+  };
+
+  const handleCompleteWeeklyMission = async () => {
+    if (!weeklyMission || weeklyMission.completed || weeklyMission.saving) return;
+    if (!weeklyMission.planItemId || !account.authenticated) {
+      setWeeklyMission((prev) => (prev ? { ...prev, completed: true } : null));
+      return;
+    }
+    setWeeklyMission((prev) => (prev ? { ...prev, saving: true } : null));
+    try {
+      await updateWeeklyPlanItemStatus(weeklyMission.planItemId, 'done');
+      setWeeklyMission((prev) => (prev ? { ...prev, completed: true, saving: false } : null));
+    } catch {
+      setWeeklyMission((prev) => (prev ? { ...prev, saving: false } : null));
+    }
+  };
+
   const handleRequestHomeOrResign = () => {
     setMobileSheetOpen(false);
     setOpenMenu(null);
@@ -861,6 +1012,11 @@ export default function App() {
     [account.authenticated, account.user?.id, account.user?.chessComUsername, coachSyncVersion]
   );
 
+  const dueMistakeCount = useMemo(() => {
+    const now = Date.now();
+    return mistakeCards.filter((c) => c.nextReviewAt <= now).length;
+  }, [mistakeCards]);
+
   const cameraOptions = [
     { id: 'player', label: t.camPlayer },
     { id: 'top', label: t.camTop },
@@ -901,6 +1057,8 @@ export default function App() {
           account={account}
           onOpenAccount={() => setAuthModalOpen(true)}
           matchCount={matches.length}
+          dueMistakeCount={dueMistakeCount}
+          totalMistakeCount={mistakeCards.length}
           streakStats={streakStats}
           onStartMatch={(opts) => {
             setWallCameFromHome(false);
@@ -909,6 +1067,7 @@ export default function App() {
           onPreviewPieceSet={(pieceSetId) => getEngineApi()?.setPieceSet?.(pieceSetId)}
           onPreviewTheme={(themeId) => getEngineApi()?.setPieceTheme?.(themeId)}
           onOpenHistory={() => openHistoryModal(null, false, 'history')}
+          onOpenMistakes={() => openHistoryModal(null, false, 'mistakes')}
           onOpenChessComCoach={() => openHistoryModal(null, false, 'chesscom')}
           onEnterTrophyWall={() => {
             setWallCameFromHome(true);
@@ -1002,23 +1161,25 @@ export default function App() {
         {/* Captured pieces sit directly under the clocks, where the eye already is. */}
         <div className="captured-pill" id="captured-tray" aria-live="polite"></div>
 
-        <div className="live-eval-wrap" aria-label={t.evalLabel}>
-          <span className={`live-eval-score ${evalTone}`}>{evalLabel}</span>
-          <div className="live-eval-bar" role="progressbar" aria-valuenow={evalState.winPctWhite} aria-valuemin={0} aria-valuemax={100}>
-            <div
-              className="live-eval-white"
-              style={{ width: `${evalState.winPctWhite}%` }}
-            />
-            <span className="live-eval-mid-tick" aria-hidden="true" />
+        {!config.tournamentFocusMode && !config.visionDrill?.active && (
+          <div className="live-eval-wrap" aria-label={t.evalLabel}>
+            <span className={`live-eval-score ${evalTone}`}>{evalLabel}</span>
+            <div className="live-eval-bar" role="progressbar" aria-valuenow={evalState.winPctWhite} aria-valuemin={0} aria-valuemax={100}>
+              <div
+                className="live-eval-white"
+                style={{ width: `${evalState.winPctWhite}%` }}
+              />
+              <span className="live-eval-mid-tick" aria-hidden="true" />
+            </div>
+            <span
+              className={`live-eval-material ${
+                matDiff > 0 ? 'white-mat' : matDiff < 0 ? 'black-mat' : ''
+              }`}
+            >
+              {matDiff > 0 ? `♔ +${matDiff}` : matDiff < 0 ? `♚ +${Math.abs(matDiff)}` : '—'}
+            </span>
           </div>
-          <span
-            className={`live-eval-material ${
-              matDiff > 0 ? 'white-mat' : matDiff < 0 ? 'black-mat' : ''
-            }`}
-          >
-            {matDiff > 0 ? `♔ +${matDiff}` : matDiff < 0 ? `♚ +${Math.abs(matDiff)}` : '—'}
-          </span>
-        </div>
+        )}
 
         {chronicleBanner.text && (
           <div
@@ -1027,6 +1188,33 @@ export default function App() {
             aria-live="polite"
           >
             {chronicleBanner.text}
+          </div>
+        )}
+
+        {weeklyMission && (
+          <div className={`weekly-mission-bar ${weeklyMission.completed ? 'is-done' : ''}`}>
+            <span className="weekly-mission-tag">{t.weeklyMissionLabel}</span>
+            <span className="weekly-mission-title">{weeklyMission.title}</span>
+            {weeklyMission.completed ? (
+              <span className="weekly-mission-done-label">{t.weeklyMissionCompleted}</span>
+            ) : (
+              <button
+                type="button"
+                className="weekly-mission-btn"
+                disabled={weeklyMission.saving}
+                onClick={() => void handleCompleteWeeklyMission()}
+              >
+                {t.weeklyMissionDoneBtn}
+              </button>
+            )}
+            <button
+              type="button"
+              className="weekly-mission-close"
+              onClick={() => setWeeklyMission(null)}
+              aria-label={t.close}
+            >
+              ✕
+            </button>
           </div>
         )}
       </div>
@@ -1643,6 +1831,9 @@ export default function App() {
         onToggleVfx={(enabled) => getEngineApi()?.setVfxEnabled?.(enabled)}
         onSelectBadgeMode={(mode) => getEngineApi()?.setPieceBadgeMode?.(mode)}
         onSelectChronicleMode={(mode) => getEngineApi()?.setChronicleMode?.(mode)}
+        onToggleTournamentFocus={(enabled) => getEngineApi()?.setTournamentFocusMode?.(enabled)}
+        onToggleDeliberateMode={(enabled) => getEngineApi()?.setDeliberateMode?.(enabled)}
+        onStartVisionDrill={() => getEngineApi()?.startOtbVisionDrill?.('mixed')}
       />
 
       <HistoryAnalysisModal
@@ -1651,6 +1842,7 @@ export default function App() {
         account={account}
         coachSyncVersion={coachSyncVersion}
         matches={matches}
+        mistakeCards={mistakeCards}
         initialSelectedMatchId={historySelectedId}
         initialTab={historyInitialTab}
         autoAnalyze={historyAutoAnalyze}
@@ -1659,6 +1851,11 @@ export default function App() {
           setHistoryAutoAnalyze(false);
         }}
         onMatchesChanged={refreshMatches}
+        onMistakeCardsChanged={setMistakeCards}
+        onOpenAccount={() => {
+          setHistoryModalOpen(false);
+          setAuthModalOpen(true);
+        }}
         onCoachReportChanged={bumpCoachSync}
         onAnalysisCompleted={handleAnalysisCompleted}
         onViewMatchAnalysis={markCoachTipSeen}
@@ -1673,6 +1870,7 @@ export default function App() {
           refreshMatches();
         }}
         onLaunchScheduleDay={handleLaunchScheduleDay}
+        onLaunchSkillPrescription={handleLaunchSkillPrescription}
         onPracticeFenIn3D={handlePracticeFenIn3D}
         onApplyCoachAction={(actionType, payload) => {
           const api = getEngineApi();
@@ -1761,8 +1959,24 @@ export default function App() {
           locale={locale}
           playerColor={config.playerColor}
           board={config.boardMinimap || EMPTY_MINIMAP}
+          hideMoveHints={Boolean(config.tournamentFocusMode || config.visionDrill?.active)}
           onSquareClick={(r, c) => getEngineApi()?.handleBoardSquareClick?.(r, c)}
           onToggleOpen={handleToggleMinimap}
+        />
+      )}
+
+      {/* OTB 3D Deliberate Threat Check & Blind-Spot Vision Drill Dock */}
+      {!hideInGameHud && (
+        <OtbVisionOverlay
+          locale={locale}
+          deliberateCandidate={config.deliberateCandidate ?? null}
+          visionDrill={config.visionDrill}
+          onConfirmDeliberate={() => getEngineApi()?.confirmDeliberateMove?.()}
+          onCancelDeliberate={() => getEngineApi()?.cancelDeliberateMove?.()}
+          onStartVisionCategory={(cat) => getEngineApi()?.startOtbVisionDrill?.(cat)}
+          onNextVision={() => getEngineApi()?.nextOtbVisionChallenge?.()}
+          onRevealVision={() => getEngineApi()?.revealOtbVisionTargets?.()}
+          onStopVision={() => getEngineApi()?.stopOtbVisionDrill?.()}
         />
       )}
 

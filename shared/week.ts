@@ -8,6 +8,7 @@
 // the prompt is told not to invent them.
 
 export interface StoredGame {
+  source?: 'chesscom' | 'lichess';
   externalId: string;
   endTime: number;
   timeClass: string;
@@ -141,12 +142,30 @@ export interface RecordBucket {
   winRate: number | null;
 }
 
+export interface ClockFacts {
+  gamesWithClock: number;
+  avgSecondsPerMove: number | null;
+  impulsiveMoves: number;
+  impulsiveRate: number | null;
+  timeTroubleGames: number;
+  timeTroubleLossRate: number | null;
+}
+
+export interface MistakeWeekSummary {
+  harvestedCount: number;
+  byPhase: { opening: number; middlegame: number; endgame: number };
+  avgWinLossPct: number | null;
+  dueCount: number;
+  reviewedThisWeek: number;
+}
+
 export interface WeeklyFacts {
   version: 2;
   weekStart: number;
   weekEnd: number;
   timezone: string;
   totals: RecordBucket;
+  bySource: { chesscom: RecordBucket; lichess: RecordBucket };
   byTimeClass: Array<RecordBucket & { timeClass: string }>;
   byColor: { white: RecordBucket; black: RecordBucket };
   rating: { first: number | null; last: number | null; delta: number | null; avgOpponent: number | null };
@@ -155,9 +174,13 @@ export interface WeeklyFacts {
   recentForm: string[];
   /** First plies of up to 2 recent losses, so the model can name a real line. */
   sampleLines: Array<{ label: string; plies: string[] }>;
+  /** Behavioral clock-management metrics reconstructed from PGN [%clk] comments. */
+  clockStats: ClockFacts;
+  /** Client-audited blunder vault telemetry (harvested turning points & SRS progress). */
+  mistakes: MistakeWeekSummary;
   /**
    * Games played on this site against the built-in engine, which are a different
-   * population from chess.com games: no rating, no real opponent, and a much
+   * population from external rated games: no rating, no real opponent, and a much
    * smaller sample. Kept separate so the model never adds the two together.
    */
   site: SiteFacts;
@@ -192,6 +215,27 @@ function emptyBucket(): RecordBucket {
   return { games: 0, wins: 0, losses: 0, draws: 0, winRate: null };
 }
 
+export function emptyClockFacts(): ClockFacts {
+  return {
+    gamesWithClock: 0,
+    avgSecondsPerMove: null,
+    impulsiveMoves: 0,
+    impulsiveRate: null,
+    timeTroubleGames: 0,
+    timeTroubleLossRate: null,
+  };
+}
+
+export function emptyMistakeSummary(): MistakeWeekSummary {
+  return {
+    harvestedCount: 0,
+    byPhase: { opening: 0, middlegame: 0, endgame: 0 },
+    avgWinLossPct: null,
+    dueCount: 0,
+    reviewedThisWeek: 0,
+  };
+}
+
 function finalize(bucket: RecordBucket): RecordBucket {
   bucket.winRate = bucket.games > 0 ? bucket.wins / bucket.games : null;
   return bucket;
@@ -202,6 +246,108 @@ function addResult(bucket: RecordBucket, result: StoredGame['result']): void {
   if (result === 'win') bucket.wins += 1;
   else if (result === 'loss') bucket.losses += 1;
   else bucket.draws += 1;
+}
+
+/** Parses `[%clk H:MM:SS]` or `[%clk H:MM:SS.d]` annotations in ply order. */
+export function extractPgnClocksSeconds(pgn: string): number[] {
+  const clocks: number[] = [];
+  const regex = /\[%clk\s+(\d+):(\d{2}):(\d{2}(?:\.\d+)?)\]/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(pgn)) !== null) {
+    const h = Number(match[1]);
+    const m = Number(match[2]);
+    const s = Number(match[3]);
+    if (Number.isFinite(h) && Number.isFinite(m) && Number.isFinite(s)) {
+      clocks.push(h * 3600 + m * 60 + s);
+    }
+  }
+  return clocks;
+}
+
+function parseTimeControlBase(pgn: string): { baseSec: number | null; incSec: number } {
+  const tc = header(pgn, 'TimeControl');
+  if (!tc) return { baseSec: null, incSec: 0 };
+  const parts = tc.split('+');
+  const base = Number(parts[0]);
+  const inc = parts.length > 1 ? Number(parts[1]) : 0;
+  return {
+    baseSec: Number.isFinite(base) && base > 0 ? base : null,
+    incSec: Number.isFinite(inc) && inc >= 0 ? inc : 0,
+  };
+}
+
+/**
+ * Extracts longitudinal clock discipline metrics from Chess.com / Lichess PGNs:
+ * - impulsive moves (< 3s after move 7 in non-bullet games)
+ * - time-trouble games (clock drops below 20% of base or < 30s) and their loss rate
+ */
+export function extractClockMetrics(games: StoredGame[]): ClockFacts {
+  let gamesWithClock = 0;
+  let totalSpentSec = 0;
+  let measuredMoves = 0;
+  let impulsiveMoves = 0;
+  let nonBulletPostOpeningMoves = 0;
+  let timeTroubleGames = 0;
+  let timeTroubleLosses = 0;
+
+  for (const game of games) {
+    const clocks = extractPgnClocksSeconds(game.pgn);
+    if (clocks.length < 4) continue;
+    gamesWithClock += 1;
+
+    const { baseSec, incSec } = parseTimeControlBase(game.pgn);
+    const isWhite = game.playerColor === 'white';
+    const playerClocks: number[] = [];
+    for (let i = isWhite ? 0 : 1; i < clocks.length; i += 2) {
+      playerClocks.push(clocks[i]);
+    }
+    if (playerClocks.length < 2) continue;
+
+    const inferredBase = baseSec ?? playerClocks[0];
+    const troubleThreshold = Math.min(30, Math.max(10, inferredBase * 0.2));
+    const isBullet = game.timeClass === 'bullet';
+
+    let hitTrouble = false;
+    for (let mIdx = 0; mIdx < playerClocks.length; mIdx += 1) {
+      const remaining = playerClocks[mIdx];
+      if (mIdx >= 5 && remaining <= troubleThreshold) {
+        hitTrouble = true;
+      }
+      if (mIdx === 0) continue;
+      const spent = Math.max(0, playerClocks[mIdx - 1] + incSec - remaining);
+      // Skip first 5 moves (opening theory/pre-moves) when averaging thinking time.
+      if (mIdx >= 5) {
+        totalSpentSec += spent;
+        measuredMoves += 1;
+      }
+      if (!isBullet && mIdx >= 7) {
+        nonBulletPostOpeningMoves += 1;
+        if (spent < 3) {
+          impulsiveMoves += 1;
+        }
+      }
+    }
+
+    if (hitTrouble) {
+      timeTroubleGames += 1;
+      if (game.result === 'loss') {
+        timeTroubleLosses += 1;
+      }
+    }
+  }
+
+  return {
+    gamesWithClock,
+    avgSecondsPerMove: measuredMoves > 0 ? Number((totalSpentSec / measuredMoves).toFixed(1)) : null,
+    impulsiveMoves,
+    impulsiveRate:
+      nonBulletPostOpeningMoves > 0
+        ? Number((impulsiveMoves / nonBulletPostOpeningMoves).toFixed(3))
+        : null,
+    timeTroubleGames,
+    timeTroubleLossRate:
+      timeTroubleGames > 0 ? Number((timeTroubleLosses / timeTroubleGames).toFixed(3)) : null,
+  };
 }
 
 export function emptySiteFacts(): SiteFacts {
@@ -226,12 +372,15 @@ export function emptyFacts(weekStart: number, timezone: string): WeeklyFacts {
     weekEnd: weekStart + 7 * 86_400_000,
     timezone,
     totals: emptyBucket(),
+    bySource: { chesscom: emptyBucket(), lichess: emptyBucket() },
     byTimeClass: [],
     byColor: { white: emptyBucket(), black: emptyBucket() },
     rating: { first: null, last: null, delta: null, avgOpponent: null },
     openings: [],
     recentForm: [],
     sampleLines: [],
+    clockStats: emptyClockFacts(),
+    mistakes: emptyMistakeSummary(),
     site: emptySiteFacts(),
   };
 }
@@ -239,15 +388,16 @@ export function emptyFacts(weekStart: number, timezone: string): WeeklyFacts {
 /**
  * Aggregates one week into the fact bundle. Input order does not matter.
  *
- * `games` are imported chess.com games (the `totals` block); `siteMatches` are
- * games played inside this app, reported separately because they are a different
- * population — no rating, an engine opponent, and typically far fewer of them.
+ * `games` are imported external games (Chess.com + Lichess, the `totals` block);
+ * `siteMatches` are games played inside this app, reported separately because they
+ * are a different population — no rating, an engine opponent, and typically far fewer.
  */
 export function computeFacts(
   games: StoredGame[],
   weekStart: number,
   timezone: string,
   siteMatches: SiteMatch[] = [],
+  mistakeSummary?: MistakeWeekSummary,
 ): WeeklyFacts {
   const facts = emptyFacts(weekStart, timezone);
   const ordered = [...games].sort((a, b) => a.endTime - b.endTime);
@@ -260,6 +410,7 @@ export function computeFacts(
   for (const game of ordered) {
     addResult(facts.totals, game.result);
     addResult(facts.byColor[game.playerColor], game.result);
+    addResult(facts.bySource[game.source === 'lichess' ? 'lichess' : 'chesscom'], game.result);
 
     if (!timeClasses.has(game.timeClass)) timeClasses.set(game.timeClass, emptyBucket());
     addResult(timeClasses.get(game.timeClass)!, game.result);
@@ -275,6 +426,8 @@ export function computeFacts(
   }
 
   finalize(facts.totals);
+  finalize(facts.bySource.chesscom);
+  finalize(facts.bySource.lichess);
   finalize(facts.byColor.white);
   finalize(facts.byColor.black);
   facts.byTimeClass = [...timeClasses.entries()]
@@ -306,6 +459,8 @@ export function computeFacts(
       return { label, plies: pgnMoves(g.pgn, 12) };
     });
 
+  facts.clockStats = extractClockMetrics(ordered);
+  facts.mistakes = mistakeSummary ?? emptyMistakeSummary();
   facts.site = computeSiteFacts(siteMatches);
 
   return facts;

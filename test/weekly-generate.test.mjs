@@ -201,7 +201,7 @@ test('generates a report from the previous week, persists it and its plan', asyn
   assert.ok(stored, 'report row should exist');
   assert.equal(stored.source, 'chesscom');
   assert.equal(stored.model, 'test-model');
-  assert.equal(stored.prompt_version, 'weekly-v1');
+  assert.equal(stored.prompt_version, 'weekly-v2');
   assert.equal(JSON.parse(stored.report_json).headline, goodReport.headline);
 
   const items = await d1.query(

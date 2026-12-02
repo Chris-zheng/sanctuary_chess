@@ -14,6 +14,7 @@ import type { Locale } from './weeklyReport.ts';
 export interface CronUser {
   id: string;
   username: string;
+  lichessUsername?: string;
   timezone: string;
   locale: Locale;
   /** How many training days the generated plan should fill. */

@@ -4,6 +4,14 @@
  * Supports direct login/registration and optional Cloudflare Zero Trust Access header lookup.
  */
 import { ChessComError, fetchRecentGames } from '../shared/chesscom.ts';
+import { LichessError, fetchLichessRecentGames, validateLichessUsername } from '../shared/lichess.ts';
+import {
+  isValidReviewGrade,
+  sanitizeMistakeCardInput,
+  scheduleNextReview,
+  summarizeMistakeCards,
+} from '../shared/srs.ts';
+import type { MistakeCard } from '../shared/srs.ts';
 import { generateWeeklyReport, ReportValidationError } from '../shared/weeklyReport.ts';
 import type { Locale, PlanItem, RunStatus, WeeklyStore } from '../shared/weeklyReport.ts';
 import { toSiteMatch } from '../shared/week.ts';
@@ -15,12 +23,14 @@ import { previousWeekStartMs, weekStartMs } from '../shared/week.ts';
 import { anyLlmConfigured, llmConfigFromEnv, llmProviderChain, LlmError } from '../shared/llm.ts';
 import { runWeeklyCron } from '../shared/weeklyCron.ts';
 import {
-  applyPreferencePatch,
-  normalizePreferences,
-  preferenceParams,
-  UPSERT_PREFERENCES_SQL,
-} from '../shared/preferences.ts';
-import type { PreferenceRow } from '../shared/preferences.ts';
+  computeCrossWeekVerification,
+  computeLongitudinalRadarSeries,
+} from '../shared/longitudinalReport.ts';
+import type {
+  CrossWeekExternalGameRow,
+  CrossWeekMistakeRow,
+} from '../shared/longitudinalReport.ts';
+import type { WeeklyFacts } from '../shared/week.ts';
 
 export interface Env {
   DB: D1Database;
@@ -191,7 +201,7 @@ async function getAuthenticatedUser(req: Request, env: Env) {
     const tokenHash = await sha256Hex(token);
     const now = Date.now();
     const row = await env.DB.prepare(
-      `SELECT u.id, u.username, u.email, u.chesscom_username, u.created_at
+      `SELECT u.id, u.username, u.email, u.chesscom_username, u.lichess_username, u.created_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ? AND s.expires_at > ?`
@@ -204,12 +214,47 @@ async function getAuthenticatedUser(req: Request, env: Env) {
         username: String(row.username),
         email: String(row.email),
         chessComUsername: String(row.chesscom_username || ''),
+        lichessUsername: String(row.lichess_username || ''),
         createdAt: Number(row.created_at || 0),
         tokenHash,
       };
     }
   }
   return null;
+}
+
+function mapMistakeCardRow(row: Record<string, unknown>): MistakeCard {
+  return {
+    id: String(row.id),
+    source: row.source === 'chesscom' || row.source === 'lichess' ? row.source : 'site',
+    sourceGameId: String(row.source_game_id || ''),
+    ply: Number(row.ply || 1),
+    fen: String(row.fen || ''),
+    playerColor: row.player_color === 'b' ? 'b' : 'w',
+    playedUci: String(row.played_uci || ''),
+    bestUci: String(row.best_uci || ''),
+    playedSan: String(row.played_san || ''),
+    bestSan: String(row.best_san || ''),
+    evalBeforeCp:
+      row.eval_before_cp === null || row.eval_before_cp === undefined ? null : Number(row.eval_before_cp),
+    evalAfterCp:
+      row.eval_after_cp === null || row.eval_after_cp === undefined ? null : Number(row.eval_after_cp),
+    winLossPct: Number(row.win_loss_pct || 0),
+    phase: row.phase === 'opening' || row.phase === 'endgame' ? row.phase : 'middlegame',
+    openingName: String(row.opening_name || ''),
+    aiElo: Number(row.ai_elo || 1400),
+    note: String(row.note || ''),
+    easeFactor: Number(row.ease_factor ?? 2.5),
+    intervalDays: Number(row.interval_days ?? 0),
+    repetitions: Number(row.repetitions ?? 0),
+    lapses: Number(row.lapses ?? 0),
+    nextReviewAt: Number(row.next_review_at || 0),
+    lastReviewedAt:
+      row.last_reviewed_at === null || row.last_reviewed_at === undefined
+        ? null
+        : Number(row.last_reviewed_at),
+    createdAt: Number(row.created_at || 0),
+  };
 }
 
 function rateLimitedResponse(retryAfterSec = 60): Response {
@@ -397,7 +442,68 @@ async function ingestChessComGames(
   };
 }
 
+async function ingestLichessGames(
+  env: Env,
+  userId: string,
+  username: string,
+): Promise<{ requests: number; fetched: number; inserted: number; skipped: number; sinceMs: number }> {
+  const stats = await env.DB.prepare(
+    `SELECT COUNT(*) AS n, MAX(end_time) AS last
+       FROM external_games
+      WHERE user_id = ? AND source = 'lichess'`,
+  )
+    .bind(userId)
+    .first<{ n: number; last: number | null }>();
+
+  const before = Number(stats?.n ?? 0);
+
+  const result = await fetchLichessRecentGames(fetch, username, {
+    now: new Date(),
+    lastSyncedEndTimeMs: stats?.last ?? null,
+  });
+
+  const ingestedAt = Date.now();
+  for (const game of result.games) {
+    await env.DB.prepare(
+      `INSERT INTO external_games
+         (source, external_id, user_id, end_time, time_class, player_color, result,
+          player_rating, opponent_rating, pgn, ingested_at)
+       VALUES ('lichess', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(source, external_id) DO NOTHING`,
+    )
+      .bind(
+        game.externalId,
+        userId,
+        game.endTime,
+        game.timeClass,
+        game.playerColor,
+        game.result,
+        game.playerRating,
+        game.opponentRating,
+        game.pgn,
+        ingestedAt,
+      )
+      .run();
+  }
+
+  const afterRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM external_games WHERE user_id = ? AND source = 'lichess'`,
+  )
+    .bind(userId)
+    .first<{ n: number }>();
+
+  const inserted = Number(afterRow?.n ?? 0) - before;
+  return {
+    requests: result.requestCount,
+    fetched: result.games.length,
+    inserted,
+    skipped: result.games.length - inserted,
+    sinceMs: result.sinceMs,
+  };
+}
+
 interface GameRow {
+  source?: string;
   external_id: string;
   end_time: number;
   time_class: string;
@@ -410,6 +516,7 @@ interface GameRow {
 
 function toStoredGame(row: GameRow): StoredGame {
   return {
+    source: row.source === 'lichess' ? 'lichess' : 'chesscom',
     externalId: String(row.external_id),
     endTime: Number(row.end_time),
     timeClass: String(row.time_class),
@@ -430,10 +537,10 @@ function createWorkerWeeklyStore(db: D1Database): WeeklyStore {
     async loadGames(userId, fromMs, toMs) {
       const rows = await db
         .prepare(
-          `SELECT external_id, end_time, time_class, player_color, result,
+          `SELECT source, external_id, end_time, time_class, player_color, result,
                   player_rating, opponent_rating, pgn
              FROM external_games
-            WHERE user_id = ? AND source = 'chesscom'
+            WHERE user_id = ? AND source IN ('chesscom', 'lichess')
               AND end_time >= ? AND end_time < ?
             ORDER BY end_time ASC`,
         )
@@ -453,6 +560,49 @@ function createWorkerWeeklyStore(db: D1Database): WeeklyStore {
         .bind(userId, fromMs, toMs)
         .all<SiteMatchRow>();
       return rows.results.map(toSiteMatch);
+    },
+
+    async loadMistakeSummary(userId, fromMs, toMs) {
+      const rows = await db
+        .prepare(
+          `SELECT phase, win_loss_pct, created_at, next_review_at, last_reviewed_at
+             FROM mistake_cards
+            WHERE user_id = ?`,
+        )
+        .bind(userId)
+        .all<{
+          phase: string;
+          win_loss_pct: number;
+          created_at: number;
+          next_review_at: number;
+          last_reviewed_at: number | null;
+        }>();
+      const byPhase = { opening: 0, middlegame: 0, endgame: 0 };
+      let harvestedCount = 0;
+      let winLossSum = 0;
+      let dueCount = 0;
+      let reviewedThisWeek = 0;
+      const now = Date.now();
+      for (const r of rows.results) {
+        const created = Number(r.created_at || 0);
+        if (created >= fromMs && created < toMs) {
+          harvestedCount += 1;
+          winLossSum += Number(r.win_loss_pct || 0);
+          if (r.phase === 'opening' || r.phase === 'middlegame' || r.phase === 'endgame') {
+            byPhase[r.phase] += 1;
+          }
+        }
+        if (Number(r.next_review_at || 0) <= now) dueCount += 1;
+        const reviewed = r.last_reviewed_at === null ? null : Number(r.last_reviewed_at);
+        if (reviewed !== null && reviewed >= fromMs && reviewed < toMs) reviewedThisWeek += 1;
+      }
+      return {
+        harvestedCount,
+        byPhase,
+        avgWinLossPct: harvestedCount > 0 ? Number((winLossSum / harvestedCount).toFixed(1)) : null,
+        dueCount,
+        reviewedThisWeek,
+      };
     },
 
     async saveReport(input) {
@@ -597,6 +747,15 @@ export default {
       return jsonResp({ error: 'CSRF_CHECK_FAILED' }, 403);
     }
 
+    if (url.pathname === '/api/health' && method === 'GET') {
+      try {
+        await env.DB.prepare('SELECT 1 AS ok').first();
+        return jsonResp({ ok: true, provider: 'cloudflare_d1', timestamp: Date.now() });
+      } catch {
+        return jsonResp({ ok: false, error: 'DB_UNAVAILABLE' }, 503);
+      }
+    }
+
     if (url.pathname === '/api/auth/me' && method === 'GET') {
       const user = await getAuthenticatedUser(request, env);
       return jsonResp({
@@ -608,6 +767,7 @@ export default {
               username: user.username,
               email: user.email,
               chessComUsername: user.chessComUsername,
+              lichessUsername: user.lichessUsername,
               createdAt: user.createdAt,
             }
           : null,
@@ -620,6 +780,8 @@ export default {
       const email = String(body?.email || '').trim().toLowerCase();
       const password = String(body?.password || '');
       const chessComUsername = String(body?.chessComUsername || '').trim().toLowerCase().slice(0, 32);
+      const rawLichess = String(body?.lichessUsername || '').trim().slice(0, 32);
+      const lichessUsername = rawLichess ? validateLichessUsername(rawLichess) : '';
 
       if (!/^[a-zA-Z0-9_-]{3,24}$/.test(username)) return jsonResp({ error: 'INVALID_USERNAME' }, 400);
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 120) {
@@ -628,6 +790,9 @@ export default {
       if (password.length < 8 || password.length > 128) return jsonResp({ error: 'WEAK_PASSWORD' }, 400);
       if (chessComUsername && !/^[a-z0-9_-]{3,25}$/.test(chessComUsername)) {
         return jsonResp({ error: 'INVALID_CHESSCOM_USERNAME' }, 400);
+      }
+      if (rawLichess && !lichessUsername) {
+        return jsonResp({ error: 'INVALID_LICHESS_USERNAME' }, 400);
       }
 
       const existing = await env.DB.prepare(
@@ -641,9 +806,9 @@ export default {
       const userId = crypto.randomUUID();
       const passwordHash = await hashPasswordWebCrypto(password);
       await env.DB.prepare(
-        'INSERT INTO users (id, username, email, password_hash, chesscom_username, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO users (id, username, email, password_hash, chesscom_username, lichess_username, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
       )
-        .bind(userId, username, email, passwordHash, chessComUsername, now, now)
+        .bind(userId, username, email, passwordHash, chessComUsername, lichessUsername || '', now, now)
         .run();
 
       const rawToken = hexFromBytes(crypto.getRandomValues(new Uint8Array(32)));
@@ -658,7 +823,14 @@ export default {
         {
           provider: 'cloudflare_d1',
           sessionToken: rawToken,
-          user: { id: userId, username, email, chessComUsername, createdAt: now },
+          user: {
+            id: userId,
+            username,
+            email,
+            chessComUsername,
+            lichessUsername: lichessUsername || '',
+            createdAt: now,
+          },
         },
         201,
         { 'Set-Cookie': buildSessionCookie(rawToken, Math.floor(SESSION_TTL_MS / 1000)) }
@@ -672,7 +844,7 @@ export default {
       if (!identifier || !password) return jsonResp({ error: 'INVALID_CREDENTIALS' }, 400);
 
       const row = await env.DB.prepare(
-        'SELECT id, username, email, password_hash, chesscom_username, created_at FROM users WHERE lower(email) = lower(?) OR lower(username) = lower(?) LIMIT 1'
+        'SELECT id, username, email, password_hash, chesscom_username, lichess_username, created_at FROM users WHERE lower(email) = lower(?) OR lower(username) = lower(?) LIMIT 1'
       )
         .bind(identifier, identifier)
         .first<any>();
@@ -699,6 +871,7 @@ export default {
             username: String(row.username),
             email: String(row.email),
             chessComUsername: String(row.chesscom_username || ''),
+            lichessUsername: String(row.lichess_username || ''),
             createdAt: Number(row.created_at || 0),
           },
         },
@@ -851,6 +1024,7 @@ export default {
           username: authUser.username,
           email: authUser.email,
           chessComUsername: authUser.chessComUsername,
+          lichessUsername: authUser.lichessUsername,
           createdAt: authUser.createdAt,
         },
         matches,
@@ -980,59 +1154,169 @@ export default {
     }
 
     if (url.pathname === '/api/user/profile' && method === 'PATCH') {
-      const body = (await request.json().catch(() => null)) as any;
-      const chessComUsername = String(body?.chessComUsername || '').trim().toLowerCase().slice(0, 32);
-      if (chessComUsername && !/^[a-z0-9_-]{3,25}$/.test(chessComUsername)) {
-        return jsonResp({ error: 'INVALID_CHESSCOM_USERNAME' }, 400);
+      const body = (await request.json().catch(() => null)) as {
+        chessComUsername?: unknown;
+        lichessUsername?: unknown;
+      } | null;
+
+      const hasChessCom = body?.chessComUsername !== undefined;
+      const hasLichess = body?.lichessUsername !== undefined;
+
+      let chessComUsername = String(authUser.chessComUsername || '').trim().toLowerCase();
+      if (hasChessCom) {
+        chessComUsername = String(body?.chessComUsername || '').trim().toLowerCase().slice(0, 32);
+        if (chessComUsername && !/^[a-z0-9_-]{3,25}$/.test(chessComUsername)) {
+          return jsonResp({ error: 'INVALID_CHESSCOM_USERNAME' }, 400);
+        }
       }
-      const prevUsername = String(authUser.chessComUsername || '').trim().toLowerCase();
-      await env.DB.prepare('UPDATE users SET chesscom_username = ?, updated_at = ? WHERE id = ?')
-        .bind(chessComUsername, Date.now(), authUser.id)
+
+      let lichessUsername = String(authUser.lichessUsername || '').trim().toLowerCase();
+      if (hasLichess) {
+        const rawLichess = String(body?.lichessUsername || '').trim().slice(0, 32);
+        if (!rawLichess) {
+          lichessUsername = '';
+        } else {
+          const validated = validateLichessUsername(rawLichess);
+          if (!validated) return jsonResp({ error: 'INVALID_LICHESS_USERNAME' }, 400);
+          lichessUsername = validated;
+        }
+      }
+
+      const prevChessCom = String(authUser.chessComUsername || '').trim().toLowerCase();
+      await env.DB.prepare(
+        'UPDATE users SET chesscom_username = ?, lichess_username = ?, updated_at = ? WHERE id = ?'
+      )
+        .bind(chessComUsername, lichessUsername, Date.now(), authUser.id)
         .run();
+
       let coachReportCleared = false;
-      if (!chessComUsername) {
-        await env.DB.prepare('DELETE FROM coach_reports WHERE user_id = ?').bind(authUser.id).run();
-        coachReportCleared = true;
-      } else if (prevUsername !== chessComUsername) {
-        await env.DB.prepare(
-          'DELETE FROM coach_reports WHERE user_id = ? AND lower(chesscom_username) != lower(?)'
-        )
-          .bind(authUser.id, chessComUsername)
-          .run();
-        coachReportCleared = true;
+      if (hasChessCom) {
+        if (!chessComUsername) {
+          await env.DB.prepare('DELETE FROM coach_reports WHERE user_id = ?').bind(authUser.id).run();
+          coachReportCleared = true;
+        } else if (prevChessCom !== chessComUsername) {
+          await env.DB.prepare(
+            'DELETE FROM coach_reports WHERE user_id = ? AND lower(chesscom_username) != lower(?)'
+          )
+            .bind(authUser.id, chessComUsername)
+            .run();
+          coachReportCleared = true;
+        }
       }
-      return jsonResp({ ok: true, chessComUsername, coachReportCleared });
+
+      return jsonResp({ ok: true, chessComUsername, lichessUsername, coachReportCleared });
     }
 
     if (url.pathname === '/api/user/preferences' && method === 'GET') {
       const row = await env.DB.prepare('SELECT * FROM user_preferences WHERE user_id = ?')
         .bind(authUser.id)
-        .first<PreferenceRow & { updated_at?: number }>();
-
+        .first<{
+          timezone?: string;
+          locale?: string;
+          weekly_report_enabled?: number;
+          training_days_per_week?: number;
+          updated_at?: number;
+        }>();
       return jsonResp({
-        ...normalizePreferences(row),
+        timezone: typeof row?.timezone === 'string' && row.timezone ? row.timezone : 'Asia/Shanghai',
+        locale: row?.locale === 'en' ? 'en' : 'zh',
+        weeklyReportEnabled:
+          row?.weekly_report_enabled === undefined ? true : Number(row.weekly_report_enabled) !== 0,
+        trainingDaysPerWeek:
+          row?.training_days_per_week !== undefined
+            ? Math.max(1, Math.min(7, Math.trunc(Number(row.training_days_per_week)) || 3))
+            : 3,
         updatedAt: row?.updated_at ? Number(row.updated_at) : null,
       });
     }
 
     if (url.pathname === '/api/user/preferences' && method === 'PATCH') {
+      const body = (await request.json().catch(() => null)) as {
+        timezone?: unknown;
+        locale?: unknown;
+        weeklyReportEnabled?: unknown;
+        trainingDaysPerWeek?: unknown;
+      } | null;
+
       const existing = await env.DB.prepare('SELECT * FROM user_preferences WHERE user_id = ?')
         .bind(authUser.id)
-        .first<PreferenceRow>();
+        .first<{
+          timezone?: string;
+          locale?: string;
+          weekly_report_enabled?: number;
+          training_days_per_week?: number;
+        }>();
 
-      const body = await request.json().catch(() => null);
-      // Validation, defaults and the upsert live in shared/preferences.ts so this
-      // Worker and the Express server cannot drift apart.
-      const patched = applyPreferencePatch(body, existing);
-      if (!patched.ok) return jsonResp({ error: patched.error }, 400);
+      let timezone =
+        typeof existing?.timezone === 'string' && existing.timezone ? existing.timezone : 'Asia/Shanghai';
+      if (body?.timezone !== undefined) {
+        const tz = String(body.timezone || '').trim();
+        let tzValid = Boolean(tz && tz.length <= 64);
+        if (tzValid) {
+          try {
+            new Intl.DateTimeFormat('en-US', { timeZone: tz });
+          } catch {
+            tzValid = false;
+          }
+        }
+        if (!tzValid) return jsonResp({ error: 'INVALID_TIMEZONE' }, 400);
+        timezone = tz;
+      }
+
+      let locale: Locale = existing?.locale === 'en' ? 'en' : 'zh';
+      if (body?.locale !== undefined) {
+        const loc = String(body.locale || '').trim().toLowerCase();
+        if (loc !== 'zh' && loc !== 'en') return jsonResp({ error: 'INVALID_LOCALE' }, 400);
+        locale = loc;
+      }
+
+      let weeklyReportEnabled =
+        existing?.weekly_report_enabled === undefined
+          ? true
+          : Number(existing.weekly_report_enabled) !== 0;
+      if (body?.weeklyReportEnabled !== undefined) {
+        if (typeof body.weeklyReportEnabled !== 'boolean') {
+          return jsonResp({ error: 'INVALID_WEEKLY_FLAG' }, 400);
+        }
+        weeklyReportEnabled = body.weeklyReportEnabled;
+      }
+
+      let trainingDaysPerWeek =
+        existing?.training_days_per_week !== undefined
+          ? Math.max(1, Math.min(7, Math.trunc(Number(existing.training_days_per_week)) || 3))
+          : 3;
+      if (body?.trainingDaysPerWeek !== undefined) {
+        const days = Number(body.trainingDaysPerWeek);
+        if (!Number.isInteger(days) || days < 1 || days > 7) {
+          return jsonResp({ error: 'INVALID_TRAINING_DAYS' }, 400);
+        }
+        trainingDaysPerWeek = days;
+      }
 
       const now = Date.now();
-      await env.DB.prepare(UPSERT_PREFERENCES_SQL)
-        .bind(...preferenceParams(authUser.id, patched.value, now))
+      await env.DB.prepare(
+        `INSERT INTO user_preferences (user_id, timezone, locale, weekly_report_enabled, training_days_per_week, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           timezone = excluded.timezone,
+           locale = excluded.locale,
+           weekly_report_enabled = excluded.weekly_report_enabled,
+           training_days_per_week = excluded.training_days_per_week,
+           updated_at = excluded.updated_at`
+      )
+        .bind(authUser.id, timezone, locale, weeklyReportEnabled ? 1 : 0, trainingDaysPerWeek, now)
         .run();
 
-      return jsonResp({ ok: true, ...patched.value, updatedAt: now });
+      return jsonResp({
+        ok: true,
+        timezone,
+        locale,
+        weeklyReportEnabled,
+        trainingDaysPerWeek,
+        updatedAt: now,
+      });
     }
+
     if (url.pathname === '/api/user/chesscom/sync' && method === 'POST') {
       const authUser = await getAuthenticatedUser(request, env);
       if (!authUser) return jsonResp({ error: 'UNAUTHORIZED' }, 401);
@@ -1051,6 +1335,347 @@ export default {
         }
         return jsonResp({ error: 'CHESSCOM_SYNC_FAILED' }, 500);
       }
+    }
+
+    if (url.pathname === '/api/user/lichess/sync' && method === 'POST') {
+      const username = authUser.lichessUsername.trim().toLowerCase();
+      if (!username) return jsonResp({ error: 'LICHESS_USERNAME_MISSING' }, 400);
+
+      try {
+        const summary = await ingestLichessGames(env, authUser.id, username);
+        return jsonResp({ ok: true, username, ...summary });
+      } catch (err) {
+        if (err instanceof LichessError) {
+          if (err.code === 'not_found') return jsonResp({ error: 'LICHESS_USER_NOT_FOUND' }, 404);
+          if (err.code === 'rate_limited') return jsonResp({ error: 'LICHESS_RATE_LIMITED' }, 429);
+          return jsonResp({ error: 'LICHESS_UPSTREAM_ERROR' }, 502);
+        }
+        return jsonResp({ error: 'LICHESS_SYNC_FAILED' }, 500);
+      }
+    }
+
+    if (url.pathname === '/api/user/external-games' && method === 'GET') {
+      const rawSource = String(url.searchParams.get('source') || '').trim().toLowerCase();
+      const rawLimit = Number(url.searchParams.get('limit'));
+      const limit = Number.isFinite(rawLimit)
+        ? Math.max(1, Math.min(50, Math.trunc(rawLimit)))
+        : 24;
+      const filterBySource = rawSource === 'chesscom' || rawSource === 'lichess';
+      const stmt = filterBySource
+        ? env.DB.prepare(
+            `SELECT source, external_id, end_time, time_class, player_color, result,
+                    player_rating, opponent_rating, pgn
+               FROM external_games
+              WHERE user_id = ? AND source = ?
+              ORDER BY end_time DESC
+              LIMIT ?`,
+          ).bind(authUser.id, rawSource, limit)
+        : env.DB.prepare(
+            `SELECT source, external_id, end_time, time_class, player_color, result,
+                    player_rating, opponent_rating, pgn
+               FROM external_games
+              WHERE user_id = ? AND source IN ('chesscom', 'lichess')
+              ORDER BY end_time DESC
+              LIMIT ?`,
+          ).bind(authUser.id, limit);
+      const rows = await stmt.all<any>();
+      return jsonResp({
+        games: rows.results.map((r: any) => ({
+          source: r.source === 'lichess' ? 'lichess' : 'chesscom',
+          externalId: String(r.external_id),
+          endTime: Number(r.end_time),
+          timeClass: String(r.time_class),
+          playerColor: r.player_color === 'black' ? 'black' : 'white',
+          result: r.result === 'win' ? 'win' : r.result === 'loss' ? 'loss' : 'draw',
+          playerRating: r.player_rating === null ? null : Number(r.player_rating),
+          opponentRating: r.opponent_rating === null ? null : Number(r.opponent_rating),
+          pgn: String(r.pgn),
+        })),
+      });
+    }
+
+    if (url.pathname === '/api/user/mistakes' && method === 'GET') {
+      const rows = await env.DB.prepare(
+        `SELECT id, source, source_game_id, ply, fen, player_color, played_uci, best_uci,
+                played_san, best_san, eval_before_cp, eval_after_cp, win_loss_pct, phase,
+                opening_name, ai_elo, note, ease_factor, interval_days, repetitions, lapses,
+                next_review_at, last_reviewed_at, created_at
+           FROM mistake_cards
+          WHERE user_id = ?
+          ORDER BY next_review_at ASC, created_at DESC
+          LIMIT 200`,
+      )
+        .bind(authUser.id)
+        .all<Record<string, unknown>>();
+      const cards = rows.results.map(mapMistakeCardRow);
+      return jsonResp({ cards, stats: summarizeMistakeCards(cards) });
+    }
+
+    if (url.pathname === '/api/user/mistakes' && method === 'POST') {
+      const body = (await request.json().catch(() => null)) as {
+        cards?: unknown[];
+        card?: unknown;
+      } | null;
+      const rawList = Array.isArray(body?.cards)
+        ? body.cards.slice(0, 30)
+        : body?.card
+        ? [body.card]
+        : [];
+      if (rawList.length === 0) return jsonResp({ error: 'NO_VALID_CARDS' }, 400);
+
+      const beforeRow = await env.DB.prepare('SELECT COUNT(*) AS n FROM mistake_cards WHERE user_id = ?')
+        .bind(authUser.id)
+        .first<{ n: number }>();
+      const before = Number(beforeRow?.n ?? 0);
+      const now = Date.now();
+      let validCount = 0;
+
+      for (const raw of rawList) {
+        const card = sanitizeMistakeCardInput(raw);
+        if (!card) continue;
+        validCount += 1;
+        await env.DB.prepare(
+          `INSERT INTO mistake_cards
+             (id, user_id, source, source_game_id, ply, fen, player_color, played_uci, best_uci,
+              played_san, best_san, eval_before_cp, eval_after_cp, win_loss_pct, phase,
+              opening_name, ai_elo, note, ease_factor, interval_days, repetitions, lapses,
+              next_review_at, last_reviewed_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0, 0, 0, ?, NULL, ?)
+           ON CONFLICT(user_id, source, source_game_id, ply) DO NOTHING`,
+        )
+          .bind(
+            crypto.randomUUID(),
+            authUser.id,
+            card.source,
+            card.sourceGameId,
+            card.ply,
+            card.fen,
+            card.playerColor,
+            card.playedUci,
+            card.bestUci,
+            card.playedSan || '',
+            card.bestSan || '',
+            card.evalBeforeCp ?? null,
+            card.evalAfterCp ?? null,
+            card.winLossPct,
+            card.phase,
+            card.openingName || '',
+            card.aiElo ?? 1400,
+            card.note || '',
+            now,
+            now,
+          )
+          .run();
+      }
+      if (validCount === 0) return jsonResp({ error: 'NO_VALID_CARDS' }, 400);
+
+      const rows = await env.DB.prepare(
+        `SELECT id, source, source_game_id, ply, fen, player_color, played_uci, best_uci,
+                played_san, best_san, eval_before_cp, eval_after_cp, win_loss_pct, phase,
+                opening_name, ai_elo, note, ease_factor, interval_days, repetitions, lapses,
+                next_review_at, last_reviewed_at, created_at
+           FROM mistake_cards
+          WHERE user_id = ?
+          ORDER BY next_review_at ASC, created_at DESC
+          LIMIT 200`,
+      )
+        .bind(authUser.id)
+        .all<Record<string, unknown>>();
+      const cards = rows.results.map(mapMistakeCardRow);
+      const saved = Math.max(0, cards.length - before);
+      return jsonResp({ ok: true, saved, cards, stats: summarizeMistakeCards(cards) }, 201);
+    }
+
+    if (url.pathname === '/api/user/mistakes/review' && method === 'POST') {
+      const body = (await request.json().catch(() => null)) as {
+        cardId?: unknown;
+        grade?: unknown;
+      } | null;
+      const cardId = String(body?.cardId ?? '').trim();
+      const grade = body?.grade;
+      if (!cardId || !isValidReviewGrade(grade)) {
+        return jsonResp({ error: 'INVALID_REVIEW' }, 400);
+      }
+
+      const existing = await env.DB.prepare(
+        `SELECT id, source, source_game_id, ply, fen, player_color, played_uci, best_uci,
+                played_san, best_san, eval_before_cp, eval_after_cp, win_loss_pct, phase,
+                opening_name, ai_elo, note, ease_factor, interval_days, repetitions, lapses,
+                next_review_at, last_reviewed_at, created_at
+           FROM mistake_cards
+          WHERE id = ? AND user_id = ?`,
+      )
+        .bind(cardId, authUser.id)
+        .first<Record<string, unknown>>();
+      if (!existing) return jsonResp({ error: 'MISTAKE_NOT_FOUND' }, 404);
+
+      const current = mapMistakeCardRow(existing);
+      const next = scheduleNextReview(current, grade, Date.now());
+      await env.DB.prepare(
+        `UPDATE mistake_cards
+            SET ease_factor = ?, interval_days = ?, repetitions = ?, lapses = ?,
+                next_review_at = ?, last_reviewed_at = ?
+          WHERE id = ? AND user_id = ?`,
+      )
+        .bind(
+          next.easeFactor,
+          next.intervalDays,
+          next.repetitions,
+          next.lapses,
+          next.nextReviewAt,
+          next.lastReviewedAt,
+          cardId,
+          authUser.id,
+        )
+        .run();
+
+      return jsonResp({ ok: true, card: { ...current, ...next } });
+    }
+
+    if (url.pathname.startsWith('/api/user/mistakes/') && method === 'DELETE') {
+      const cardId = decodeURIComponent(url.pathname.slice('/api/user/mistakes/'.length)).trim();
+      if (!cardId || cardId.includes('/') || cardId.length > 80) {
+        return jsonResp({ error: 'INVALID_MISTAKE_ID' }, 400);
+      }
+      const existing = await env.DB.prepare(
+        'SELECT id FROM mistake_cards WHERE id = ? AND user_id = ?',
+      )
+        .bind(cardId, authUser.id)
+        .first<{ id: string }>();
+      if (!existing) return jsonResp({ error: 'MISTAKE_NOT_FOUND' }, 404);
+      await env.DB.prepare('DELETE FROM mistake_cards WHERE id = ? AND user_id = ?')
+        .bind(cardId, authUser.id)
+        .run();
+      return jsonResp({ ok: true, deleted: cardId });
+    }
+
+    if (url.pathname === '/api/user/export' && method === 'GET') {
+      const [prefs, matchRows, badgeRows, externalRows, mistakeRows, reportRows] = await Promise.all([
+        env.DB.prepare('SELECT * FROM user_preferences WHERE user_id = ?')
+          .bind(authUser.id)
+          .first<Record<string, unknown>>(),
+        env.DB.prepare(
+          'SELECT payload_json FROM match_records WHERE user_id = ? ORDER BY timestamp DESC LIMIT 500'
+        )
+          .bind(authUser.id)
+          .all<{ payload_json: string }>(),
+        env.DB.prepare(
+          'SELECT badge_id, unlocked_at, elo FROM unlocked_badges WHERE user_id = ? ORDER BY unlocked_at DESC'
+        )
+          .bind(authUser.id)
+          .all<{ badge_id: string; unlocked_at: number; elo: number }>(),
+        env.DB.prepare(
+          `SELECT source, external_id, end_time, time_class, player_color, result,
+                  player_rating, opponent_rating, pgn, ingested_at
+             FROM external_games
+            WHERE user_id = ?
+            ORDER BY end_time DESC
+            LIMIT 500`
+        )
+          .bind(authUser.id)
+          .all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT id, source, source_game_id, ply, fen, player_color, played_uci, best_uci,
+                  played_san, best_san, eval_before_cp, eval_after_cp, win_loss_pct, phase,
+                  opening_name, ai_elo, note, ease_factor, interval_days, repetitions, lapses,
+                  next_review_at, last_reviewed_at, created_at
+             FROM mistake_cards
+            WHERE user_id = ?
+            ORDER BY created_at DESC
+            LIMIT 500`
+        )
+          .bind(authUser.id)
+          .all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT week_start, source, model, facts_json, report_json, created_at
+             FROM weekly_reports
+            WHERE user_id = ?
+            ORDER BY week_start DESC
+            LIMIT 52`
+        )
+          .bind(authUser.id)
+          .all<{ week_start: number; source: string; model: string | null; facts_json: string; report_json: string; created_at: number }>(),
+      ]);
+
+      const safeJson = (raw: string) => {
+        try {
+          return JSON.parse(raw);
+        } catch {
+          return null;
+        }
+      };
+
+      const safeFile = authUser.username.replace(/[^a-zA-Z0-9_-]/g, '_') || 'player';
+      return jsonResp(
+        {
+          version: 1,
+          exportedAt: Date.now(),
+          user: {
+            id: authUser.id,
+            username: authUser.username,
+            email: authUser.email,
+            chessComUsername: authUser.chessComUsername,
+            lichessUsername: authUser.lichessUsername,
+            createdAt: authUser.createdAt,
+          },
+          preferences: prefs
+            ? {
+                timezone: String(prefs.timezone || 'Asia/Shanghai'),
+                locale: prefs.locale === 'en' ? 'en' : 'zh',
+                weeklyReportEnabled: Number(prefs.weekly_report_enabled ?? 1) !== 0,
+                trainingDaysPerWeek: Number(prefs.training_days_per_week ?? 3),
+              }
+            : null,
+          matches: matchRows.results.map((r) => safeJson(r.payload_json)).filter(Boolean),
+          badges: badgeRows.results.map((r) => ({
+            id: r.badge_id,
+            unlockedAt: Number(r.unlocked_at),
+            elo: Number(r.elo),
+          })),
+          externalGames: externalRows.results.map((r) => ({
+            source: String(r.source),
+            externalId: String(r.external_id),
+            endTime: Number(r.end_time),
+            timeClass: String(r.time_class),
+            playerColor: String(r.player_color),
+            result: String(r.result),
+            playerRating: r.player_rating === null ? null : Number(r.player_rating),
+            opponentRating: r.opponent_rating === null ? null : Number(r.opponent_rating),
+            pgn: String(r.pgn),
+          })),
+          mistakes: mistakeRows.results.map(mapMistakeCardRow),
+          weeklyReports: reportRows.results.map((r) => ({
+            weekStart: Number(r.week_start),
+            source: r.source,
+            model: r.model,
+            createdAt: Number(r.created_at),
+            facts: safeJson(r.facts_json),
+            report: safeJson(r.report_json),
+          })),
+        },
+        200,
+        {
+          'Content-Disposition': `attachment; filename="survivalos-chess-export-${safeFile}.json"`,
+        }
+      );
+    }
+
+    if (url.pathname === '/api/user/account' && method === 'DELETE') {
+      const body = (await request.json().catch(() => null)) as { password?: unknown } | null;
+      const password = String(body?.password ?? '');
+      if (!password) return jsonResp({ error: 'PASSWORD_REQUIRED' }, 400);
+
+      const row = await env.DB.prepare('SELECT password_hash FROM users WHERE id = ?')
+        .bind(authUser.id)
+        .first<{ password_hash: string }>();
+      if (!row || !(await verifyPasswordWebCrypto(password, String(row.password_hash)))) {
+        return jsonResp({ error: 'INVALID_PASSWORD' }, 403);
+      }
+
+      await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(authUser.id).run();
+      return jsonResp({ ok: true, deleted: true }, 200, {
+        'Set-Cookie': buildSessionCookie('', 0),
+      });
     }
 
     if (url.pathname === '/api/user/weekly/reports' && method === 'GET') {
@@ -1087,6 +1712,95 @@ export default {
         reports,
         generationEnabled: anyLlmConfigured(llmEnv(env)),
       });
+    }
+
+    if (url.pathname === '/api/user/weekly/longitudinal' && method === 'GET') {
+      const authUser = await getAuthenticatedUser(request, env);
+      if (!authUser) return jsonResp({ error: 'UNAUTHORIZED' }, 401);
+
+      const [reportRows, mistakeRows, externalRows] = await Promise.all([
+        env.DB.prepare(
+          `SELECT week_start, facts_json
+             FROM weekly_reports
+            WHERE user_id = ?
+            ORDER BY week_start DESC
+            LIMIT 12`,
+        )
+          .bind(authUser.id)
+          .all<{ week_start: number; facts_json: string }>(),
+        env.DB.prepare(
+          `SELECT id, phase, opening_name, source, source_game_id, win_loss_pct,
+                  repetitions, last_reviewed_at, created_at
+             FROM mistake_cards
+            WHERE user_id = ?
+            ORDER BY created_at DESC
+            LIMIT 200`,
+        )
+          .bind(authUser.id)
+          .all<any>(),
+        env.DB.prepare(
+          `SELECT external_id, source, end_time, result, pgn
+             FROM external_games
+            WHERE user_id = ?
+            ORDER BY end_time DESC
+            LIMIT 30`,
+        )
+          .bind(authUser.id)
+          .all<any>(),
+      ]);
+
+      const parsedReports: Array<{ weekStart: number; facts: WeeklyFacts }> = [];
+      for (const row of reportRows.results) {
+        try {
+          const facts = JSON.parse(String(row.facts_json)) as WeeklyFacts;
+          if (facts && typeof facts === 'object') {
+            parsedReports.push({
+              weekStart: Number(row.week_start),
+              facts: { ...facts, weekStart: Number(row.week_start) },
+            });
+          }
+        } catch {
+          // Skip malformed stored JSON gracefully
+        }
+      }
+
+      const mistakes: CrossWeekMistakeRow[] = mistakeRows.results.map((r: any) => {
+        const rawPhase = String(r.phase);
+        const phase: 'opening' | 'middlegame' | 'endgame' =
+          rawPhase === 'opening' || rawPhase === 'endgame' ? rawPhase : 'middlegame';
+        const rawSource = String(r.source);
+        const source: 'site' | 'chesscom' | 'lichess' =
+          rawSource === 'chesscom' || rawSource === 'lichess' ? rawSource : 'site';
+        return {
+          id: String(r.id),
+          phase,
+          openingName: String(r.opening_name ?? ''),
+          source,
+          sourceGameId: String(r.source_game_id ?? ''),
+          winLossPct: Number(r.win_loss_pct ?? 0),
+          repetitions: Number(r.repetitions ?? 0),
+          lastReviewedAt: r.last_reviewed_at === null ? null : Number(r.last_reviewed_at),
+          createdAt: Number(r.created_at ?? 0),
+        };
+      });
+
+      const externalGames: CrossWeekExternalGameRow[] = externalRows.results.map((g: any) => ({
+        externalId: String(g.external_id),
+        source: String(g.source) === 'lichess' ? 'lichess' : 'chesscom',
+        endTime: Number(g.end_time ?? 0),
+        result:
+          String(g.result) === 'win'
+            ? 'win'
+            : String(g.result) === 'loss'
+            ? 'loss'
+            : 'draw',
+        pgn: String(g.pgn ?? ''),
+      }));
+
+      const { weeks, summary } = computeLongitudinalRadarSeries(parsedReports);
+      const verification = computeCrossWeekVerification({ mistakes, externalGames });
+
+      return jsonResp({ weeks, summary, verification });
     }
 
     if (url.pathname === '/api/user/weekly/report' && method === 'GET') {
@@ -1179,13 +1893,9 @@ export default {
         'SELECT * FROM user_preferences WHERE user_id = ?',
       )
         .bind(authUser.id)
-        .first<{ timezone: string; locale: string; training_days_per_week?: number }>();
+        .first<{ timezone: string; locale: string }>();
       const timezone = prefs?.timezone || 'Asia/Shanghai';
       const locale: Locale = prefs?.locale === 'en' ? 'en' : 'zh';
-      const trainingDaysPerWeek = Math.max(
-        1,
-        Math.min(7, Math.trunc(Number(prefs?.training_days_per_week)) || 3)
-      );
 
       // Resolved after the locale is known: each report language may use a
       // different provider, and the other language's provider is the backup.
@@ -1214,14 +1924,29 @@ export default {
           weekStart,
           timezone,
           locale,
-          trainingDaysPerWeek,
-          // Pull chess.com games in when this week looks empty, so a user who binds
+          // Pull Chess.com & Lichess games in when this week looks empty, so a user who binds
           // mid-week does not have to wait for the cron to get a real report.
           ensureGames: async () => {
-            const username = String(authUser.chessComUsername || '')
+            const chessComUser = String(authUser.chessComUsername || '')
               .trim()
               .toLowerCase();
-            if (username) await ingestChessComGames(env, authUser.id, username);
+            if (chessComUser) {
+              try {
+                await ingestChessComGames(env, authUser.id, chessComUser);
+              } catch {
+                // Keep going if Chess.com has a transient hiccup.
+              }
+            }
+            const lichessUser = String(authUser.lichessUsername || '')
+              .trim()
+              .toLowerCase();
+            if (lichessUser) {
+              try {
+                await ingestLichessGames(env, authUser.id, lichessUser);
+              } catch {
+                // Keep going if Lichess has a transient hiccup.
+              }
+            }
           },
         });
 
@@ -1268,10 +1993,10 @@ export default {
       {
         listUsers: async (limit) => {
           const rows = await env.DB.prepare(
-            `SELECT u.id, u.chesscom_username, p.timezone, p.locale, p.training_days_per_week
+            `SELECT u.id, u.chesscom_username, u.lichess_username, p.timezone, p.locale
                FROM users u
                LEFT JOIN user_preferences p ON p.user_id = u.id
-              WHERE u.chesscom_username != ''
+              WHERE (u.chesscom_username != '' OR COALESCE(u.lichess_username, '') != '')
                 AND COALESCE(p.weekly_report_enabled, 1) = 1
               ORDER BY u.created_at ASC
               LIMIT ?`,
@@ -1279,21 +2004,18 @@ export default {
             .bind(limit)
             .all<{
               id: string;
-              chesscom_username: string;
+              chesscom_username: string | null;
+              lichess_username: string | null;
               timezone: string | null;
               locale: string | null;
-              training_days_per_week: number | null;
             }>();
 
           return rows.results.map((row) => ({
             id: String(row.id),
-            username: String(row.chesscom_username).trim().toLowerCase(),
+            username: String(row.chesscom_username || '').trim().toLowerCase(),
+            lichessUsername: String(row.lichess_username || '').trim().toLowerCase(),
             timezone: row.timezone || 'Asia/Shanghai',
             locale: (row.locale === 'en' ? 'en' : 'zh') as Locale,
-            trainingDaysPerWeek: Math.max(
-              1,
-              Math.min(7, Math.trunc(Number(row.training_days_per_week)) || 3)
-            ),
           }));
         },
 
@@ -1316,10 +2038,18 @@ export default {
         },
 
         ingest: async (user) => {
-          const result = await ingestChessComGames(env, user.id, user.username);
-          console.log(
-            `[weekly-ingest] user=${user.id} fetched=${result.fetched} inserted=${result.inserted} months=${result.months.join(',')}`,
-          );
+          if (user.username) {
+            const result = await ingestChessComGames(env, user.id, user.username);
+            console.log(
+              `[weekly-ingest:chesscom] user=${user.id} fetched=${result.fetched} inserted=${result.inserted} months=${result.months.join(',')}`,
+            );
+          }
+          if (user.lichessUsername) {
+            const result = await ingestLichessGames(env, user.id, user.lichessUsername);
+            console.log(
+              `[weekly-ingest:lichess] user=${user.id} fetched=${result.fetched} inserted=${result.inserted}`,
+            );
+          }
         },
 
         generate: async (user, weekStart) => {
@@ -1333,7 +2063,6 @@ export default {
             weekStart,
             timezone: user.timezone,
             locale: user.locale,
-            trainingDaysPerWeek: user.trainingDaysPerWeek,
           });
         },
 

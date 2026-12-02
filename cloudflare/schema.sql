@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT NOT NULL UNIQUE COLLATE NOCASE,
   password_hash TEXT NOT NULL,
   chesscom_username TEXT DEFAULT '',
+  lichess_username TEXT DEFAULT '',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -73,17 +74,17 @@ CREATE TABLE IF NOT EXISTS match_records (
 CREATE INDEX IF NOT EXISTS idx_match_records_user_ts ON match_records(user_id, timestamp DESC);
 
 -- ---------------------------------------------------------------------------
--- Games imported from chess.com
+-- Games imported from external platforms (chess.com & lichess)
 -- ---------------------------------------------------------------------------
 -- One row per imported game. Primary key is (source, external_id) rather than a
 -- synthetic id so re-running an ingest is idempotent: INSERT ... ON CONFLICT DO
--- NOTHING dedupes on chess.com's stable game uuid.
+-- NOTHING dedupes on the platform's stable game id.
 CREATE TABLE IF NOT EXISTS external_games (
-  source TEXT NOT NULL,             -- 'chesscom'
-  external_id TEXT NOT NULL,        -- chess.com game uuid
+  source TEXT NOT NULL,             -- 'chesscom' | 'lichess'
+  external_id TEXT NOT NULL,        -- platform game uuid / id
   user_id TEXT NOT NULL,
   end_time INTEGER NOT NULL,
-  time_class TEXT NOT NULL,         -- bullet | blitz | rapid | daily
+  time_class TEXT NOT NULL,         -- bullet | blitz | rapid | classical | daily
   player_color TEXT NOT NULL,       -- white | black
   result TEXT NOT NULL,             -- win | loss | draw
   player_rating INTEGER,
@@ -97,6 +98,44 @@ CREATE TABLE IF NOT EXISTS external_games (
 );
 CREATE INDEX IF NOT EXISTS idx_external_games_user_end
   ON external_games(user_id, end_time DESC);
+
+-- ---------------------------------------------------------------------------
+-- Personal Blunder Vault & SM-2 Spaced Repetition cards
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS mistake_cards (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  source TEXT NOT NULL
+    CHECK (source IN ('site', 'chesscom', 'lichess')),
+  source_game_id TEXT NOT NULL,
+  ply INTEGER NOT NULL,
+  fen TEXT NOT NULL,
+  player_color TEXT NOT NULL
+    CHECK (player_color IN ('w', 'b')),
+  played_uci TEXT NOT NULL,
+  best_uci TEXT NOT NULL,
+  played_san TEXT DEFAULT '',
+  best_san TEXT DEFAULT '',
+  eval_before_cp INTEGER,
+  eval_after_cp INTEGER,
+  win_loss_pct REAL NOT NULL,
+  phase TEXT NOT NULL
+    CHECK (phase IN ('opening', 'middlegame', 'endgame')),
+  opening_name TEXT DEFAULT '',
+  ai_elo INTEGER NOT NULL DEFAULT 1400,
+  note TEXT DEFAULT '',
+  ease_factor REAL NOT NULL DEFAULT 2.5,
+  interval_days INTEGER NOT NULL DEFAULT 0,
+  repetitions INTEGER NOT NULL DEFAULT 0,
+  lapses INTEGER NOT NULL DEFAULT 0,
+  next_review_at INTEGER NOT NULL,
+  last_reviewed_at INTEGER,
+  created_at INTEGER NOT NULL,
+  UNIQUE (user_id, source, source_game_id, ply),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_mistake_cards_user_due
+  ON mistake_cards(user_id, next_review_at ASC);
 
 -- ---------------------------------------------------------------------------
 -- Weekly pipeline

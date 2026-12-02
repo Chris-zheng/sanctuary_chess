@@ -1,5 +1,11 @@
 import type { MatchRecord, UnlockedBadgeEntry } from './matchRecords';
 import type { ChessComCoachReport } from '../ai/chessComCoach';
+import type {
+  MistakeCard,
+  MistakeCardInput,
+  MistakeVaultStats,
+  ReviewGrade,
+} from '../../shared/srs';
 
 export type D1ProviderMode = 'cloudflare_d1' | 'local_d1_sqlite';
 
@@ -8,6 +14,7 @@ export interface CloudUserProfile {
   username: string;
   email: string;
   chessComUsername: string;
+  lichessUsername?: string;
   createdAt: number;
 }
 
@@ -144,6 +151,7 @@ export async function registerCloudAccount(input: {
   email: string;
   password: string;
   chessComUsername?: string;
+  lichessUsername?: string;
 }): Promise<CloudUserProfile> {
   const res = await apiFetch<{
     provider: D1ProviderMode;
@@ -224,25 +232,47 @@ export async function pullCloudDatabase(): Promise<CloudSyncPayload> {
   return data;
 }
 
-export async function updateCloudChessComUsername(
-  chessComUsername: string
-): Promise<{ chessComUsername: string; coachReportCleared: boolean }> {
+export async function updateCloudExternalAccounts(patch: {
+  chessComUsername?: string;
+  lichessUsername?: string;
+}): Promise<{
+  chessComUsername: string;
+  lichessUsername: string;
+  coachReportCleared: boolean;
+}> {
   const res = await apiFetch<{
     ok: boolean;
     chessComUsername: string;
+    lichessUsername?: string;
     coachReportCleared?: boolean;
   }>('/api/user/profile', {
     method: 'PATCH',
-    body: JSON.stringify({ chessComUsername }),
+    body: JSON.stringify(patch),
   });
+  const lichessUsername = res.lichessUsername ?? currentState.user?.lichessUsername ?? '';
   if (currentState.user) {
     emitState({
-      user: { ...currentState.user, chessComUsername: res.chessComUsername },
+      user: {
+        ...currentState.user,
+        chessComUsername: res.chessComUsername,
+        lichessUsername,
+      },
     });
   }
   return {
     chessComUsername: res.chessComUsername,
+    lichessUsername,
     coachReportCleared: Boolean(res.coachReportCleared),
+  };
+}
+
+export async function updateCloudChessComUsername(
+  chessComUsername: string
+): Promise<{ chessComUsername: string; coachReportCleared: boolean }> {
+  const res = await updateCloudExternalAccounts({ chessComUsername });
+  return {
+    chessComUsername: res.chessComUsername,
+    coachReportCleared: res.coachReportCleared,
   };
 }
 
@@ -430,6 +460,84 @@ export interface WeeklyReportSummaryItem {
   source: string;
 }
 
+export async function syncLichessFromServer(): Promise<{
+  username: string;
+  requests: number;
+  fetched: number;
+  inserted: number;
+  skipped: number;
+}> {
+  return apiFetch('/api/user/lichess/sync', { method: 'POST' });
+}
+
+export interface CloudExternalGame {
+  source: 'chesscom' | 'lichess';
+  externalId: string;
+  endTime: number;
+  timeClass: string;
+  playerColor: 'white' | 'black';
+  result: 'win' | 'loss' | 'draw';
+  playerRating: number | null;
+  opponentRating: number | null;
+  pgn: string;
+}
+
+export async function fetchCloudExternalGames(
+  limit = 24,
+  source?: 'chesscom' | 'lichess'
+): Promise<CloudExternalGame[]> {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (source) qs.set('source', source);
+  const res = await apiFetch<{ games: CloudExternalGame[] }>(
+    `/api/user/external-games?${qs.toString()}`,
+    { method: 'GET' }
+  );
+  return Array.isArray(res.games) ? res.games : [];
+}
+
+export async function fetchCloudMistakes(): Promise<{
+  cards: MistakeCard[];
+  stats: MistakeVaultStats;
+}> {
+  return apiFetch<{ cards: MistakeCard[]; stats: MistakeVaultStats }>('/api/user/mistakes', {
+    method: 'GET',
+  });
+}
+
+export async function pushMistakesToCloud(
+  cards: MistakeCardInput[]
+): Promise<{ ok: boolean; saved: number; cards: MistakeCard[]; stats: MistakeVaultStats } | null> {
+  if (!isCloudAuthenticated() || cards.length === 0) return null;
+  const res = await apiFetch<{
+    ok: boolean;
+    saved: number;
+    cards: MistakeCard[];
+    stats: MistakeVaultStats;
+  }>('/api/user/mistakes', {
+    method: 'POST',
+    body: JSON.stringify({ cards: cards.slice(0, 30) }),
+  });
+  emitState({ lastSyncedAt: Date.now() });
+  return res;
+}
+
+export async function reviewCloudMistake(
+  cardId: string,
+  grade: ReviewGrade
+): Promise<{ ok: boolean; card: MistakeCard }> {
+  const res = await apiFetch<{ ok: boolean; card: MistakeCard }>('/api/user/mistakes/review', {
+    method: 'POST',
+    body: JSON.stringify({ cardId, grade }),
+  });
+  emitState({ lastSyncedAt: Date.now() });
+  return res;
+}
+
+export async function deleteCloudMistake(cardId: string): Promise<void> {
+  await apiFetch(`/api/user/mistakes/${encodeURIComponent(cardId)}`, { method: 'DELETE' });
+  emitState({ lastSyncedAt: Date.now() });
+}
+
 export async function fetchWeeklyReportSummary(): Promise<{
   reports: WeeklyReportSummaryItem[];
   generationEnabled: boolean;
@@ -439,4 +547,31 @@ export async function fetchWeeklyReportSummary(): Promise<{
     { method: 'GET' }
   );
 }
+
+export async function updateWeeklyPlanItemStatus(
+  itemId: string,
+  status: 'pending' | 'done' | 'skipped'
+): Promise<void> {
+  await apiFetch('/api/user/weekly/plan', {
+    method: 'PATCH',
+    body: JSON.stringify({ itemId, status }),
+  });
+}
+
+export async function deleteCloudAccount(password: string): Promise<string | null> {
+  const prevUserId = currentState.user?.id ?? null;
+  await apiFetch<{ ok: boolean; deleted: boolean }>('/api/user/account', {
+    method: 'DELETE',
+    body: JSON.stringify({ password }),
+  });
+  inMemoryToken = null;
+  clearUserScopedCache(prevUserId);
+  emitState({
+    authenticated: false,
+    user: null,
+    lastSyncedAt: null,
+  });
+  return prevUserId;
+}
+
 

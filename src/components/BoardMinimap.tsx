@@ -21,6 +21,7 @@ interface BoardMinimapProps {
   board: BoardMinimapState;
   onSquareClick: (r: number, c: number) => void;
   onToggleOpen: () => void;
+  hideMoveHints?: boolean;
 }
 
 interface MinimapPos {
@@ -90,6 +91,7 @@ export const BoardMinimap: React.FC<BoardMinimapProps> = ({
   board,
   onSquareClick,
   onToggleOpen,
+  hideMoveHints = false,
 }) => {
   const [manualFlip, setManualFlip] = useState(false);
   const [pos, setPos] = useState<MinimapPos | null>(() => loadSavedPos());
@@ -287,9 +289,11 @@ export const BoardMinimap: React.FC<BoardMinimapProps> = ({
                   board.lastMove &&
                   ((board.lastMove.fromR === r && board.lastMove.fromC === c) ||
                     (board.lastMove.toR === r && board.lastMove.toC === c));
-                const isLegal = board.validMoves.some(
-                  (m) => (m.r === r && m.c === c) || (m.castle && m.r === r && m.rookFromC === c)
-                );
+                const isLegal =
+                  !hideMoveHints &&
+                  board.validMoves.some(
+                    (m) => (m.r === r && m.c === c) || (m.castle && m.r === r && m.rookFromC === c)
+                  );
                 const isCheck =
                   board.checkedKing?.r === r && board.checkedKing?.c === c;
 
