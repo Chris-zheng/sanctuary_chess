@@ -367,10 +367,33 @@ npm test
 Tests deliberately assert behaviour (HTTP requests/responses) rather than UI structure, so
 interface refactors do not break them.
 
+### End-to-end (browser)
+
+```bash
+bun install
+npx playwright install chromium   # once per machine; skip if a system Chrome is used
+npm run build                     # the suite serves dist/
+npm run test:e2e
+```
+
+`e2e/regression.mjs` drives a real headless Chromium against the built app: the 3D canvas and
+camera presets, the audio toggle, the OTB focus/deliberate/vision flows, the 2D review board with
+its SVG arrows, the mobile drawer at 390x844, and the `/report` page.
+
+Two details that cost an afternoon if rediscovered:
+
+- The suite starts the Express app itself on an ephemeral port (throwaway SQLite directory), so it
+  needs `dist/` but no running server. Point it elsewhere with `E2E_BASE_URL`.
+- WebGL needs SwiftShader in headless mode; the launch flags are already set, and `CHROMIUM_PATH`
+  picks a system browser instead of Playwright's download.
+
+The review-board fixtures live in `e2e/fixtures.mjs` and must match `MatchRecord` /
+`MatchAnalysisResult` exactly — a stale fixture is what made the suite crash rather than fail.
+
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs typecheck, tests and build on Linux
 **and** Windows for every push and pull request (Windows because npm scripts there go through
 `cmd.exe`, which has already broken a POSIX-only shell trick once), plus a `wrangler` config
-validation on Linux.
+validation on Linux and the Playwright suite on Linux.
 
 ## Deploying to Cloudflare Workers
 

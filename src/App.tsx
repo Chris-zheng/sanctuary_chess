@@ -809,6 +809,20 @@ export default function App() {
     setHistoryModalOpen(true);
   };
 
+  // Automation hook: the E2E suite needs to open the review modal, and the button that
+  // used to do it no longer exists. Guarded by the same flag that already skips the home
+  // screen during automated runs, so it never ships to a real visitor.
+  const openHistoryModalRef = useRef(openHistoryModal);
+  openHistoryModalRef.current = openHistoryModal;
+  useEffect(() => {
+    if (!AUTO_SKIP_HOME) return;
+    const scope = window as unknown as { __wizardTest?: Record<string, unknown> };
+    scope.__wizardTest = {
+      ...scope.__wizardTest,
+      openHistory: () => openHistoryModalRef.current(null, false, 'history'),
+    };
+  }, []);
+
   const handleOpenCoachTip = () => {
     if (!coachTip) return;
     markCoachTipSeen(coachTip.matchId);

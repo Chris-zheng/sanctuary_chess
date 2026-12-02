@@ -468,6 +468,23 @@ export const HistoryAnalysisModal: React.FC<HistoryAnalysisModalProps> = ({
   const streakStats = computeStreakStats(matches);
   const playerIsWhite = selectedMatch?.playerColor !== 'b';
 
+  /**
+   * Counts for one side of the stored analysis.
+   *
+   * `summary` is nested by colour; a record written before that shape (or a corrupted
+   * one) has no entry, and reading `.best` off it blanked the whole review panel with
+   * "Cannot read properties of undefined". Defaulting to zero keeps the panel usable
+   * and only loses the breakdown.
+   */
+  const qualityCounts = (side: 'w' | 'b') => {
+    const row = analysis?.summary?.[side] as Partial<Record<string, number>> | undefined;
+    return {
+      best: Number(row?.best ?? 0),
+      mistake: Number(row?.mistake ?? 0),
+      blunder: Number(row?.blunder ?? 0),
+    };
+  };
+
   const getModeLabel = (modeId: string) =>
     isEn ? TRAINING_MODE_EN[modeId]?.name || getTrainingMode(modeId).name : getTrainingMode(modeId).name;
 
@@ -915,9 +932,9 @@ export const HistoryAnalysisModal: React.FC<HistoryAnalysisModalProps> = ({
                           <span className="analysis-kpi-num">{coaching.playerAccuracy}%</span>
                           <span className="analysis-kpi-breakdown">
                             {t.kpiBreakdown(
-                              analysis.summary[coaching.playerSide].best,
-                              analysis.summary[coaching.playerSide].mistake,
-                              analysis.summary[coaching.playerSide].blunder
+                              qualityCounts(coaching.playerSide).best,
+                              qualityCounts(coaching.playerSide).mistake,
+                              qualityCounts(coaching.playerSide).blunder
                             )}
                           </span>
                         </div>
@@ -928,9 +945,9 @@ export const HistoryAnalysisModal: React.FC<HistoryAnalysisModalProps> = ({
                           <span className="analysis-kpi-num">{coaching.opponentAccuracy}%</span>
                           <span className="analysis-kpi-breakdown">
                             {t.kpiBreakdown(
-                              analysis.summary[playerIsWhite ? 'b' : 'w'].best,
-                              analysis.summary[playerIsWhite ? 'b' : 'w'].mistake,
-                              analysis.summary[playerIsWhite ? 'b' : 'w'].blunder
+                              qualityCounts(playerIsWhite ? 'b' : 'w').best,
+                              qualityCounts(playerIsWhite ? 'b' : 'w').mistake,
+                              qualityCounts(playerIsWhite ? 'b' : 'w').blunder
                             )}
                           </span>
                         </div>

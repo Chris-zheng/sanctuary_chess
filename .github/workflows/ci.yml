@@ -13,6 +13,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  e2e:
+    name: e2e (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # --with-deps pulls the shared libraries Chromium needs; the runner image does not
+      # ship all of them.
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      # The suite serves dist/ from the Express app it starts itself, so the build has to
+      # exist first; it does not need a separate server step.
+      - name: Build
+        run: npm run build
+
+      - name: Playwright regression suite
+        run: npm run test:e2e
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-artifacts
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
   verify:
     name: verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

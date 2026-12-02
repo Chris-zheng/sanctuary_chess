@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { buildAnalyzedSeedMatch } from './fixtures.mjs';
 
 async function loadPlaywright() {
   const candidates = [
@@ -56,94 +57,6 @@ function findExecutablePath() {
     if (fs.existsSync(p)) return p;
   }
   return undefined;
-}
-
-function buildAnalyzedSeedMatch() {
-  return {
-    id: 'e2e-analyzed-match-1',
-    createdAt: Date.now() - 60_000,
-    playerColor: 'w',
-    result: 'loss',
-    termination: 'resign',
-    aiElo: 1400,
-    aiMode: 'balanced',
-    aiModeName: '均衡实战',
-    timeControlId: '10+0',
-    openingName: 'Italian Game',
-    moveCount: 4,
-    durationSec: 42,
-    startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
-    uciMoves: ['e2e4', 'e7e5', 'g1f3', 'b8c6'],
-    sanMoves: ['e4', 'e5', 'Nf3', 'Nc6'],
-    analysis: {
-      analyzedAt: Date.now() - 30_000,
-      whiteAccuracy: 74,
-      blackAccuracy: 88,
-      summary: {
-        best: 1,
-        good: 0,
-        inaccuracy: 0,
-        mistake: 1,
-        blunder: 0,
-        miss: 0,
-      },
-      moves: [
-        {
-          ply: 1,
-          side: 'w',
-          uci: 'e2e4',
-          san: 'e4',
-          bestUci: 'e2e4',
-          bestSan: 'e4',
-          evalBeforeCp: 20,
-          evalAfterCp: 24,
-          winLossPct: 0,
-          quality: 'best',
-          note: 'Solid central control.',
-        },
-        {
-          ply: 2,
-          side: 'b',
-          uci: 'e7e5',
-          san: 'e5',
-          bestUci: 'e7e5',
-          bestSan: 'e5',
-          evalBeforeCp: 24,
-          evalAfterCp: 18,
-          winLossPct: 0,
-          quality: 'best',
-          note: 'Symmetrical response.',
-        },
-        {
-          ply: 3,
-          side: 'w',
-          uci: 'g1f3',
-          san: 'Nf3',
-          bestUci: 'f1c4',
-          bestSan: 'Bc4',
-          evalBeforeCp: 18,
-          evalAfterCp: -90,
-          winLossPct: 12,
-          quality: 'mistake',
-          note: 'Engine preferred Bc4.',
-        },
-        {
-          ply: 4,
-          side: 'b',
-          uci: 'b8c6',
-          san: 'Nc6',
-          bestUci: 'b8c6',
-          bestSan: 'Nc6',
-          evalBeforeCp: -90,
-          evalAfterCp: -85,
-          winLossPct: 0,
-          quality: 'best',
-          note: 'Defends e5 cleanly.',
-        },
-      ],
-      suggestions: ['Watch central piece coordination.'],
-    },
-  };
 }
 
 async function startLocalServerIfNeeded() {
@@ -275,15 +188,18 @@ async function run() {
     console.log('✓ [E2E] OTB 3D Focus Mode, Deliberate Threat Check & Vision Drill');
 
     // 2D Arrow Review Board inside HistoryAnalysisModal
-    await page.click('#btn-open-history');
+    // The old #btn-open-history button is gone; the app exposes a test hook instead.
+    await page.evaluate(() => window.__wizardTest.openHistory());
     await page.waitForSelector('.history-modal', { timeout: 5_000 });
     // Open analysis for seeded match
-    await page.locator('.history-item-btn, .match-row-action').first().click();
-    await page.waitForSelector('.rb-board-wrap', { timeout: 5_000 });
-    // Step to ply 3 where played (g1f3) differs from best (f1c4) -> SVG arrows rendered
-    await page.keyboard.press('ArrowRight');
-    await page.keyboard.press('ArrowRight');
-    await page.keyboard.press('ArrowRight');
+    await page.locator('.history-row').first().click();
+    // Selecting a row only marks it; the 分析 button switches to the analysis tab.
+    await page.locator('.history-row .history-analyze-btn').first().click();
+    await page.waitForSelector('.rb-board-stage', { timeout: 5_000 });
+    // The panel opens on the final ply and the keyboard handler needs the board focused.
+    // Step back to ply 3, where the played move (g1f3) differs from the best (f1c4).
+    await page.locator('.rb-board-stage').click();
+    await page.keyboard.press('ArrowLeft');
     const arrowLines = await page.locator('.rb-arrows-svg line, .rb-arrows-svg path').count();
     assert.ok(arrowLines >= 1, '2D Review Board should render SVG best-move/played arrows');
     await page.keyboard.press('Escape');
