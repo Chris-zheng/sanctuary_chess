@@ -1237,6 +1237,7 @@ export default function App() {
       <div id="hud-top" className={hideInGameHud ? 'hud-suppressed' : ''}>
         <div className="hud-group" id="hud-left">
           <div className="brand-pill">
+            <img className="brand-mark" src="/logo-mark.svg" alt="" aria-hidden="true" />
             <span className="brand-title">{t.brand}</span>
           </div>
           <div className="status-pill" id="status-pill">

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="SurvivalOS 巫师棋">
+  <title>SurvivalOS 巫师棋</title>
+  <defs>
+    <linearGradient id="obsidian" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#171e2c"/>
+      <stop offset="0.5" stop-color="#0c1018"/>
+      <stop offset="1" stop-color="#070910"/>
+    </linearGradient>
+    <linearGradient id="crown" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff8dd"/>
+      <stop offset="0.55" stop-color="#f2d492"/>
+      <stop offset="1" stop-color="#c49a42"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Small-size mark: the crown alone, at a size that survives 16×16.
+       The arched-gate composition of logo.svg turns to mush below ~48px. -->
+  <rect width="256" height="256" rx="58" fill="url(#obsidian)"/>
+
+  <g transform="translate(128 132)">
+    <path d="M-62 42 L-62 -34 L-30 0 L0 -52 L30 0 L62 -34 L62 42 Z" fill="url(#crown)"/>
+    <rect x="-68" y="42" width="136" height="30" rx="9" fill="url(#crown)"/>
+  </g>
+</svg>

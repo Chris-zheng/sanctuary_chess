@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="SurvivalOS 巫师棋">
+  <title>SurvivalOS 巫师棋</title>
+  <defs>
+    <linearGradient id="obsidian" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#171e2c"/>
+      <stop offset="0.5" stop-color="#0c1018"/>
+      <stop offset="1" stop-color="#070910"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0.3" y2="1">
+      <stop offset="0" stop-color="#ffeeb6"/>
+      <stop offset="0.42" stop-color="#e0bb63"/>
+      <stop offset="1" stop-color="#a2762a"/>
+    </linearGradient>
+    <linearGradient id="crown" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff8dd"/>
+      <stop offset="0.55" stop-color="#f2d492"/>
+      <stop offset="1" stop-color="#c49a42"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.44" r="0.52">
+      <stop offset="0" stop-color="#ffd98a" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffd98a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Obsidian plate -->
+  <rect width="256" height="256" rx="58" fill="url(#obsidian)"/>
+  <rect width="256" height="256" rx="58" fill="url(#halo)"/>
+  <rect x="8" y="8" width="240" height="240" rx="51" fill="none" stroke="url(#gold)" stroke-width="2.5" opacity="0.6"/>
+
+  <!-- Pointed cathedral arch, legs landing on the floor -->
+  <path d="M84 202 L84 126 Q84 92 128 62 Q172 92 172 126 L172 202"
+        fill="none" stroke="url(#gold)" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Runes under the arch shoulders -->
+  <g fill="url(#gold)" opacity="0.85">
+    <path d="M103 88 l5 6.5 -5 6.5 -5 -6.5 z"/>
+    <path d="M153 88 l5 6.5 -5 6.5 -5 -6.5 z"/>
+  </g>
+
+  <!-- Crown of the king -->
+  <g transform="translate(128 134)">
+    <path d="M-30 26 L-30 -14 L-15 2 L0 -26 L15 2 L30 -14 L30 26 Z" fill="url(#crown)"/>
+    <rect x="-34" y="26" width="68" height="16" rx="5" fill="url(#crown)"/>
+    <circle cx="-30" cy="-14" r="4" fill="#fffaE8"/>
+    <circle cx="0" cy="-26" r="4.4" fill="#fffaE8"/>
+    <circle cx="30" cy="-14" r="4" fill="#fffaE8"/>
+  </g>
+
+  <!-- Floor of the gate -->
+  <rect x="72" y="204" width="112" height="9" rx="4.5" fill="url(#gold)" opacity="0.95"/>
+</svg>

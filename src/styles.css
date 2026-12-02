@@ -74,6 +74,14 @@ html, body, #root {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
 }
 
+.brand-mark {
+  width: 22px;
+  height: 22px;
+  display: block;
+  border-radius: 6px;
+  flex: none;
+}
+
 .brand-title {
   font-size: 0.95rem;
   font-weight: 700;
@@ -433,7 +441,15 @@ body.cinematic-ui-hidden .sanctum-drawer-backdrop {
     flex-shrink: 0;
   }
 
-  .brand-title {
+  .brand-mark {
+  width: 22px;
+  height: 22px;
+  display: block;
+  border-radius: 6px;
+  flex: none;
+}
+
+.brand-title {
     font-size: 0.76rem;
     letter-spacing: 0.07em;
     white-space: nowrap;
@@ -725,7 +741,15 @@ body.cinematic-ui-hidden .sanctum-drawer-backdrop {
     padding: 6px 9px;
   }
 
-  .brand-title {
+  .brand-mark {
+  width: 22px;
+  height: 22px;
+  display: block;
+  border-radius: 6px;
+  flex: none;
+}
+
+.brand-title {
     font-size: 0.7rem;
   }
 
