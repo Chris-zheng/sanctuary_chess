@@ -175,6 +175,21 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
     };
   }, [open, account.authenticated, account.user?.id]);
 
+  // Ask the browser once the account is known: the row is meaningless when signed out.
+  useEffect(() => {
+    if (!account.authenticated) return;
+    let cancelled = false;
+    void getPushState()
+      .then((state) => {
+        if (!cancelled) setPushState(state);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [account.authenticated]);
+
+
   if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -361,20 +376,6 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
       setBusy(false);
     }
   };
-
-  // Ask the browser once the account is known: the row is meaningless when signed out.
-  useEffect(() => {
-    if (!account.authenticated) return;
-    let cancelled = false;
-    void getPushState()
-      .then((state) => {
-        if (!cancelled) setPushState(state);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [account.authenticated]);
 
   const handleTogglePush = async () => {
     setPushBusy(true);

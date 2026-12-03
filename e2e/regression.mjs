@@ -187,6 +187,21 @@ async function run() {
     await page.waitForSelector('#otb-vision-dock', { state: 'detached', timeout: 5_000 });
     console.log('✓ [E2E] OTB 3D Focus Mode, Deliberate Threat Check & Vision Drill');
 
+    // Account modal: the entry point the push toggle lives behind. It once crashed with
+    // React #310 (a hook added after an early `if (!open) return null`), which rendered a
+    // black overlay and logged nothing the user could see.
+    await page.getByRole('button', { name: /更多|More/i }).first().click();
+    await page.locator('.hud-dropdown-item').filter({ has: page.locator('.hud-item-meta') }).first().click();
+    await page.waitForSelector('.auth-modal', { timeout: 5000 });
+    const accountModal = await page.evaluate(() => {
+      const modal = document.querySelector('.auth-modal');
+      return { height: modal?.getBoundingClientRect().height ?? 0, text: modal?.innerText ?? '' };
+    });
+    assert.ok(accountModal.height > 200, 'account modal has real height, not a blank overlay');
+    assert.ok(accountModal.text.length > 20, 'account modal rendered its content');
+    await page.locator('.auth-modal .sanctum-close-btn').click();
+    await page.waitForSelector('.auth-modal', { state: 'detached', timeout: 5000 });
+    console.log('✓ [E2E] Account modal opens and closes');
     // 2D Arrow Review Board inside HistoryAnalysisModal
     // The old #btn-open-history button is gone; the app exposes a test hook instead.
     await page.evaluate(() => window.__wizardTest.openHistory());
