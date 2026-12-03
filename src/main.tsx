@@ -1,5 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { registerServiceWorker } from './pwa/register';
 
 const rootEl = document.getElementById('root');
 
@@ -34,4 +35,5 @@ async function bootstrap(): Promise<void> {
   );
 }
 
+registerServiceWorker();
 void bootstrap();

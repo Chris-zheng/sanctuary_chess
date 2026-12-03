@@ -5,6 +5,8 @@
  */
 import { ChessComError, fetchRecentGames } from '../shared/chesscom.ts';
 import { LichessError, fetchLichessRecentGames, validateLichessUsername } from '../shared/lichess.ts';
+import { sendWebPush } from '../shared/webpush.ts';
+import type { VapidKeys } from '../shared/webpush.ts';
 import {
   isValidReviewGrade,
   sanitizeMistakeCardInput,
@@ -39,7 +41,13 @@ import type {
 } from '../shared/longitudinalReport.ts';
 import type { WeeklyFacts } from '../shared/week.ts';
 
-export interface Env {
+export /** Minimal shape of the Workers execution context (no workers-types here). */
+interface ExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+  passThroughOnException?(): void;
+}
+
+interface Env {
   DB: D1Database;
   ASSETS?: Fetcher;
   // Cloudflare rate-limiting bindings (see wrangler.toml). Optional so local
@@ -49,6 +57,10 @@ export interface Env {
   // Report generation credentials (wrangler secret / .dev.vars). Absent means the
   // generate endpoint reports LLM_NOT_CONFIGURED and cron stays ingest-only.
   LLM_API_KEY?: string;
+  // Web Push (VAPID). Absent means the notify path is skipped, not an error.
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
   LLM_BASE_URL?: string;
   LLM_MODEL?: string;
   LLM_TIMEOUT_MS?: string;
@@ -91,6 +103,55 @@ interface Fetcher {
 const SESSION_COOKIE_NAME = 'wc_cf_session';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
+/**
+ * Pushes "your weekly report is ready" to every device the user registered.
+ *
+ * Best effort by design: a push failure must never fail the report that already exists.
+ * Dead endpoints (410/404) are deleted so the next send skips them.
+ */
+async function notifyWeeklyReport(
+  env: Env,
+  userId: string,
+  payload: { title: string; body: string; url: string },
+): Promise<void> {
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return;
+
+  const keys: VapidKeys = {
+    publicKey: env.VAPID_PUBLIC_KEY,
+    privateKey: env.VAPID_PRIVATE_KEY,
+    subject: env.VAPID_SUBJECT || 'mailto:admin@survivalos.app',
+  };
+
+  const rows = await env.DB.prepare(
+    'SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?',
+  )
+    .bind(userId)
+    .all<{ id: string; endpoint: string; p256dh: string; auth: string }>();
+
+  for (const row of rows.results ?? []) {
+    try {
+      const result = await sendWebPush(
+        fetch,
+        { endpoint: row.endpoint, p256dh: row.p256dh, auth: row.auth },
+        payload,
+        keys,
+      );
+      if (result.gone) {
+        await env.DB.prepare('DELETE FROM push_subscriptions WHERE id = ?').bind(row.id).run();
+      } else if (result.ok) {
+        await env.DB.prepare('UPDATE push_subscriptions SET last_success_at = ? WHERE id = ?')
+          .bind(Date.now(), row.id)
+          .run();
+      } else {
+        console.warn(`[push] ${result.status} for subscription ${row.id}`);
+      }
+    } catch (err) {
+      console.warn(
+        `[push] failed for subscription ${row.id}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+}
 function hexFromBytes(bytes: Uint8Array): string {
   return Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
@@ -700,7 +761,7 @@ function createWorkerWeeklyStore(db: D1Database): WeeklyStore {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) {
       if (env.ASSETS) return env.ASSETS.fetch(request);
@@ -1605,6 +1666,67 @@ export default {
       });
     }
 
+    // -------------------------------------------------------------------------
+    // Web Push: subscription bookkeeping. Sending happens after a report is stored.
+    // -------------------------------------------------------------------------
+    if (url.pathname === '/api/user/push' && method === 'GET') {
+      const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?')
+        .bind(authUser.id)
+        .first<{ n: number }>();
+      return jsonResp({
+        configured: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY),
+        publicKey: env.VAPID_PUBLIC_KEY || null,
+        subscriptions: Number(row?.n ?? 0),
+      });
+    }
+
+    if (url.pathname === '/api/user/push/subscribe' && method === 'POST') {
+      const body = (await request.json().catch(() => null)) as {
+        endpoint?: unknown;
+        p256dh?: unknown;
+        auth?: unknown;
+      } | null;
+
+      const endpoint = String(body?.endpoint || '').trim();
+      const p256dh = String(body?.p256dh || '').trim();
+      const auth = String(body?.auth || '').trim();
+
+      // Shape checks only: the browser produced these values, and a malformed one can
+      // only make its own device unreachable.
+      if (!/^https:\/\/[^\s]{8,900}$/.test(endpoint)) {
+        return jsonResp({ error: 'INVALID_PUSH_ENDPOINT' }, 400);
+      }
+      if (!/^[A-Za-z0-9_-]{80,120}$/.test(p256dh) || !/^[A-Za-z0-9_-]{20,30}$/.test(auth)) {
+        return jsonResp({ error: 'INVALID_PUSH_KEYS' }, 400);
+      }
+
+      const now = Date.now();
+      const id = crypto.randomUUID();
+      // One row per endpoint: re-subscribing on the same device must not duplicate sends.
+      await env.DB.prepare(
+        `INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(endpoint) DO UPDATE SET
+           user_id = excluded.user_id,
+           p256dh = excluded.p256dh,
+           auth = excluded.auth`,
+      )
+        .bind(id, authUser.id, endpoint, p256dh, auth, now)
+        .run();
+
+      return jsonResp({ ok: true });
+    }
+
+    if (url.pathname === '/api/user/push/unsubscribe' && method === 'POST') {
+      const body = (await request.json().catch(() => null)) as { endpoint?: unknown } | null;
+      const endpoint = String(body?.endpoint || '').trim();
+      if (endpoint) {
+        await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?')
+          .bind(authUser.id, endpoint)
+          .run();
+      }
+      return jsonResp({ ok: true });
+    }
     if (url.pathname === '/api/user/weekly/reports' && method === 'GET') {
       const authUser = await getAuthenticatedUser(request, env);
       if (!authUser) return jsonResp({ error: 'UNAUTHORIZED' }, 401);
@@ -1877,6 +1999,16 @@ export default {
           },
         });
 
+        // ctx.waitUntil, not fire-and-forget: once the response is returned the runtime may
+        // cancel pending work, which silently dropped every push.
+        ctx.waitUntil(
+          notifyWeeklyReport(env, authUser.id, {
+            title: '本周教练报告已生成',
+            body: result.report.headline,
+            url: '/report',
+          }).catch(() => {}),
+        );
+
         return jsonResp({
           ok: true,
           weekStart,
@@ -1987,7 +2119,7 @@ export default {
         generate: async (user, weekStart) => {
           const providers = llmProviderChain(llmEnv(env), user.locale, user.locale === 'zh' ? 'en' : 'zh');
           if (providers.length === 0) throw new Error(`model provider not configured for ${user.locale}`);
-          await generateWeeklyReport({
+          const generated = await generateWeeklyReport({
             fetchImpl: fetch,
             providers,
             store: createWorkerWeeklyStore(env.DB),
@@ -1995,6 +2127,13 @@ export default {
             weekStart,
             timezone: user.timezone,
             locale: user.locale,
+            trainingDaysPerWeek: user.trainingDaysPerWeek,
+          });
+
+          await notifyWeeklyReport(env, user.id, {
+            title: '本周教练报告已生成',
+            body: generated.report.headline,
+            url: '/report',
           });
         },
 

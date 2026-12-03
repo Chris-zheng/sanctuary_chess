@@ -11,6 +11,7 @@ import {
   updateCloudPreferences,
 } from '../data/cloudAccount';
 import { type Locale, UI_TEXT } from '../i18n/locale';
+import { disablePush, enablePush, getPushState, type PushState } from '../pwa/push';
 
 const COMMON_TIMEZONES = [
   'Asia/Shanghai',
@@ -124,6 +125,8 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
   const [prefWeeklyEnabled, setPrefWeeklyEnabled] = useState<boolean>(true);
   const [prefTrainingDays, setPrefTrainingDays] = useState<number>(3);
   const [prefsLoaded, setPrefsLoaded] = useState<boolean>(false);
+  const [pushState, setPushState] = useState<PushState>('default');
+  const [pushBusy, setPushBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
@@ -359,6 +362,41 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
     }
   };
 
+  // Ask the browser once the account is known: the row is meaningless when signed out.
+  useEffect(() => {
+    if (!account.authenticated) return;
+    let cancelled = false;
+    void getPushState()
+      .then((state) => {
+        if (!cancelled) setPushState(state);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [account.authenticated]);
+
+  const handleTogglePush = async () => {
+    setPushBusy(true);
+    try {
+      setPushState(pushState === 'subscribed' ? await disablePush() : await enablePush());
+    } catch {
+      setErrorMsg(t.pushFailed);
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const pushHint =
+    pushState === 'subscribed'
+      ? t.pushGranted
+      : pushState === 'denied'
+        ? t.pushDenied
+        : pushState === 'unsupported'
+          ? t.pushUnsupported
+          : pushState === 'unconfigured'
+            ? t.pushUnconfigured
+            : '';
   const dbProviderLabel =
     account.provider === 'cloudflare_d1' ? t.authDbCloudflare : t.authDbLocalD1;
 
@@ -536,6 +574,28 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
                   >
                     {t.prefsSaveBtn}
                   </button>
+                </div>
+
+                <div className="auth-field-group">
+                  <span className="auth-sub-label">{t.pushSectionTitle}</span>
+                  <div className="auth-inline-row">
+                    <span className="auth-prefs-hint">
+                      {pushHint || (pushState === 'subscribed' ? t.pushGranted : '')}
+                    </span>
+                    <button
+                      type="button"
+                      className="hud-btn"
+                      onClick={handleTogglePush}
+                      disabled={
+                        pushBusy ||
+                        pushState === 'unsupported' ||
+                        pushState === 'unconfigured' ||
+                        pushState === 'denied'
+                      }
+                    >
+                      {pushState === 'subscribed' ? t.pushDisable : t.pushEnable}
+                    </button>
+                  </div>
                 </div>
               </div>
 

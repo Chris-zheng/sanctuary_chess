@@ -46,6 +46,11 @@ jobs:
       - name: Playwright regression suite
         run: npm run test:e2e
 
+      # Serves the build, waits for the service worker, then closes the server and
+      # reloads. Offline support breaks silently, so it is checked on every push.
+      - name: Offline / service worker check
+        run: node e2e/verify-offline.mjs
+
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4

@@ -452,6 +452,27 @@ export async function updateCloudPreferences(
   });
 }
 
+export interface PushConfig {
+  configured: boolean;
+  publicKey: string | null;
+  subscriptions: number;
+}
+
+export async function fetchPushConfig(): Promise<PushConfig> {
+  return apiFetch<PushConfig>('/api/user/push', { method: 'GET' });
+}
+
+export async function savePushSubscription(input: {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}): Promise<{ ok: boolean }> {
+  return apiFetch('/api/user/push/subscribe', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export async function deletePushSubscription(endpoint: string): Promise<{ ok: boolean }> {
+  return apiFetch('/api/user/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint }) });
+}
 export interface WeeklyReportSummaryItem {
   weekStart: number;
   createdAt: number;

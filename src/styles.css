@@ -5533,6 +5533,12 @@ body.cinematic-ui-hidden #piece-hover-tip {
   letter-spacing: 0.02em;
 }
 
+.auth-prefs-hint {
+  font-size: 0.72rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
 .auth-prefs-actions {
   display: flex;
   justify-content: flex-end;

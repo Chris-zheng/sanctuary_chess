@@ -266,3 +266,23 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
   version TEXT NOT NULL PRIMARY KEY,
   applied_at INTEGER NOT NULL
 );
+
+-- ---------------------------------------------------------------------------
+-- Web Push subscriptions (one row per browser/device)
+--
+-- `endpoint` is unique across the table: the same browser subscribing twice must
+-- update the row rather than create a second copy, otherwise every report is sent
+-- twice to that device.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_success_at INTEGER,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id);

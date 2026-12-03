@@ -1,6 +1,39 @@
 import path from 'path';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { defineConfig, loadEnv } from 'vite';
+import type { Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+
+/**
+ * Injects the build's hashed asset names into `dist/sw.js`.
+ *
+ * Without this the worker only learns about `index-ABC123.js` the first time a
+ * *controlled* page requests it — and the first page load is never controlled, because
+ * the worker installs after the scripts have been fetched. The result is a shell that
+ * opens offline but renders nothing. Precache fixes the window.
+ */
+function serviceWorkerPrecache(): Plugin {
+  return {
+    name: 'sw-precache',
+    apply: 'build',
+    closeBundle() {
+      const dist = path.resolve('dist');
+      const assetsDir = path.join(dist, 'assets');
+      const assets = readdirSync(assetsDir)
+        .filter((file) => /\.(js|css)$/.test(file))
+        .map((file) => `/assets/${file}`);
+
+      const swPath = path.join(dist, 'sw.js');
+      const files = ['/', '/index.html', '/manifest.webmanifest', '/logo.svg', '/logo-mark.svg', ...assets];
+      const source = readFileSync(swPath, 'utf8');
+      if (!source.includes('__PRECACHE__')) {
+        throw new Error('sw.js is missing the __PRECACHE__ placeholder');
+      }
+      writeFileSync(swPath, source.replace('"__PRECACHE__"', JSON.stringify(files)));
+      console.log(`[sw-precache] ${files.length} URLs precached`);
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
@@ -9,7 +42,7 @@ export default defineConfig(({ mode }) => {
       port: 3000,
       host: '0.0.0.0',
     },
-    plugins: [react()],
+    plugins: [react(), serviceWorkerPrecache()],
     resolve: {
       alias: {
         '@': path.resolve('./src'),
