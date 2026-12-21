@@ -6382,6 +6382,119 @@ body.cinematic-ui-hidden #piece-hover-tip {
   background: rgba(212, 175, 55, 0.7);
 }
 
+/* Flanking Broadcast Player Nameplates on Both Sides of the 3D Chessboard */
+.master-board-flanks {
+  position: fixed;
+  left: 62px;
+  right: 408px;
+  top: 84px;
+  bottom: 84px;
+  z-index: 45;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 4px;
+}
+
+.master-flank-card {
+  width: clamp(138px, 12.5vw, 178px);
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(11, 14, 22, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.master-flank-card.is-left {
+  align-self: flex-end;
+  margin-bottom: 12px;
+}
+
+.master-flank-card.is-right {
+  align-self: flex-start;
+  margin-top: 12px;
+  text-align: right;
+}
+
+.master-flank-card.is-turn {
+  border-color: rgba(212, 175, 55, 0.68);
+  box-shadow:
+    0 0 0 1px rgba(212, 175, 55, 0.25),
+    0 12px 28px rgba(0, 0, 0, 0.58);
+}
+
+.master-flank-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.master-flank-card.is-right .master-flank-head {
+  justify-content: flex-end;
+}
+
+.master-flank-piece {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.85rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.master-flank-card.is-white .master-flank-piece {
+  background: rgba(244, 238, 224, 0.94);
+  color: #151821;
+}
+
+.master-flank-card.is-black .master-flank-piece {
+  background: rgba(28, 33, 45, 0.96);
+  color: #f2e4bc;
+  border: 1px solid rgba(212, 175, 55, 0.42);
+}
+
+.master-flank-side {
+  font-weight: 600;
+  color: rgba(236, 231, 218, 0.82);
+}
+
+.master-flank-elo {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  color: rgba(212, 175, 55, 0.92);
+  font-weight: 600;
+}
+
+.master-flank-name {
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1.28;
+  color: #f6f1e4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.master-flank-clock {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #e8cf86;
+}
+
 .master-playback-bar {
   position: fixed;
   left: 64px;
@@ -6945,6 +7058,31 @@ body.cinematic-ui-hidden #piece-hover-tip {
 
   .master-eval-rail {
     display: none;
+  }
+
+  .master-board-flanks {
+    left: 8px;
+    right: 8px;
+    top: 102px;
+    bottom: auto;
+    padding: 0;
+    gap: 8px;
+    align-items: stretch;
+  }
+
+  .master-flank-card {
+    width: auto;
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 6px 9px;
+    margin: 0 !important;
+    align-self: stretch !important;
+    gap: 2px;
+  }
+
+  .master-flank-name {
+    font-size: 0.8rem;
+    -webkit-line-clamp: 1;
   }
 
   .master-playback-bar {

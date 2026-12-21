@@ -1050,6 +1050,135 @@ export function initWizardChess() {
       metalness: 0.0
     });
 
+    // Dedicated Solid Opaque Double-Sided Material Suite for Gothic Wizard Statues:
+    // - DoubleSide closes all thin-shell armor/cape/mirror faces so backface culling never creates see-through holes
+    // - Matte-satin stone + faction-separated metals eliminate white glare, black silvering, and ghost-glow bleed
+    const wizardWhiteStoneMat = new THREE.MeshStandardMaterial({
+      color: 0xeae0cc,
+      roughness: 0.56,
+      metalness: 0.04,
+      envMapIntensity: 0.56,
+      side: THREE.DoubleSide,
+      transparent: false,
+      depthWrite: true,
+      depthTest: true
+    });
+
+    const wizardBlackStoneMat = new THREE.MeshStandardMaterial({
+      color: 0x2a2f3a,
+      roughness: 0.50,
+      metalness: 0.12,
+      envMapIntensity: 0.48,
+      emissive: 0x07090e,
+      emissiveIntensity: 0.08,
+      side: THREE.DoubleSide,
+      transparent: false,
+      depthWrite: true,
+      depthTest: true
+    });
+
+    const wizardWhiteTrimMat = new THREE.MeshStandardMaterial({
+      color: 0xcfa84e,
+      roughness: 0.34,
+      metalness: 0.78,
+      envMapIntensity: 0.80,
+      emissive: 0x1c1304,
+      emissiveIntensity: 0.10,
+      side: THREE.DoubleSide,
+      transparent: false,
+      depthWrite: true,
+      depthTest: true
+    });
+
+    const wizardBlackTrimMat = new THREE.MeshStandardMaterial({
+      color: 0x7c5e34,
+      roughness: 0.42,
+      metalness: 0.70,
+      envMapIntensity: 0.58,
+      emissive: 0x120b03,
+      emissiveIntensity: 0.08,
+      side: THREE.DoubleSide,
+      transparent: false,
+      depthWrite: true,
+      depthTest: true
+    });
+
+    const wizardWhiteSteelMat = new THREE.MeshStandardMaterial({
+      color: 0xbcc6d2,
+      roughness: 0.34,
+      metalness: 0.74,
+      envMapIntensity: 0.75,
+      emissive: 0x0c0f15,
+      emissiveIntensity: 0.06,
+      side: THREE.DoubleSide,
+      transparent: false,
+      depthWrite: true,
+      depthTest: true
+    });
+
+    const wizardBlackSteelMat = new THREE.MeshStandardMaterial({
+      color: 0x2d3340,
+      roughness: 0.40,
+      metalness: 0.76,
+      envMapIntensity: 0.54,
+      emissive: 0x07090f,
+      emissiveIntensity: 0.08,
+      side: THREE.DoubleSide,
+      transparent: false,
+      depthWrite: true,
+      depthTest: true
+    });
+
+    // Replaces blinding HogwartsGlow_Gold (24-33% of King/Queen/Bishop mesh) with solid gilded relief / dark inlaid bronze
+    const wizardWhiteOrnamentMat = new THREE.MeshStandardMaterial({
+      color: 0xc59f4c,
+      roughness: 0.38,
+      metalness: 0.58,
+      envMapIntensity: 0.72,
+      emissive: 0x3b2a0b,
+      emissiveIntensity: 0.14,
+      side: THREE.DoubleSide,
+      transparent: false,
+      depthWrite: true,
+      depthTest: true
+    });
+
+    const wizardBlackOrnamentMat = new THREE.MeshStandardMaterial({
+      color: 0x5c4427,
+      roughness: 0.44,
+      metalness: 0.58,
+      envMapIntensity: 0.52,
+      emissive: 0x2a1408,
+      emissiveIntensity: 0.16,
+      side: THREE.DoubleSide,
+      transparent: false,
+      depthWrite: true,
+      depthTest: true
+    });
+
+    // Solid internal occlusion core materials (matte opaque backing tucked inside statue silhouettes)
+    const wizardWhiteCoreMat = new THREE.MeshStandardMaterial({
+      color: 0xbcae96,
+      roughness: 0.88,
+      metalness: 0.02,
+      envMapIntensity: 0.25,
+      side: THREE.DoubleSide,
+      transparent: false,
+      depthWrite: true,
+      depthTest: true
+    });
+
+    const wizardBlackCoreMat = new THREE.MeshStandardMaterial({
+      color: 0x12151c,
+      roughness: 0.90,
+      metalness: 0.04,
+      envMapIntensity: 0.20,
+      side: THREE.DoubleSide,
+      transparent: false,
+      depthWrite: true,
+      depthTest: true
+    });
+
     // =========================================================================
     // Asset Loading (Cathedral GLB + 12 Rigged Piece GLBs)
     // =========================================================================
@@ -1554,6 +1683,8 @@ export function initWizardChess() {
     applyPieceFacialReliefShader(whitePieceMat, 'white');
     applyPieceFacialReliefShader(blackPieceMat, 'black');
     applyPieceFacialReliefShader(goldTrimMat, 'gold');
+    applyPieceFacialReliefShader(wizardWhiteStoneMat, 'white');
+    applyPieceFacialReliefShader(wizardBlackStoneMat, 'black');
 
     // =========================================================================
     // Realism Stone Shader Enhancement (inspired by 0beqz/realism-effects HBAO/HBIL
@@ -2729,6 +2860,115 @@ export function initWizardChess() {
         blackEyeGlowMat.needsUpdate = true;
       }
 
+      // Sync dedicated solid double-sided Wizard Statue materials with the active theme
+      // while preserving matte-satin sculptural readability and strong White-vs-Black contrast
+      wizardWhiteStoneMat.color.setHex(
+        hasPieceMaps ? (isWood ? 0xf2e4cc : isMarble ? 0xebe4d6 : 0xebe5d8) : theme.whitePiece.color
+      );
+      wizardWhiteStoneMat.map = surfTex.whitePieceMap;
+      wizardWhiteStoneMat.bumpMap = surfTex.whitePieceBumpMap;
+      wizardWhiteStoneMat.bumpScale = isWood ? 0.014 : hasPieceMaps ? 0.011 : 0.0;
+      wizardWhiteStoneMat.roughnessMap = null;
+      wizardWhiteStoneMat.roughness = isWood ? 0.62 : isMarble ? 0.54 : 0.58;
+      wizardWhiteStoneMat.metalness = Math.min(0.08, theme.whitePiece.metalness);
+      wizardWhiteStoneMat.envMapIntensity = 0.54;
+      wizardWhiteStoneMat.emissive.setHex(0x0a0806);
+      wizardWhiteStoneMat.emissiveIntensity = 0.02;
+      wizardWhiteStoneMat.needsUpdate = true;
+
+      wizardBlackStoneMat.color.setHex(
+        hasPieceMaps
+          ? isWood
+            ? 0x754b32
+            : isQin
+            ? 0x3b3532
+            : isArcane
+            ? 0x3c3454
+            : 0x3a404f
+          : theme.blackPiece.color
+      );
+      wizardBlackStoneMat.map = surfTex.blackPieceMap;
+      wizardBlackStoneMat.bumpMap = surfTex.blackPieceBumpMap;
+      wizardBlackStoneMat.bumpScale = isWood ? 0.015 : hasPieceMaps ? 0.012 : 0.0;
+      wizardBlackStoneMat.roughnessMap = null;
+      wizardBlackStoneMat.roughness = isWood ? 0.56 : 0.50;
+      wizardBlackStoneMat.metalness = Math.min(0.14, Math.max(0.06, theme.blackPiece.metalness));
+      wizardBlackStoneMat.envMapIntensity = 0.46;
+      wizardBlackStoneMat.emissive.setHex(0x06080d);
+      wizardBlackStoneMat.emissiveIntensity = 0.07;
+      wizardBlackStoneMat.needsUpdate = true;
+
+      wizardWhiteTrimMat.color.setHex(theme.goldTrim.color).multiplyScalar(0.92);
+      wizardWhiteTrimMat.roughness = Math.max(0.32, theme.goldTrim.roughness + 0.10);
+      wizardWhiteTrimMat.metalness = Math.min(0.80, theme.goldTrim.metalness);
+      wizardWhiteTrimMat.envMapIntensity = 0.78;
+      wizardWhiteTrimMat.emissive.setHex(theme.goldTrim.emissive);
+      wizardWhiteTrimMat.emissiveIntensity = 0.09;
+      wizardWhiteTrimMat.needsUpdate = true;
+
+      wizardBlackTrimMat.color.setHex(theme.goldTrim.color).multiplyScalar(0.54);
+      wizardBlackTrimMat.roughness = 0.44;
+      wizardBlackTrimMat.metalness = 0.68;
+      wizardBlackTrimMat.envMapIntensity = 0.55;
+      wizardBlackTrimMat.emissive.setHex(0x140c04);
+      wizardBlackTrimMat.emissiveIntensity = 0.08;
+      wizardBlackTrimMat.needsUpdate = true;
+
+      wizardWhiteSteelMat.color.setHex(theme.forgedSteel.color).multiplyScalar(0.90);
+      wizardWhiteSteelMat.roughness = 0.36;
+      wizardWhiteSteelMat.metalness = 0.72;
+      wizardWhiteSteelMat.envMapIntensity = 0.70;
+      wizardWhiteSteelMat.needsUpdate = true;
+
+      wizardBlackSteelMat.color.setHex(isWood ? 0x3b2c24 : isArcane ? 0x2c2842 : 0x29303d);
+      wizardBlackSteelMat.roughness = 0.42;
+      wizardBlackSteelMat.metalness = 0.72;
+      wizardBlackSteelMat.envMapIntensity = 0.50;
+      wizardBlackSteelMat.needsUpdate = true;
+
+      wizardWhiteOrnamentMat.color.setHex(theme.goldTrim.color).multiplyScalar(0.86);
+      wizardWhiteOrnamentMat.roughness = 0.40;
+      wizardWhiteOrnamentMat.metalness = 0.56;
+      wizardWhiteOrnamentMat.emissive.setHex(theme.eyeGlow ? theme.eyeGlow.whiteEmissive : 0xc99c3c);
+      wizardWhiteOrnamentMat.emissiveIntensity = 0.10;
+      wizardWhiteOrnamentMat.needsUpdate = true;
+
+      wizardBlackOrnamentMat.color.setHex(theme.goldTrim.color).multiplyScalar(0.42);
+      wizardBlackOrnamentMat.roughness = 0.46;
+      wizardBlackOrnamentMat.metalness = 0.54;
+      wizardBlackOrnamentMat.emissive.setHex(theme.eyeGlow ? theme.eyeGlow.blackEmissive : 0x7c3818);
+      wizardBlackOrnamentMat.emissiveIntensity = 0.12;
+      wizardBlackOrnamentMat.needsUpdate = true;
+
+      wizardWhiteCoreMat.color.setHex(isWood ? 0xb89668 : 0xb5a892);
+      wizardWhiteCoreMat.needsUpdate = true;
+      wizardBlackCoreMat.color.setHex(isWood ? 0x24140c : 0x11151d);
+      wizardBlackCoreMat.needsUpdate = true;
+
+      const wwU = wizardWhiteStoneMat.userData.reliefUniforms;
+      if (wwU) {
+        wwU.uCavityDepth.value = 0.62;
+        wwU.uCrestHighlight.value = 0.14;
+        wwU.uGrainStrength.value = 0.04;
+        wwU.uBaseAO.value = 0.30;
+        wwU.uRimStrength.value = 0.03;
+        wwU.uSilhouetteDarken.value = 0.44;
+        wwU.uSilhouetteTint.value.setHex(isWood ? 0x52371d : 0x453b31);
+        wwU.uCreaseTint.value.setHex(isWood ? 0x4a2f17 : 0x483f35);
+      }
+      const wbU = wizardBlackStoneMat.userData.reliefUniforms;
+      if (wbU) {
+        wbU.uCavityDepth.value = 0.50;
+        wbU.uCrestHighlight.value = 0.18;
+        wbU.uGrainStrength.value = 0.04;
+        wbU.uBaseAO.value = 0.24;
+        wbU.uRimStrength.value = 0.16;
+        wbU.uRimPower.value = 3.4;
+        wbU.uRimColor.value.setHex(isWood ? 0xd4a46a : 0x9c8b6d);
+        wbU.uSilhouetteDarken.value = 0.0;
+        wbU.uCreaseTint.value.setHex(0x07090e);
+      }
+
       lightSqMat.color.setHex(theme.board.lightSquare);
       lightSqMat.map = surfTex.lightSquareMap;
       lightSqMat.bumpMap = surfTex.lightSquareBumpMap;
@@ -2870,6 +3110,59 @@ export function initWizardChess() {
       }
     }
 
+    function getBroadcastCameraPose(color) {
+      const zSign = color === 'b' ? -1 : 1;
+      const vw = Math.max(320, window.innerWidth);
+      const vh = Math.max(320, window.innerHeight);
+      const isDesktop = vw > 960;
+
+      // Open 3D board stage excluding topbar, playback bar, left eval rail, and right commentary panel
+      const stageLeft = isDesktop ? 62 : 12;
+      const stageRight = isDesktop ? vw - 408 : vw - 12;
+      const stageW = Math.max(280, stageRight - stageLeft);
+      const stageH = isDesktop ? Math.max(360, vh - 176) : Math.max(300, vh - 250);
+
+      // Compute camera distance so the 3.11m board (+ breathing room for flanking player nameplates) fits cleanly
+      const tanHalfFov = Math.tan((camera.fov * Math.PI) / 360);
+      const twoTan = 2 * tanHalfFov;
+      const targetWorldW = isDesktop ? 4.35 : 3.55;
+      const targetWorldH = isDesktop ? 3.85 : 3.75;
+      const distW = (targetWorldW * vh) / (twoTan * stageW);
+      const distH = (targetWorldH * vh) / (twoTan * stageH);
+      const dist = Math.max(4.75, Math.min(11.2, Math.max(distW, distH)));
+
+      // Shift camera & target laterally toward camera-right so world x=0 centers in the open stage left of the side panel
+      let panRight = 0;
+      if (isDesktop) {
+        const stageCenterX = (stageLeft + stageRight) * 0.5;
+        const shiftPx = vw * 0.5 - stageCenterX;
+        const worldPerPx = (twoTan * dist) / vh;
+        panRight = Math.min(1.65, Math.max(0.25, shiftPx * worldPerPx));
+      }
+      const xOffset = zSign * panRight;
+      const targetZ = zSign * -0.05;
+
+      // Crisp ~64-degree broadcast tactical angle: full 3D piece readability + zero rear-rank occlusion
+      return {
+        pos: new THREE.Vector3(xOffset, 0.78 + dist * 0.895, targetZ + zSign * (dist * 0.445)),
+        target: new THREE.Vector3(xOffset, 0.78, targetZ)
+      };
+    }
+
+    function setBroadcastCameraForSide(color, immediate = false) {
+      const side = color === 'b' ? 'b' : 'w';
+      setBoardCoordinateOrientation(side);
+      const { pos: desiredPos, target: desiredTarget } = getBroadcastCameraPose(side);
+      if (immediate) {
+        activeCamTransition = null;
+        camera.position.copy(desiredPos);
+        orbitControls.target.copy(desiredTarget);
+        flushOrbitControlsDamping();
+      } else {
+        smoothCameraTo(desiredPos, desiredTarget, 0.65);
+      }
+    }
+
     function instantiatePiece(type, color, r, c) {
       const pieceSet = getPieceSetById(activePieceSetId);
       const useClassicStaunton = pieceSet.id === 'classic_staunton';
@@ -2919,6 +3212,10 @@ export function initWizardChess() {
         });
       } else if (tpl && tpl.scene) {
         root = SkeletonUtils.clone(tpl.scene);
+        const statueStoneMat = color === 'w' ? wizardWhiteStoneMat : wizardBlackStoneMat;
+        const statueTrimMat = color === 'w' ? wizardWhiteTrimMat : wizardBlackTrimMat;
+        const statueSteelMat = color === 'w' ? wizardWhiteSteelMat : wizardBlackSteelMat;
+        const statueOrnamentMat = color === 'w' ? wizardWhiteOrnamentMat : wizardBlackOrnamentMat;
         root.traverse((child) => {
           const nm = child.name || '';
           if (nm.includes('Icosphere') || nm.includes('glTF_not_exported')) {
@@ -2928,17 +3225,18 @@ export function initWizardChess() {
           if (child.isMesh) {
             const mName = child.material?.name || '';
             if (mName.includes('Glow')) {
-              // Dedicated luminous facial eyes, visor slits & crown jewels
-              child.material = color === 'w' ? whiteEyeGlowMat : blackEyeGlowMat;
+              // Solid sculpted gilded/dark-bronze relief instead of blinding full-torso glow
+              child.material = statueOrnamentMat;
             } else if (mName.includes('Gold') || mName.includes('Trim') || mName.includes('Bronze')) {
-              child.material = goldTrimMat;
+              child.material = statueTrimMat;
             } else if (mName.includes('Steel')) {
-              child.material = forgedSteelMat;
+              child.material = statueSteelMat;
             } else {
-              child.material = primaryMat;
+              child.material = statueStoneMat;
             }
             child.castShadow = true;
             child.receiveShadow = true;
+            child.renderOrder = 0;
           }
         });
         mixer = new THREE.AnimationMixer(root);
@@ -2957,9 +3255,10 @@ export function initWizardChess() {
         root,
         type,
         color,
-        goldMat: goldTrimMat,
-        steelMat: forgedSteelMat,
-        glowMat: color === 'w' ? whiteEyeGlowMat : blackEyeGlowMat,
+        goldMat: color === 'w' ? wizardWhiteTrimMat : wizardBlackTrimMat,
+        steelMat: color === 'w' ? wizardWhiteSteelMat : wizardBlackSteelMat,
+        glowMat: color === 'w' ? wizardWhiteOrnamentMat : wizardBlackOrnamentMat,
+        coreMat: color === 'w' ? wizardWhiteCoreMat : wizardBlackCoreMat,
         badgeMode: pieceBadgeMode,
         maxAnisotropy: renderer.capabilities.getMaxAnisotropy() || 4,
         minimalClassic: !pieceSet.usesGothicReadabilityOverlays
@@ -3434,14 +3733,56 @@ export function initWizardChess() {
     }
 
     let broadcastSpectateMode = false;
+    let broadcastOrientation = null;
+    let preBroadcastFen = null;
+
+    function abandonToHome() {
+      if (aiTimer) {
+        clearTimeout(aiTimer);
+        aiTimer = null;
+      }
+      if (openingCourseState.opponentTimer) {
+        clearTimeout(openingCourseState.opponentTimer);
+        openingCourseState.opponentTimer = null;
+      }
+      broadcastSpectateMode = false;
+      broadcastOrientation = null;
+      preBroadcastFen = null;
+      openingCourseState.active = false;
+      openingCourseState.courseId = null;
+      openingCourseState.completed = false;
+      sparringChecking = false;
+      sparringPrompt = null;
+      sparringRetryHint = null;
+      sparringCheckToken += 1;
+      aiSearchSeq++;
+      aiThinking = false;
+      stockfishAgent.notifyNewGame(aiElo);
+      clearSquareHighlights();
+      clearCheckmateSequence();
+      selectedSquare = null;
+      validMoves = [];
+      inHomeScreen = true;
+      viewingTrophyWall = false;
+      updateClockDOM();
+      smoothCameraTo(new THREE.Vector3(2.85, 2.75, 4.95), new THREE.Vector3(-1.35, 1.55, -0.35), 1.0);
+      notifyConfigChange();
+    }
 
     function setBroadcastPosition({
       fen,
       lastMoveUci = null,
       previewArrowUci = null,
       orientation = null,
+      resetCamera = false,
     } = {}) {
       if (!fen) return false;
+      const wasBroadcastMode = broadcastSpectateMode;
+      if (!wasBroadcastMode) {
+        preBroadcastFen = !inHomeScreen
+          ? boardToFen(boardState, currentTurn, Math.floor(uciMoveHistory.length / 2) + 1)
+          : null;
+      }
       if (aiTimer) {
         clearTimeout(aiTimer);
         aiTimer = null;
@@ -3519,16 +3860,16 @@ export function initWizardChess() {
         }
       }
 
-      if (orientation === 'w' || orientation === 'b') {
-        if (playerColor !== orientation || activeCameraPreset !== 'top') {
-          playerColor = orientation;
-          playerCamSide = orientation;
-          overheadCamSide = orientation;
-          activeCameraPreset = 'top';
-          setActiveCamButton('btn-cam-top');
-          setOverheadCameraForSide(orientation, false);
-          opponentFigure.setPlayerSide(orientation, false);
-        }
+      const targetOrientation = orientation === 'b' ? 'b' : 'w';
+      if (!wasBroadcastMode || resetCamera || broadcastOrientation !== targetOrientation) {
+        broadcastOrientation = targetOrientation;
+        playerColor = targetOrientation;
+        playerCamSide = targetOrientation;
+        overheadCamSide = targetOrientation;
+        activeCameraPreset = 'top';
+        setActiveCamButton('btn-cam-top');
+        setBroadcastCameraForSide(targetOrientation, false);
+        opponentFigure.setPlayerSide(targetOrientation, false);
       }
 
       syncFloatingBadgeVisibility();
@@ -3539,11 +3880,19 @@ export function initWizardChess() {
 
     function exitBroadcastMode(returnToHome = true) {
       broadcastSpectateMode = false;
+      broadcastOrientation = null;
       clearSquareHighlights();
       if (returnToHome) {
         abandonToHome();
       } else {
-        notifyConfigChange();
+        const savedFen = preBroadcastFen;
+        preBroadcastFen = null;
+        if (savedFen) {
+          loadFenPosition(savedFen, playerColor, null);
+        } else {
+          setOverheadCameraForSide(playerColor === 'b' ? 'b' : 'w', false);
+          notifyConfigChange();
+        }
       }
       return true;
     }
@@ -7168,6 +7517,10 @@ export function initWizardChess() {
 
     function resetCurrentCameraView() {
       if (viewingTrophyWall) return;
+      if (broadcastSpectateMode) {
+        setBroadcastCameraForSide(broadcastOrientation || 'w', false);
+        return;
+      }
       const scale = getBoardFramingScale();
       if (activeCameraPreset === 'top') {
         const { pos, target } = getOverheadCameraPose(overheadCamSide);
@@ -7482,35 +7835,7 @@ export function initWizardChess() {
         notifyConfigChange();
       },
       resignCurrentMatch: () => resignCurrentMatch(),
-      abandonToHome: () => {
-        if (aiTimer) {
-          clearTimeout(aiTimer);
-          aiTimer = null;
-        }
-        if (openingCourseState.opponentTimer) {
-          clearTimeout(openingCourseState.opponentTimer);
-          openingCourseState.opponentTimer = null;
-        }
-        openingCourseState.active = false;
-        openingCourseState.courseId = null;
-        openingCourseState.completed = false;
-        sparringChecking = false;
-        sparringPrompt = null;
-        sparringRetryHint = null;
-        sparringCheckToken += 1;
-        aiSearchSeq++;
-        aiThinking = false;
-        stockfishAgent.notifyNewGame(aiElo);
-        clearSquareHighlights();
-        clearCheckmateSequence();
-        selectedSquare = null;
-        validMoves = [];
-        inHomeScreen = true;
-        viewingTrophyWall = false;
-        updateClockDOM();
-        smoothCameraTo(new THREE.Vector3(2.85, 2.75, 4.95), new THREE.Vector3(-1.35, 1.55, -0.35), 1.0);
-        notifyConfigChange();
-      },
+      abandonToHome: () => abandonToHome(),
       enterTrophyWallView: () => {
         inHomeScreen = false;
         const overlay = document.getElementById('checkmate-overlay');
@@ -7969,6 +8294,7 @@ export function initWizardChess() {
       if (
         !inHomeScreen &&
         !viewingTrophyWall &&
+        !broadcastSpectateMode &&
         !gameOver &&
         !scriptedGameActive &&
         !isAnimatingMove &&

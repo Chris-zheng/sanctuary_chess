@@ -74,7 +74,7 @@ export const OpeningTrainerModal: React.FC<OpeningTrainerModalProps> = ({
 
   return (
     <div
-      className="history-modal-backdrop"
+      className="modal-backdrop open"
       role="dialog"
       aria-modal="true"
       aria-label={t.openingModalTitle}
@@ -82,7 +82,7 @@ export const OpeningTrainerModal: React.FC<OpeningTrainerModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="history-modal-shell opening-trainer-modal">
+      <div className="history-modal opening-trainer-modal">
         <header className="history-modal-head">
           <div>
             <h2 className="history-modal-title">{t.openingModalTitle}</h2>

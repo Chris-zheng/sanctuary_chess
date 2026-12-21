@@ -143,6 +143,7 @@ interface WizardChessApi {
     lastMoveUci?: string | null;
     previewArrowUci?: string | null;
     orientation?: 'w' | 'b';
+    resetCamera?: boolean;
   }) => boolean;
   exitBroadcastMode?: (returnToHome?: boolean) => boolean;
   continueBroadcastIntoSparring?: (fen: string, side?: 'w' | 'b' | null) => boolean;
@@ -963,6 +964,30 @@ export default function App() {
       });
     }
   };
+
+  const handleSyncBroadcastBoard3D = useCallback(
+    (opts: {
+      fen: string;
+      lastMoveUci: string | null;
+      previewArrowUci: string | null;
+      orientation: 'w' | 'b';
+      resetCamera?: boolean;
+    }) => {
+      getEngineApi()?.setBroadcastPosition?.(opts);
+    },
+    []
+  );
+
+  const handleCloseMasterTheater = useCallback(() => {
+    setMasterTheaterOpen(false);
+    getEngineApi()?.exitBroadcastMode?.(wallCameFromHome);
+  }, [wallCameFromHome]);
+
+  const handlePracticeBroadcastPosition = useCallback((fen: string, side: 'w' | 'b') => {
+    setMasterTheaterOpen(false);
+    setWallCameFromHome(false);
+    getEngineApi()?.continueBroadcastIntoSparring?.(fen, side);
+  }, []);
 
   const handleCompleteWeeklyMission = useCallback(async () => {
     if (!weeklyMission || weeklyMission.completed || weeklyMission.saving) return;
@@ -2110,18 +2135,9 @@ export default function App() {
       <MasterTheaterOverlay
         open={masterTheaterOpen}
         locale={locale}
-        onSyncBoard3D={(opts) => {
-          getEngineApi()?.setBroadcastPosition?.(opts);
-        }}
-        onClose={() => {
-          setMasterTheaterOpen(false);
-          getEngineApi()?.exitBroadcastMode?.(wallCameFromHome);
-        }}
-        onPracticePosition={(fen, side) => {
-          setMasterTheaterOpen(false);
-          setWallCameFromHome(false);
-          getEngineApi()?.continueBroadcastIntoSparring?.(fen, side);
-        }}
+        onSyncBoard3D={handleSyncBroadcastBoard3D}
+        onClose={handleCloseMasterTheater}
+        onPracticePosition={handlePracticeBroadcastPosition}
       />
 
       {/* Mid-Game Resign / Abandon-to-Home Confirmation Modal */}

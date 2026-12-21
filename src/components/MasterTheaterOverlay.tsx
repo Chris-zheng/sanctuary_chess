@@ -26,6 +26,7 @@ interface MasterTheaterOverlayProps {
     lastMoveUci: string | null;
     previewArrowUci: string | null;
     orientation: 'w' | 'b';
+    resetCamera?: boolean;
   }) => void;
   onClose: () => void;
   onPracticePosition: (fen: string, side: 'w' | 'b') => void;
@@ -100,10 +101,22 @@ export const MasterTheaterOverlay: React.FC<MasterTheaterOverlayProps> = ({
   const [commentByKey, setCommentByKey] = useState<Record<string, MasterMoveCommentary>>({});
   const [aiLoading, setAiLoading] = useState(false);
   const [mobileExpanded, setMobileExpanded] = useState(false);
+  const [cameraResetSeq, setCameraResetSeq] = useState(0);
 
   const evalSeqRef = useRef(0);
+  const lastCameraResetSeqRef = useRef(0);
   const aiAbortRef = useRef<AbortController | null>(null);
   const activeMoveBtnRef = useRef<HTMLButtonElement | null>(null);
+  const onSyncBoard3DRef = useRef(onSyncBoard3D);
+  onSyncBoard3DRef.current = onSyncBoard3D;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const liveEventsRef = useRef(liveEvents);
+  liveEventsRef.current = liveEvents;
+  const evalByPlyRef = useRef(evalByPly);
+  evalByPlyRef.current = evalByPly;
+  const commentByKeyRef = useRef(commentByKey);
+  commentByKeyRef.current = commentByKey;
 
   const parsedGame = useMemo(() => parsePgnMoves(activeGame.pgn), [activeGame.pgn]);
   const totalPlies = parsedGame.moves.length;
@@ -150,7 +163,7 @@ export const MasterTheaterOverlay: React.FC<MasterTheaterOverlayProps> = ({
   // Fetch selected Lichess round boards when roundId changes
   useEffect(() => {
     if (!open || !selectedRoundId) return;
-    const ev = liveEvents.find((e) => e.id === selectedEventId);
+    const ev = liveEventsRef.current.find((e) => e.id === selectedEventId);
     const rd = ev?.rounds.find((r) => r.id === selectedRoundId);
     let cancelled = false;
     setLoadingRound(true);
@@ -175,25 +188,38 @@ export const MasterTheaterOverlay: React.FC<MasterTheaterOverlayProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, selectedRoundId, selectedEventId, liveEvents]);
+  }, [open, selectedRoundId, selectedEventId]);
 
-  // Keep 3D Cathedral board synchronized with active ply & optional PV arrow
+  // Keep 3D Cathedral board synchronized with active ply, orientation & optional PV arrow
+  const currentMoveUci = currentMove ? currentMove.uci : null;
+  const currentEvalBestUci = currentEval?.bestUci ?? null;
   useEffect(() => {
     if (!open) return;
     const previewArrowUci =
-      showPvArrow && currentEval?.bestUci ? currentEval.bestUci : null;
-    onSyncBoard3D({
+      showPvArrow && currentEvalBestUci ? currentEvalBestUci : null;
+    const shouldResetCamera = cameraResetSeq !== lastCameraResetSeqRef.current;
+    lastCameraResetSeqRef.current = cameraResetSeq;
+    onSyncBoard3DRef.current({
       fen: currentFen,
-      lastMoveUci: currentMove ? currentMove.uci : null,
+      lastMoveUci: currentMoveUci,
       previewArrowUci,
       orientation,
+      resetCamera: shouldResetCamera,
     });
-  }, [open, currentFen, currentMove, currentEval?.bestUci, showPvArrow, orientation, onSyncBoard3D]);
+  }, [
+    open,
+    currentFen,
+    currentMoveUci,
+    currentEvalBestUci,
+    showPvArrow,
+    orientation,
+    cameraResetSeq,
+  ]);
 
   // Run lightweight secondary Stockfish MultiPV evaluation for active ply
   useEffect(() => {
     if (!open) return;
-    if (evalByPly[activePly]) return;
+    if (evalByPlyRef.current[activePly]) return;
     const seq = ++evalSeqRef.current;
     const fenToEval = currentFen;
     const turn = fenToEval.split(/\s+/)[1] === 'b' ? 'b' : 'w';
@@ -219,7 +245,7 @@ export const MasterTheaterOverlay: React.FC<MasterTheaterOverlayProps> = ({
         setEvalByPly((prev) => ({ ...prev, [activePly]: nextEval }));
       })
       .catch(() => {});
-  }, [open, activePly, currentFen, evalByPly]);
+  }, [open, activeGame.id, activePly, currentFen]);
 
   // Build request payload for the active move
   const activeCommentRequest: MasterCommentaryRequest | null = useMemo(() => {
@@ -292,10 +318,11 @@ export const MasterTheaterOverlay: React.FC<MasterTheaterOverlayProps> = ({
   // Auto-request AI deep commentary (debounced slightly so rapid arrow-key scrubbing doesn't spam)
   useEffect(() => {
     if (!open || !autoAiComment || !activeCommentRequest || !commentLookupKey) return;
-    if (commentByKey[commentLookupKey]) return;
+    if (commentByKeyRef.current[commentLookupKey]) return;
     // Wait briefly for Stockfish eval to ground the prompt, or proceed after 380ms
     const delayMs = currentEval ? 180 : 420;
     const timer = window.setTimeout(() => {
+      if (commentByKeyRef.current[commentLookupKey]) return;
       void triggerAiCommentary(activeCommentRequest, commentLookupKey);
     }, delayMs);
     return () => window.clearTimeout(timer);
@@ -304,7 +331,6 @@ export const MasterTheaterOverlay: React.FC<MasterTheaterOverlayProps> = ({
     autoAiComment,
     activeCommentRequest,
     commentLookupKey,
-    commentByKey,
     currentEval,
     triggerAiCommentary,
   ]);
@@ -350,12 +376,12 @@ export const MasterTheaterOverlay: React.FC<MasterTheaterOverlayProps> = ({
         setPlaying((prev) => !prev);
       } else if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, totalPlies, onClose]);
+  }, [open, totalPlies]);
 
   // Scroll active move into view smoothly
   useEffect(() => {
@@ -421,6 +447,41 @@ export const MasterTheaterOverlay: React.FC<MasterTheaterOverlayProps> = ({
   const gameTitle = isEn && activeGame.eventEn ? activeGame.eventEn : activeGame.event;
   const gameOpening = isEn ? activeGame.opening : activeGame.openingZh || activeGame.opening;
 
+  // Derive side to move & most recent PGN clock for each player up to activePly
+  const sideToMove: 'w' | 'b' = currentFen.split(/\s+/)[1] === 'b' ? 'b' : 'w';
+  let latestWhiteClock: string | null = null;
+  let latestBlackClock: string | null = null;
+  for (let i = Math.min(activePly, totalPlies) - 1; i >= 0; i--) {
+    const m = parsedGame.moves[i];
+    if (!m?.clock) continue;
+    if (m.ply % 2 === 1 && !latestWhiteClock) latestWhiteClock = m.clock;
+    if (m.ply % 2 === 0 && !latestBlackClock) latestBlackClock = m.clock;
+    if (latestWhiteClock && latestBlackClock) break;
+  }
+
+  const whitePlayerCard = {
+    color: 'w' as const,
+    glyph: '♔',
+    sideLabel: isEn ? 'White' : '白方',
+    name: activeGame.white,
+    elo: activeGame.whiteElo,
+    clock: latestWhiteClock,
+    isTurn: sideToMove === 'w',
+  };
+  const blackPlayerCard = {
+    color: 'b' as const,
+    glyph: '♚',
+    sideLabel: isEn ? 'Black' : '黑方',
+    name: activeGame.black,
+    elo: activeGame.blackElo,
+    clock: latestBlackClock,
+    isTurn: sideToMove === 'b',
+  };
+
+  // Left flank matches bottom-side player (White by default); right flank matches top-side player (Black by default)
+  const leftFlankPlayer = orientation === 'w' ? whitePlayerCard : blackPlayerCard;
+  const rightFlankPlayer = orientation === 'w' ? blackPlayerCard : whitePlayerCard;
+
   return (
     <div className="master-theater-layer" role="region" aria-label={t.masterTheaterTitle}>
       {/* Top Broadcast Header Strip */}
@@ -445,6 +506,14 @@ export const MasterTheaterOverlay: React.FC<MasterTheaterOverlayProps> = ({
         </div>
 
         <div className="master-topbar-actions">
+          <button
+            type="button"
+            className="hud-btn"
+            onClick={() => setCameraResetSeq((s) => s + 1)}
+            title={t.camResetView}
+          >
+            {locale === 'zh' ? '重置视角' : 'Reset View'}
+          </button>
           <button
             type="button"
             className="hud-btn"
@@ -484,6 +553,33 @@ export const MasterTheaterOverlay: React.FC<MasterTheaterOverlayProps> = ({
           <span className="master-eval-mid" aria-hidden="true" />
         </div>
       </aside>
+
+      {/* Flanking Player Nameplates on Both Sides of the 3D Chessboard */}
+      <div className="master-board-flanks" aria-label="Players">
+        {[
+          { sidePos: 'is-left', player: leftFlankPlayer },
+          { sidePos: 'is-right', player: rightFlankPlayer },
+        ].map(({ sidePos, player }) => (
+          <div
+            key={player.color}
+            className={`master-flank-card ${sidePos} ${player.color === 'w' ? 'is-white' : 'is-black'} ${
+              player.isTurn ? 'is-turn' : ''
+            }`}
+          >
+            <div className="master-flank-head">
+              <span className="master-flank-piece" aria-hidden="true">
+                {player.glyph}
+              </span>
+              <span className="master-flank-side">{player.sideLabel}</span>
+              {player.elo ? <span className="master-flank-elo">{player.elo}</span> : null}
+            </div>
+            <div className="master-flank-name" title={player.name}>
+              {player.name}
+            </div>
+            {player.clock && <div className="master-flank-clock">{player.clock}</div>}
+          </div>
+        ))}
+      </div>
 
       {/* Bottom Center Playback & Key-Moment Controls */}
       <div className="master-playback-bar">

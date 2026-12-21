@@ -150,14 +150,72 @@ function getFactionRingMaterial(color: 'w' | 'b'): THREE.MeshStandardMaterial {
   const cached = factionRingMatCache.get(color);
   if (cached) return cached;
   const mat = new THREE.MeshStandardMaterial({
-    color: color === 'w' ? 0xf2e3be : 0x262d3d,
-    emissive: color === 'w' ? 0x6e5318 : 0x3b4966,
-    emissiveIntensity: color === 'w' ? 0.32 : 0.42,
-    metalness: 0.72,
-    roughness: 0.28,
+    color: color === 'w' ? 0xe6d6b4 : 0x1b202b,
+    emissive: color === 'w' ? 0x261d0b : 0x0c1018,
+    emissiveIntensity: color === 'w' ? 0.14 : 0.16,
+    metalness: 0.45,
+    roughness: 0.42,
+    side: THREE.DoubleSide,
   });
   factionRingMatCache.set(color, mat);
   return mat;
+}
+
+let sharedStatueContactShadowMat: THREE.MeshBasicMaterial | null = null;
+const statueCoreGeoCache = new Map<PieceType, THREE.CylinderGeometry>();
+let sharedStatueBaseDiscGeo: THREE.CylinderGeometry | null = null;
+let sharedStatueShadowGeo: THREE.CircleGeometry | null = null;
+
+function getStatueContactShadowMaterial(): THREE.MeshBasicMaterial {
+  if (sharedStatueContactShadowMat) return sharedStatueContactShadowMat;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(size / 2, size / 2, size * 0.16, size / 2, size / 2, size * 0.5);
+    grad.addColorStop(0.0, 'rgba(4, 6, 10, 0.78)');
+    grad.addColorStop(0.60, 'rgba(4, 6, 10, 0.48)');
+    grad.addColorStop(0.84, 'rgba(4, 6, 10, 0.16)');
+    grad.addColorStop(1.0, 'rgba(4, 6, 10, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  sharedStatueContactShadowMat = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
+    opacity: 0.88,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  return sharedStatueContactShadowMat;
+}
+
+// Conservative solid internal occlusion core per piece type — recessed well inside each statue's torso
+// so armor/cape gaps never allow sightlines to bleed through to pieces standing behind.
+const STATUE_CORE_SPECS: Record<PieceType, { rTop: number; rBot: number; height: number; yBase: number }> = {
+  pawn: { rTop: 0.10, rBot: 0.18, height: 0.56, yBase: 0.04 },
+  rook: { rTop: 0.15, rBot: 0.21, height: 0.82, yBase: 0.04 },
+  knight: { rTop: 0.12, rBot: 0.20, height: 0.78, yBase: 0.04 },
+  bishop: { rTop: 0.11, rBot: 0.19, height: 0.88, yBase: 0.04 },
+  queen: { rTop: 0.12, rBot: 0.20, height: 0.96, yBase: 0.04 },
+  king: { rTop: 0.13, rBot: 0.22, height: 1.06, yBase: 0.04 },
+};
+
+function getStatueCoreGeometry(type: PieceType): THREE.CylinderGeometry {
+  const cached = statueCoreGeoCache.get(type);
+  if (cached) return cached;
+  const spec = STATUE_CORE_SPECS[type];
+  const geo = new THREE.CylinderGeometry(spec.rTop, spec.rBot, spec.height, 14);
+  geo.translate(0, spec.yBase + spec.height * 0.5, 0);
+  statueCoreGeoCache.set(type, geo);
+  return geo;
 }
 
 /**
@@ -471,6 +529,7 @@ export function attachPieceReadability(params: {
   goldMat: THREE.Material;
   steelMat: THREE.Material;
   glowMat: THREE.Material;
+  coreMat?: THREE.Material;
   badgeMode: PieceBadgeMode;
   maxAnisotropy?: number;
   minimalClassic?: boolean;
@@ -480,8 +539,7 @@ export function attachPieceReadability(params: {
     type,
     color,
     goldMat,
-    steelMat,
-    glowMat,
+    coreMat,
     badgeMode,
     maxAnisotropy = 4,
     minimalClassic = false,
@@ -492,7 +550,6 @@ export function attachPieceReadability(params: {
   root.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(root);
   const localTopY = Number.isFinite(box.max.y) && box.max.y > 0.2 ? box.max.y : 1.35;
-  const backExtentZ = Number.isFinite(box.min.z) ? Math.abs(box.min.z) : 0.28;
 
   // Classic Staunton pieces already have unmistakable natural silhouettes; keep them pure & uncluttered!
   if (minimalClassic) {
@@ -508,228 +565,70 @@ export function attachPieceReadability(params: {
     return { badgeSprite };
   }
 
-  // 1. Sculpted 360° Silhouette Crest Group (sits flush at piece top)
-  const crestGroup = new THREE.Group();
-  crestGroup.name = `ReadabilityCrest_${type}`;
-  crestGroup.position.set(0, localTopY - 0.03, 0);
-
-  let crestExtraHeight = 0.08;
-  const accentMat = color === 'w' ? goldMat : steelMat;
-
-  if (type === 'king') {
-    const circlet = new THREE.Mesh(geos.ringMed, goldMat);
-    circlet.rotation.x = Math.PI / 2;
-    crestGroup.add(circlet);
-
-    const orb = new THREE.Mesh(geos.kingOrb, goldMat);
-    orb.position.y = 0.06;
-    crestGroup.add(orb);
-
-    const vBar = new THREE.Mesh(geos.kingCrossV, goldMat);
-    vBar.position.y = 0.25;
-    vBar.castShadow = true;
-    crestGroup.add(vBar);
-
-    const hBar = new THREE.Mesh(geos.kingCrossH, goldMat);
-    hBar.position.y = 0.30;
-    hBar.castShadow = true;
-    crestGroup.add(hBar);
-
-    const jewel = new THREE.Mesh(geos.queenGem, glowMat);
-    jewel.position.set(0, 0.30, 0);
-    jewel.scale.setScalar(1.35);
-    crestGroup.add(jewel);
-
-    crestExtraHeight = 0.44;
-  } else if (type === 'queen') {
-    const circlet = new THREE.Mesh(geos.ringMed, goldMat);
-    circlet.rotation.x = Math.PI / 2;
-    crestGroup.add(circlet);
-
-    const spikes = 6;
-    for (let i = 0; i < spikes; i++) {
-      const ang = (i / spikes) * Math.PI * 2;
-      const rad = 0.145;
-      const spire = new THREE.Mesh(geos.queenCone, goldMat);
-      spire.position.set(Math.cos(ang) * rad, 0.11, Math.sin(ang) * rad);
-      spire.rotation.z = -Math.cos(ang) * 0.22;
-      spire.rotation.x = Math.sin(ang) * 0.22;
-      spire.castShadow = true;
-      crestGroup.add(spire);
-
-      const tip = new THREE.Mesh(geos.queenGem, glowMat);
-      tip.position.set(Math.cos(ang) * (rad + 0.025), 0.20, Math.sin(ang) * (rad + 0.025));
-      crestGroup.add(tip);
-    }
-    crestExtraHeight = 0.26;
-  } else if (type === 'bishop') {
-    const collar = new THREE.Mesh(geos.ringSmall, goldMat);
-    collar.rotation.x = Math.PI / 2;
-    crestGroup.add(collar);
-
-    const leftBlade = new THREE.Mesh(geos.bishopFin, goldMat);
-    leftBlade.position.set(-0.045, 0.14, 0);
-    leftBlade.rotation.z = 0.20;
-    leftBlade.castShadow = true;
-    crestGroup.add(leftBlade);
-
-    const rightBlade = new THREE.Mesh(geos.bishopFin, goldMat);
-    rightBlade.position.set(0.045, 0.14, 0);
-    rightBlade.rotation.z = -0.20;
-    rightBlade.castShadow = true;
-    crestGroup.add(rightBlade);
-
-    const gem = new THREE.Mesh(geos.bishopGem, glowMat);
-    gem.position.set(0, 0.16, 0);
-    crestGroup.add(gem);
-
-    crestExtraHeight = 0.30;
-  } else if (type === 'rook') {
-    const parapet = new THREE.Mesh(geos.rookRing, accentMat);
-    parapet.position.y = 0.02;
-    parapet.castShadow = true;
-    crestGroup.add(parapet);
-
-    const merlonDirs = [
-      [0.135, 0],
-      [-0.135, 0],
-      [0, 0.135],
-      [0, -0.135],
-    ];
-    for (const [mx, mz] of merlonDirs) {
-      const merlon = new THREE.Mesh(geos.rookMerlon, goldMat);
-      merlon.position.set(mx, 0.095, mz);
-      merlon.castShadow = true;
-      crestGroup.add(merlon);
-    }
-    crestExtraHeight = 0.18;
-  } else if (type === 'knight') {
-    const plume = new THREE.Mesh(geos.knightPlume, goldMat);
-    plume.position.set(0, -0.02, 0.04);
-    plume.castShadow = true;
-    crestGroup.add(plume);
-
-    const clasp = new THREE.Mesh(geos.knightGem, glowMat);
-    clasp.position.set(0, 0.19, 0.06);
-    crestGroup.add(clasp);
-
-    crestExtraHeight = 0.24;
-  } else {
-    const collar = new THREE.Mesh(geos.ringSmall, accentMat);
-    collar.rotation.x = Math.PI / 2;
-    collar.scale.setScalar(0.72);
-    collar.position.y = -0.02;
-    crestGroup.add(collar);
-    crestExtraHeight = 0.06;
-  }
-
-  root.add(crestGroup);
-
-  // 2. Option A — 4-Way Beveled Plinth Crest Plaques (Front/Back/Left/Right) + Faction Color Base Ring
-  // Sits flush around the pedestal near the board surface — ZERO occlusion of pieces behind!
+  // Solid Gothic Wizard Statue grounding & occlusion assembly (Plan A):
+  // - Removes clipping extra crowns, protruding 4-way billboards, and transparent floating shields
+  // - Adds a grounded contact shadow + weighted opaque plinth base + crisp faction ring
+  // - Embeds an internal solid occlusion core so armor/cape gaps never reveal pieces behind
   const plinthGroup = new THREE.Group();
-  plinthGroup.name = `PlinthCrestGroup_${type}`;
+  plinthGroup.name = `StatueGrounding_${type}`;
+
+  if (!sharedStatueShadowGeo) {
+    sharedStatueShadowGeo = new THREE.CircleGeometry(0.49, 32);
+    sharedStatueShadowGeo.rotateX(-Math.PI / 2);
+  }
+  const shadowMesh = new THREE.Mesh(sharedStatueShadowGeo, getStatueContactShadowMaterial());
+  shadowMesh.position.y = 0.004;
+  shadowMesh.renderOrder = 2;
+  shadowMesh.castShadow = false;
+  shadowMesh.receiveShadow = false;
+  shadowMesh.raycast = () => {};
+  plinthGroup.add(shadowMesh);
+
+  if (!sharedStatueBaseDiscGeo) {
+    sharedStatueBaseDiscGeo = new THREE.CylinderGeometry(0.395, 0.415, 0.036, 28);
+  }
+  const baseDisc = new THREE.Mesh(
+    sharedStatueBaseDiscGeo,
+    coreMat || getFactionRingMaterial(color)
+  );
+  baseDisc.position.y = 0.018;
+  baseDisc.castShadow = true;
+  baseDisc.receiveShadow = true;
+  plinthGroup.add(baseDisc);
 
   const factionRing = new THREE.Mesh(
     geos.baseFactionRing,
     type === 'king' || type === 'queen' ? goldMat : getFactionRingMaterial(color)
   );
   factionRing.rotation.x = Math.PI / 2;
-  factionRing.position.y = 0.028;
-  if (type === 'king') factionRing.scale.setScalar(1.06);
-  else if (type === 'queen') factionRing.scale.setScalar(1.03);
+  factionRing.position.y = 0.032;
+  if (type === 'king') factionRing.scale.setScalar(1.04);
+  else if (type === 'queen') factionRing.scale.setScalar(1.02);
+  else factionRing.scale.setScalar(0.98);
+  factionRing.castShadow = false;
+  factionRing.receiveShadow = true;
   plinthGroup.add(factionRing);
-
-  const plaqueMat = getPlinthPlaqueMaterial(type, color, maxAnisotropy);
-  const plaqueRadius = type === 'king' ? 0.435 : type === 'queen' ? 0.425 : 0.415;
-  const plaqueY = 0.105;
-  const plaqueTiltUp = -0.46; // Tilted ~26° upward so player sees it clearly from rear & overhead
-
-  for (let dirIdx = 0; dirIdx < 4; dirIdx++) {
-    const yaw = (dirIdx * Math.PI) / 2;
-    const plaquePivot = new THREE.Group();
-    plaquePivot.position.set(Math.sin(yaw) * plaqueRadius, plaqueY, Math.cos(yaw) * plaqueRadius);
-    plaquePivot.rotation.set(0, yaw, 0);
-
-    const plaqueTilt = new THREE.Group();
-    plaqueTilt.rotation.x = plaqueTiltUp;
-
-    const housing = new THREE.Mesh(geos.plinthHousing, goldMat);
-    housing.castShadow = false;
-    housing.receiveShadow = true;
-    plaqueTilt.add(housing);
-
-    const face = new THREE.Mesh(geos.plinthFace, plaqueMat);
-    face.position.z = 0.017;
-    plaqueTilt.add(face);
-
-    plaquePivot.add(plaqueTilt);
-    plinthGroup.add(plaquePivot);
-  }
 
   root.add(plinthGroup);
 
-  // 3. Option B — Bone-Mounted Dorsal Heraldic Shield Emblem on the Piece's Back
-  // In local piece space, +Z is front and -Z is back (facing the player directly!)
-  const torsoY = localTopY * (type === 'pawn' ? 0.56 : type === 'knight' ? 0.54 : 0.57);
-  const dorsalZ = -Math.max(0.20, Math.min(0.36, backExtentZ * 0.72 + 0.03));
-
-  const shieldGroup = new THREE.Group();
-  shieldGroup.name = `DorsalShield_${type}`;
-
-  const shieldScale = type === 'pawn' ? 0.86 : type === 'king' || type === 'queen' ? 1.12 : 1.0;
-  const shieldBackMesh = new THREE.Mesh(geos.dorsalShieldBack, goldMat);
-  shieldBackMesh.scale.setScalar(shieldScale);
-  shieldBackMesh.castShadow = true;
-  shieldGroup.add(shieldBackMesh);
-
-  const shieldFaceMesh = new THREE.Mesh(
-    geos.dorsalShieldFace,
-    getDorsalShieldMaterial(type, color, maxAnisotropy)
+  // Solid internal occlusion core tucked inside the statue torso to block see-through sightlines
+  const coreMesh = new THREE.Mesh(
+    getStatueCoreGeometry(type),
+    coreMat || getFactionRingMaterial(color)
   );
-  shieldFaceMesh.scale.setScalar(shieldScale);
-  shieldFaceMesh.position.z = 0.022 * shieldScale;
-  shieldGroup.add(shieldFaceMesh);
+  coreMesh.name = `StatueOcclusionCore_${type}`;
+  coreMesh.castShadow = false;
+  coreMesh.receiveShadow = false;
+  coreMesh.renderOrder = 0;
+  root.add(coreMesh);
 
-  const torsoBone = findTorsoBone(root, torsoY);
-  if (torsoBone) {
-    root.updateMatrixWorld(true);
-    // Compute exact desired root-space transform (back of torso, facing -Z toward player)
-    const desiredWorldPos = new THREE.Vector3(0, torsoY, dorsalZ);
-    const desiredWorldQuat = new THREE.Quaternion().setFromEuler(
-      new THREE.Euler(-0.12, Math.PI, 0, 'YXZ')
-    );
-
-    const boneWorldPos = new THREE.Vector3();
-    const boneWorldQuat = new THREE.Quaternion();
-    const boneWorldScale = new THREE.Vector3();
-    torsoBone.matrixWorld.decompose(boneWorldPos, boneWorldQuat, boneWorldScale);
-
-    // Convert desired root-space position/orientation cleanly into bone-local space
-    const invBoneMatrix = torsoBone.matrixWorld.clone().invert();
-    const localPos = desiredWorldPos.clone().applyMatrix4(invBoneMatrix);
-    const localQuat = boneWorldQuat.clone().invert().multiply(desiredWorldQuat);
-
-    shieldGroup.position.copy(localPos);
-    shieldGroup.quaternion.copy(localQuat);
-    const invSx = Math.abs(boneWorldScale.x) > 1e-4 ? 1 / boneWorldScale.x : 1;
-    const invSy = Math.abs(boneWorldScale.y) > 1e-4 ? 1 / boneWorldScale.y : 1;
-    const invSz = Math.abs(boneWorldScale.z) > 1e-4 ? 1 / boneWorldScale.z : 1;
-    shieldGroup.scale.set(invSx, invSy, invSz);
-    torsoBone.add(shieldGroup);
-  } else {
-    shieldGroup.position.set(0, torsoY, dorsalZ);
-    shieldGroup.rotation.set(-0.12, Math.PI, 0, 'YXZ');
-    root.add(shieldGroup);
-  }
-
-  // 4. Option C — 3-Mode Camera-Facing Overhead Glyph Badge ('off' | 'hover' | 'always')
+  // Clean optional camera-facing overhead glyph badge (default 'hover' so idle board stays uncluttered)
   const badgeMat = getBadgeSpriteMaterial(type, color, maxAnisotropy);
   const badgeSprite = new THREE.Sprite(badgeMat);
   badgeSprite.name = `PieceGlyphBadge_${type}`;
-  const badgeSize = type === 'pawn' ? 0.30 : type === 'king' || type === 'queen' ? 0.38 : 0.35;
+  const badgeSize = type === 'pawn' ? 0.28 : type === 'king' || type === 'queen' ? 0.36 : 0.33;
   badgeSprite.scale.set(badgeSize, badgeSize, 1);
-  badgeSprite.position.set(0, localTopY + crestExtraHeight + 0.22, 0);
+  badgeSprite.position.set(0, localTopY + 0.26, 0);
   badgeSprite.visible = badgeMode === 'always';
   badgeSprite.renderOrder = 6;
   root.add(badgeSprite);
