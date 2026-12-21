@@ -96,6 +96,11 @@ export interface Env {
   DEFAULT_LOCALE?: string;
   /** Upper bound on players handled per cron invocation (default 10, hard cap 25). */
   WEEKLY_CRON_MAX_USERS?: string;
+  /**
+   * "on" enables the server-side engine pass (shared/engineEval.ts). It is CPU-bound and
+   * needs Workers Paid; on the Free plan (10ms CPU) it stays off.
+   */
+  ENGINE_ANALYSIS?: string;
   // Web Push (VAPID). Absent means the notify path is skipped, not an error.
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
@@ -459,6 +464,16 @@ function cronUserLimit(raw: string | undefined): number {
 }
 
 /** The subset of env that LLM configuration reads, in one place. */
+/**
+ * Server-side engine analysis is CPU-bound (tens of ms per position at the shallowest
+ * useful depth) and the Worker may be on the Free plan (10ms CPU per invocation), where
+ * running it would turn every report into a 1102. It is therefore opt-in via a var.
+ */
+function engineOptions(env: Env): Record<string, never> | undefined {
+  const flag = String(env.ENGINE_ANALYSIS ?? '').trim().toLowerCase();
+  return flag === 'on' || flag === '1' || flag === 'true' ? {} : undefined;
+}
+
 function llmEnv(env: Env): Record<string, string | undefined> {
   return {
     LLM_API_KEY: env.LLM_API_KEY,
@@ -2126,8 +2141,8 @@ export default {
           timezone,
           locale,
           trainingDaysPerWeek,
-          // Server-side shallow engine pass over this week's external games.
-          engine: {},
+          // Server-side shallow engine pass — paid-plan only, see engineOptions().
+          engine: engineOptions(env),
           // Pull Chess.com & Lichess games in when this week looks empty, so a user who binds
           // mid-week does not have to wait for the cron to get a real report.
           ensureGames: async () => {
@@ -2445,7 +2460,7 @@ export default {
             timezone: user.timezone,
             locale: user.locale,
             trainingDaysPerWeek: user.trainingDaysPerWeek,
-            engine: {},
+            engine: engineOptions(env),
           });
           await notifyWeeklyReport(env, user.id, {
             title: '本周教练报告已生成',

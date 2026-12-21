@@ -456,6 +456,10 @@ Not implemented yet, in rough dependency order:
    cannot run a deep search over a whole week. It finds hanging pieces and simple
    captures, not deep strategy; the prompt is told the depth and the budget, and the
    existing site-game mistake vault (client Stockfish) remains the deeper source.
+   The pass is opt-in via the `ENGINE_ANALYSIS=on` Worker var: it is CPU-bound, so the
+   Workers Free plan (10ms CPU per invocation) cannot run it — on the paid plan also set
+   `[limits] cpu_ms` high enough for one cron to cover every player. With the flag absent
+   (the default) generation behaves exactly as before.
    Remaining: deeper engine or a queue/offline analysis for full-game accuracy.
 3. ~~**Weekly report delivery**~~ — done: `/report` ships full `zh`/`en` bilingual chrome, interactive trend chart navigation, Markdown copy, print/PDF dossier layout, and on-demand `POST /api/user/weekly/email`. Automated cron email delivery (`shared/weeklyEmail.ts`) is gated by `user_preferences.weekly_email_enabled` and a smart quiet-week filter (`shouldSendWeeklyEmail`) so inactive weeks never trigger spam.
 4. ~~**Scheduled analysis**~~ — done: the weekly cron imports, generates reports, and delivers notable digests sequentially, skipping completed work. Scale path when that stops holding: Cloudflare Queues with one message per player, or Durable Objects for per-user serialisation.
