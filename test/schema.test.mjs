@@ -275,7 +275,7 @@ test('legacy DB without lichess_username, weekly_email_enabled, or mistake_cards
     .filter((f) => f.endsWith('.sql'))
     .sort();
   assert.ok(files.includes('0001_add_lichess_username.sql'));
-  assert.ok(files.includes('0002_add_weekly_email_enabled.sql'));
+  assert.ok(files.includes('0004_add_weekly_email_enabled.sql'));
   assert.ok(files.includes('0003_master_commentary_cache.sql'));
 
   for (const file of files) {

@@ -87,7 +87,9 @@ if (baseline) {
 for (const name of pending) {
   const version = name.replace(/\.sql$/, '');
   const file = path.join(MIGRATIONS_DIR, name);
-  const sql = readFileSync(file, 'utf8');
+  // Normalised to LF before pattern checks: the checkout on Windows has CRLF, and the
+  // duplicate-column regex below pairs a comment line with \n, which fails on a trailing \r.
+  const sql = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
   console.log(`applying ${version}...`);
   try {
     // Pass the absolute file path via --file rather than --command: SQL files often

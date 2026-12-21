@@ -208,7 +208,7 @@ BASE=https://chess.survivalos.app
 
 ```bash
 curl -s "$BASE/api/health"
-# {"ok":true,"provider":"cloudflare_d1","db":"ok","llmConfigured":true,"emailConfigured":true,"schemaVersion":"0002_add_weekly_email_enabled",...}
+# {"ok":true,"provider":"cloudflare_d1","db":"ok","llmConfigured":true,"emailConfigured":true,"schemaVersion":"0004_add_weekly_email_enabled",...}
 curl -s "$BASE/api/auth/me"
 # {"authenticated":false,"provider":"cloudflare_d1","user":null}
 ```
