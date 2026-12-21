@@ -25,6 +25,7 @@ import type { SiteMatchRow, StoredGame } from '../shared/week.ts';
 import { previousWeekStartMs, weekStartMs } from '../shared/week.ts';
 import { anyLlmConfigured, llmConfigFromEnv, llmProviderChain, LlmError } from '../shared/llm.ts';
 import { runWeeklyCron } from '../shared/weeklyCron.ts';
+import { createD1Backup } from '../shared/d1Backup.ts';
 import {
   applyPreferencePatch,
   normalizePreferences,
@@ -99,6 +100,19 @@ export interface Env {
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
   VAPID_SUBJECT?: string;
+  /** R2 bucket for the weekly D1 snapshot. Absent means the backup step is skipped. */
+  BACKUPS?: R2BucketBinding;
+}
+
+/** Just the R2 surface the backup uses. */
+interface R2BucketBinding {
+  put(
+    key: string,
+    value: string,
+    options?: { httpMetadata?: { contentType?: string } },
+  ): Promise<unknown>;
+  list(options?: { prefix?: string }): Promise<{ objects: { key: string }[] }>;
+  delete(key: string): Promise<unknown>;
 }
 
 /** Minimal shape of the Workers execution context (no workers-types here). */
@@ -2503,5 +2517,18 @@ export default {
     );
 
     console.log(`[weekly-cron] summary ${JSON.stringify(summary)}`);
+
+    // Weekly snapshot, after the cron so it includes this week's reports. Best effort:
+    // a backup failure must not fail (or trigger a retry of) the report pipeline.
+    if (env.BACKUPS) {
+      try {
+        const backup = await createD1Backup(env.DB, env.BACKUPS, new Date());
+        console.log(`[backup] ${backup.key} rows=${backup.rows} bytes=${backup.bytes}`);
+      } catch (err) {
+        console.warn(
+          `[backup] failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
   },
 };

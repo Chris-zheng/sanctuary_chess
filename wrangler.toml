@@ -25,6 +25,12 @@ binding = "DB"
 database_name = "wizard-chess-db"
 database_id = "8c967aa2-257e-46ba-995e-efd89b6c8333"
 
+# Weekly D1 snapshot (see shared/d1Backup.ts). The bucket is private; objects live under
+# backups/d1-YYYY-MM-DD.json and retention is handled by the Worker (12 snapshots).
+[[r2_buckets]]
+binding = "BACKUPS"
+bucket_name = "wizard-chess-backups"
+
 # Non-secret runtime configuration. API keys are secrets (see DEPLOY.md).
 #
 # One provider per report language: `zh` reports go to DeepSeek, `en` reports to

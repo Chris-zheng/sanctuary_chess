@@ -1,0 +1,18 @@
+#!/bin/sh
+# Runs before every push.
+#
+# Installed by:  npm run hooks:install     (git config core.hooksPath .githooks)
+#
+# Four pushes in a row were built from a stale checkout, or forgot to regenerate the
+# lockfile: each one overwrote something already in main, and CI went red. These are
+# the three checks that would have caught every one of them, in the order they failed.
+set -e
+
+echo "[pre-push] bun install --frozen-lockfile"
+bun install --frozen-lockfile
+
+echo "[pre-push] npm run lint"
+npm run lint
+
+echo "[pre-push] npm test"
+npm test

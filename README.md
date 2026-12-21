@@ -346,6 +346,17 @@ providers does not touch the flow.
 npm test
 ```
 
+### Pre-push checks
+
+```bash
+npm run hooks:install     # git config core.hooksPath .githooks  (once per clone)
+```
+
+`.githooks/pre-push` runs `bun install --frozen-lockfile`, `npm run lint` and `npm test`
+before a push is sent. It exists because four pushes were built from a stale checkout or
+forgot to regenerate the lockfile; each time a feature already in `main` was overwritten
+and CI went red. Bypass it only with `git push --no-verify` when you are sure.
+
 - `test/api.test.mjs` boots the real Express app on an ephemeral port with a throwaway SQLite
   directory and covers registration, login, CSRF rejection, session handling, match/badge/coach
   persistence, profile validation and logout.
