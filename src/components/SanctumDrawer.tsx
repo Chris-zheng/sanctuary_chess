@@ -25,6 +25,8 @@ import { EloControl } from './EloControl';
 import type { PieceBadgeMode } from '../vfx/pieceReadability';
 import type { ChronicleMode } from '../ai/moveChronicle';
 import type { DeliberateCandidateState, VisionDrillUiState } from './OtbVisionOverlay';
+import type { OpeningCourseUiState, SparringUiState } from './SparringCoachOverlay';
+import type { SparringStrictness } from '../../shared/sparringCoach';
 
 export interface LiveEvalState {
   cpWhite: number;
@@ -61,6 +63,8 @@ export interface EngineConfigState {
   deliberateCandidate?: DeliberateCandidateState | null;
   deliberateStats?: { reviewed: number; reconsidered: number; threatsSpotted: number };
   visionDrill?: VisionDrillUiState;
+  sparring?: SparringUiState;
+  openingCourse?: OpeningCourseUiState;
   aiThinking: boolean;
   activePieceSetId: PieceSetId;
   activeThemeId: string;
@@ -112,6 +116,10 @@ interface SanctumDrawerProps {
   onToggleTournamentFocus: (enabled: boolean) => void;
   onToggleDeliberateMode: (enabled: boolean) => void;
   onStartVisionDrill: () => void;
+  onToggleSparringMode: (enabled: boolean) => void;
+  onSelectSparringStrictness: (level: SparringStrictness) => void;
+  onOpenOpeningTrainer: () => void;
+  onOpenMasterTheater: () => void;
 }
 
 export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
@@ -136,6 +144,10 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
   onToggleTournamentFocus,
   onToggleDeliberateMode,
   onStartVisionDrill,
+  onToggleSparringMode,
+  onSelectSparringStrictness,
+  onOpenOpeningTrainer,
+  onOpenMasterTheater,
 }) => {
   const isEn = locale === 'en';
   const t = UI_TEXT[locale];
@@ -424,6 +436,75 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
 
           <hr className="sanctum-hr" />
 
+          {/* 3.6 Phase 4A: Live Guided Sparring & Classic Opening Courses */}
+          <section className="sanctum-section">
+            <div className="sanctum-section-head">
+              <span className="sanctum-label">{t.sparringCoachTitle}</span>
+            </div>
+
+            <div className="sanctum-toggle-row">
+              <span className="sanctum-toggle-name">{t.sparringModeLabel}</span>
+              <button
+                type="button"
+                id="btn-drawer-sparring-toggle"
+                className={`sanctum-switch ${config.sparring?.enabled ? 'on' : ''}`}
+                onClick={() => onToggleSparringMode(!config.sparring?.enabled)}
+                aria-pressed={Boolean(config.sparring?.enabled)}
+              >
+                {config.sparring?.enabled ? t.stateOn : t.stateOff}
+              </button>
+            </div>
+            <span className="sanctum-select-hint">{t.sparringModeHint}</span>
+
+            {config.sparring?.enabled && (
+              <div className="sanctum-seg-block">
+                <span className="sanctum-toggle-name">{t.sparringStrictnessLabel}</span>
+                <div className="sanctum-seg-group" role="group" aria-label={t.sparringStrictnessLabel}>
+                  {(['gentle', 'strict'] as SparringStrictness[]).map((level) => (
+                    <button
+                      key={level}
+                      type="button"
+                      className={`sanctum-seg-btn ${
+                        (config.sparring?.strictness || 'gentle') === level ? 'active' : ''
+                      }`}
+                      onClick={() => onSelectSparringStrictness(level)}
+                    >
+                      {level === 'gentle' ? t.sparringGentle : t.sparringStrict}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              id="btn-drawer-opening-trainer"
+              className="sanctum-drill-item"
+              onClick={() => {
+                onClose();
+                onOpenOpeningTrainer();
+              }}
+            >
+              <span className="sanctum-drill-name">{t.openingLaunchDrawerBtn}</span>
+              <span className="sanctum-drill-sub">{t.openingLaunchDrawerSub}</span>
+            </button>
+
+            <button
+              type="button"
+              id="btn-drawer-master-theater"
+              className="sanctum-drill-item"
+              onClick={() => {
+                onClose();
+                onOpenMasterTheater();
+              }}
+            >
+              <span className="sanctum-drill-name">{t.masterLaunchDrawerBtn}</span>
+              <span className="sanctum-drill-sub">{t.masterLaunchDrawerSub}</span>
+            </button>
+          </section>
+
+          <hr className="sanctum-hr" />
+
           {/* 4. Sound & Magic VFX Controls */}
           <section className="sanctum-section">
             <div className="sanctum-section-head">
@@ -435,6 +516,7 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
               <span className="sanctum-toggle-name">{t.drawerSoundLabel}</span>
               <button
                 type="button"
+                id="btn-drawer-audio-toggle"
                 className={`sanctum-switch ${config.audioEnabled ? 'on' : ''}`}
                 onClick={() => onToggleAudio(!config.audioEnabled)}
                 aria-pressed={config.audioEnabled}

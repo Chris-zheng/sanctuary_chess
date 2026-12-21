@@ -439,16 +439,9 @@ Not implemented yet, in rough dependency order:
 2. **Generated analysis** — partially done: an LLM now narrates the weekly statistics and writes a
    plan. Still missing: engine-based evaluation (accuracy, blunders) computed server-side, which is
    what would let the report make tactical claims instead of only statistical ones.
-3. **Weekly report delivery** — the report and plan now have a page (`/report`) with history and
-   completion tracking. Pushing it to the user (email or notification) is **deferred**: the decision
-   is to finish product testing first, because a wrong or pointless weekly email is the fastest way
-   to make someone unsubscribe. Gate for starting: a week of real reports reviewed for factual
-   errors, and a delivery rule that skips weeks where nothing notable happened.
-4. ~~**Scheduled analysis**~~ — done: the weekly cron imports and then generates reports
-   sequentially, skipping completed work. Scale path when that stops holding: Cloudflare Queues with
-   one message per player, or Durable Objects for per-user serialisation.
-5. **Hardening for real users** — rate limiting and password reset shipped; account deletion, email
-   verification, observability and D1 backups are still open.
+3. ~~**Weekly report delivery**~~ — done: `/report` ships full `zh`/`en` bilingual chrome, interactive trend chart navigation, Markdown copy, print/PDF dossier layout, and on-demand `POST /api/user/weekly/email`. Automated cron email delivery (`shared/weeklyEmail.ts`) is gated by `user_preferences.weekly_email_enabled` and a smart quiet-week filter (`shouldSendWeeklyEmail`) so inactive weeks never trigger spam.
+4. ~~**Scheduled analysis**~~ — done: the weekly cron imports, generates reports, and delivers notable digests sequentially, skipping completed work. Scale path when that stops holding: Cloudflare Queues with one message per player, or Durable Objects for per-user serialisation.
+5. **Hardening for real users** — rate limiting, password reset, account deletion, data export, D1 delta migrations, CI Playwright E2E, and `/api/health` readiness metadata shipped; email verification and scheduled D1 backups remain optional operational follow-ups.
 
 ### Evaluating a "Brilliant" badge, before writing any code
 

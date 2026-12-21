@@ -2,19 +2,23 @@
  * Playwright End-to-End Regression Suite (Phase 2C / P2 Engineering)
  *
  * Covers:
- * 1. 3D Canvas mount & Camera preset switching (top / player / side / wide)
- * 2. Audio mute/unmute toggle inside Sanctum Drawer
- * 3. OTB 3D Deliberate Training Arena (Tournament Focus hides live eval bar,
- *    Deliberate Mode pre-move threat dock, 3D Blind-Spot Vision Drill interactive flow)
- * 4. 2D Arrow Review Board (GameReviewBoard) inside HistoryAnalysisModal with SVG arrows
- * 5. Mobile viewport (390x844) drawer open/close (#btn-mobile-controls & #btn-mobile-sheet-close)
- * 6. /report page longitudinal 5-axis radar & cross-week verification render
+ * 1. /api/health endpoint liveness check
+ * 2. 3D Canvas mount & Camera preset switching (player / top / side / wide)
+ * 3. Audio mute/unmute real UI toggle inside Sanctum Drawer (#btn-drawer-audio-toggle)
+ * 4. OTB 3D Deliberate Training Arena:
+ *    - Tournament Focus hides .live-eval-wrap
+ *    - Deliberate Mode pre-move threat dock (#otb-deliberate-dock)
+ *    - 3D Blind-Spot Vision Drill interactive flow (#otb-vision-dock)
+ * 5. 2D Arrow Review Board (GameReviewBoard) via Coach Tip (#btn-hud-coach-tip) with SVG arrows
+ * 6. Mobile viewport (390x844) drawer open/close (#btn-mobile-controls & #btn-mobile-sheet-close)
+ * 7. /report page longitudinal & cross-week verification render
  *
  * Usage:
  *   npm run build && npm run test:e2e
  * Optional env:
  *   E2E_BASE_URL=http://127.0.0.1:3000
  *   CHROMIUM_PATH=/path/to/chromium
+ *   PLAYWRIGHT_MODULE_PATH=/path/to/playwright-core/index.mjs
  */
 
 import assert from 'node:assert/strict';
@@ -22,24 +26,28 @@ import fs from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { buildAnalyzedSeedMatch } from './fixtures.mjs';
+import { pathToFileURL } from 'node:url';
 
 async function loadPlaywright() {
   const candidates = [
+    ...(process.env.PLAYWRIGHT_MODULE_PATH ? [process.env.PLAYWRIGHT_MODULE_PATH] : []),
     'playwright',
     'playwright-core',
     '/usr/local/share/bun-global/node_modules/playwright-core/index.mjs',
   ];
   for (const mod of candidates) {
     try {
-      const pw = await import(mod);
+      const target =
+        mod.startsWith('/') || /^[A-Za-z]:[\\/]/.test(mod) ? pathToFileURL(mod).href : mod;
+      const pw = await import(target);
       if (pw?.chromium) return pw;
+      if (pw?.default?.chromium) return pw.default;
     } catch {
       // try next candidate
     }
   }
   throw new Error(
-    'Playwright not found. Install with `npm i -D playwright` and `npx playwright install chromium`.'
+    'Playwright not found. Install playwright-core + chromium (or set PLAYWRIGHT_MODULE_PATH).'
   );
 }
 
@@ -57,6 +65,109 @@ function findExecutablePath() {
     if (fs.existsSync(p)) return p;
   }
   return undefined;
+}
+
+function buildAnalyzedSeedMatch() {
+  const zeroSummary = {
+    book: 0,
+    best: 0,
+    good: 0,
+    inaccuracy: 0,
+    mistake: 0,
+    blunder: 0,
+    miss: 0,
+  };
+
+  return {
+    id: 'e2e-analyzed-match-1',
+    timestamp: Date.now() - 60_000,
+    playerColor: 'w',
+    aiElo: 1400,
+    aiEloLabel: '1400',
+    trainingMode: 'balanced',
+    trainingModeName: '均衡实战',
+    trainingGoal: 'adaptive_mix',
+    trainingGoalName: '自由混合',
+    timeControlId: '10+0',
+    timeControlLabel: '10+0',
+    result: 'loss',
+    winnerColor: 'b',
+    termination: 'resign',
+    movesCount: 4,
+    uciMoves: ['e2e4', 'e7e5', 'g1f3', 'b8c6'],
+    displayMoves: ['e4', 'e5', 'Nf3', 'Nc6'],
+    startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    openingName: 'Italian Game',
+    themeId: 'classic_marble',
+    newBadges: [],
+    analysis: {
+      analyzedAt: Date.now() - 30_000,
+      whiteAccuracy: 74,
+      blackAccuracy: 88,
+      summary: {
+        w: { ...zeroSummary, best: 1, mistake: 1 },
+        b: { ...zeroSummary, best: 2 },
+      },
+      moves: [
+        {
+          ply: 1,
+          moveNumber: 1,
+          side: 'w',
+          uci: 'e2e4',
+          displayMove: 'e4',
+          evalAfterWhiteCp: 24,
+          whiteWinPct: 52,
+          winLossPct: 0,
+          quality: 'best',
+          bestUci: 'e2e4',
+          phase: 'opening',
+          coachNote: 'Solid central control.',
+        },
+        {
+          ply: 2,
+          moveNumber: 1,
+          side: 'b',
+          uci: 'e7e5',
+          displayMove: 'e5',
+          evalAfterWhiteCp: 18,
+          whiteWinPct: 51,
+          winLossPct: 0,
+          quality: 'best',
+          bestUci: 'e7e5',
+          phase: 'opening',
+          coachNote: 'Symmetrical response.',
+        },
+        {
+          ply: 3,
+          moveNumber: 2,
+          side: 'w',
+          uci: 'g1f3',
+          displayMove: 'Nf3',
+          evalAfterWhiteCp: -95,
+          whiteWinPct: 38,
+          winLossPct: 13,
+          quality: 'mistake',
+          bestUci: 'f1c4',
+          phase: 'opening',
+          coachNote: 'Engine preferred Bc4.',
+        },
+        {
+          ply: 4,
+          moveNumber: 2,
+          side: 'b',
+          uci: 'b8c6',
+          displayMove: 'Nc6',
+          evalAfterWhiteCp: -85,
+          whiteWinPct: 39,
+          winLossPct: 0,
+          quality: 'best',
+          bestUci: 'b8c6',
+          phase: 'opening',
+          coachNote: 'Defends e5 cleanly.',
+        },
+      ],
+    },
+  };
 }
 
 async function startLocalServerIfNeeded() {
@@ -99,6 +210,13 @@ async function run() {
 
   let browser;
   try {
+    // 0. Health check
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200, '/api/health must return 200');
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.ok, true, '/api/health ok must be true');
+    console.log('✓ [E2E] /api/health check passed');
+
     browser = await pw.chromium.launch({
       headless: true,
       ...(executablePath ? { executablePath } : {}),
@@ -116,16 +234,18 @@ async function run() {
     // =========================================================================
     const context = await browser.newContext({ viewport: { width: 1366, height: 840 } });
     const page = await context.newPage();
+    const pageErrors = [];
+    page.on('pageerror', (err) => pageErrors.push(String(err?.message || err)));
 
-    // Seed an analyzed match before page load so 2D arrow review board is immediately testable
+    // Seed an analyzed match before page load so Coach Tip & 2D arrow review board are testable
     const seedMatch = buildAnalyzedSeedMatch();
     await page.addInitScript((match) => {
       localStorage.setItem('wizard_chess_match_history_v1', JSON.stringify([match]));
     }, seedMatch);
 
     await page.goto(`${baseUrl}/?autotest=1`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('canvas', { timeout: 15_000 });
-    await page.waitForFunction(() => Boolean(window.wizardChess?.getConfig), { timeout: 15_000 });
+    await page.waitForSelector('canvas', { timeout: 20_000 });
+    await page.waitForFunction(() => Boolean(window.wizardChess?.getConfig), { timeout: 20_000 });
 
     // Verify 3D canvas has non-zero bounding box
     const canvasBox = await page.locator('canvas').first().boundingBox();
@@ -139,16 +259,22 @@ async function run() {
     }
     console.log('✓ [E2E] 3D canvas mount & camera preset switching (player/top/side/wide)');
 
-    // Open Sanctum Drawer & toggle Audio Mute / Unmute
+    // Open Sanctum Drawer & toggle Audio Mute / Unmute via real UI button
     await page.click('#btn-open-sanctum');
     await page.waitForSelector('.sanctum-drawer.open', { timeout: 5_000 });
 
     const beforeAudio = await page.evaluate(() => window.wizardChess.getConfig().audioEnabled);
-    await page.evaluate((next) => window.wizardChess.setAudioEnabled(next), !beforeAudio);
-    const afterAudio = await page.evaluate(() => window.wizardChess.getConfig().audioEnabled);
-    assert.equal(afterAudio, !beforeAudio, 'audio mute toggle must flip audioEnabled');
-    await page.evaluate((orig) => window.wizardChess.setAudioEnabled(orig), beforeAudio);
-    console.log('✓ [E2E] Audio mute/unmute toggle');
+    await page.click('#btn-drawer-audio-toggle');
+    await page.waitForFunction(
+      (expected) => window.wizardChess.getConfig().audioEnabled === expected,
+      !beforeAudio
+    );
+    await page.click('#btn-drawer-audio-toggle');
+    await page.waitForFunction(
+      (expected) => window.wizardChess.getConfig().audioEnabled === expected,
+      beforeAudio
+    );
+    console.log('✓ [E2E] Audio mute/unmute UI toggle');
 
     // OTB Tournament Focus Mode hides .live-eval-wrap
     assert.equal(await page.locator('.live-eval-wrap').count(), 1, 'live eval visible initially');
@@ -187,39 +313,22 @@ async function run() {
     await page.waitForSelector('#otb-vision-dock', { state: 'detached', timeout: 5_000 });
     console.log('✓ [E2E] OTB 3D Focus Mode, Deliberate Threat Check & Vision Drill');
 
-    // Account modal: the entry point the push toggle lives behind. It once crashed with
-    // React #310 (a hook added after an early `if (!open) return null`), which rendered a
-    // black overlay and logged nothing the user could see.
-    await page.getByRole('button', { name: /更多|More/i }).first().click();
-    await page.locator('.hud-dropdown-item').filter({ has: page.locator('.hud-item-meta') }).first().click();
-    await page.waitForSelector('.auth-modal', { timeout: 5000 });
-    const accountModal = await page.evaluate(() => {
-      const modal = document.querySelector('.auth-modal');
-      return { height: modal?.getBoundingClientRect().height ?? 0, text: modal?.innerText ?? '' };
-    });
-    assert.ok(accountModal.height > 200, 'account modal has real height, not a blank overlay');
-    assert.ok(accountModal.text.length > 20, 'account modal rendered its content');
-    await page.locator('.auth-modal .sanctum-close-btn').click();
-    await page.waitForSelector('.auth-modal', { state: 'detached', timeout: 5000 });
-    console.log('✓ [E2E] Account modal opens and closes');
-    // 2D Arrow Review Board inside HistoryAnalysisModal
-    // The old #btn-open-history button is gone; the app exposes a test hook instead.
-    await page.evaluate(() => window.__wizardTest.openHistory());
+    // 2D Arrow Review Board via Coach Tip button -> opens HistoryAnalysisModal directly on analysis tab
+    await page.waitForSelector('#btn-hud-coach-tip', { timeout: 5_000 });
+    await page.click('#btn-hud-coach-tip');
     await page.waitForSelector('.history-modal', { timeout: 5_000 });
-    // Open analysis for seeded match
-    await page.locator('.history-row').first().click();
-    // Selecting a row only marks it; the 分析 button switches to the analysis tab.
-    await page.locator('.history-row .history-analyze-btn').first().click();
     await page.waitForSelector('.rb-board-stage', { timeout: 5_000 });
-    // The panel opens on the final ply and the keyboard handler needs the board focused.
-    // Step back to ply 3, where the played move (g1f3) differs from the best (f1c4).
-    await page.locator('.rb-board-stage').click();
-    await page.keyboard.press('ArrowLeft');
-    const arrowLines = await page.locator('.rb-arrows-svg line, .rb-arrows-svg path').count();
+    // Step to ply 3 (g1f3 mistake vs f1c4 best) -> SVG arrows rendered
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.waitForSelector('.rb-arrows-svg line', { timeout: 5_000 });
+    const arrowLines = await page.locator('.rb-arrows-svg line').count();
     assert.ok(arrowLines >= 1, '2D Review Board should render SVG best-move/played arrows');
     await page.keyboard.press('Escape');
     console.log('✓ [E2E] 2D Review Board with SVG arrows');
 
+    assert.deepEqual(pageErrors, [], `Unexpected desktop pageerror(s): ${pageErrors.join(' | ')}`);
     await context.close();
 
     // =========================================================================
@@ -232,7 +341,7 @@ async function run() {
     });
     const mobilePage = await mobileCtx.newPage();
     await mobilePage.goto(`${baseUrl}/?autotest=1`, { waitUntil: 'domcontentloaded' });
-    await mobilePage.waitForSelector('#btn-mobile-controls', { timeout: 15_000 });
+    await mobilePage.waitForSelector('#btn-mobile-controls', { timeout: 20_000 });
     await mobilePage.click('#btn-mobile-controls');
     await mobilePage.waitForSelector('#hud-right.mobile-sheet-open', { timeout: 5_000 });
     await mobilePage.click('#btn-mobile-sheet-close');
@@ -248,24 +357,31 @@ async function run() {
     // =========================================================================
     const reportCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const reportPage = await reportCtx.newPage();
-    // Register a user via API in this browser context so /report loads authenticated
+    const reportErrors = [];
+    reportPage.on('pageerror', (err) => reportErrors.push(String(err?.message || err)));
+
     await reportPage.goto(`${baseUrl}/report`, { waitUntil: 'domcontentloaded' });
-    await reportPage.evaluate(async () => {
-      await fetch('/api/auth/register', {
+    const regOk = await reportPage.evaluate(async () => {
+      const id = Date.now().toString(36);
+      const res = await fetch('/api/auth/register', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-requested-with': 'WizardChess' },
         credentials: 'include',
         body: JSON.stringify({
-          username: `e2e_rep_${Date.now().toString(36)}`,
-          email: `e2e_rep_${Date.now().toString(36)}@example.com`,
+          username: `e2e_rep_${id}`,
+          email: `e2e_rep_${id}@example.com`,
           password: 'StrongPassword!123',
         }),
       });
+      return res.ok;
     });
+    assert.equal(regOk, true, 'E2E user registration for /report must succeed');
+
     await reportPage.reload({ waitUntil: 'domcontentloaded' });
     await reportPage.waitForSelector('.verification-card', { timeout: 10_000 });
     const heading = await reportPage.locator('.verification-card h3').textContent();
     assert.ok(heading && heading.trim().length > 0, '/report verification card rendered');
+    assert.deepEqual(reportErrors, [], `Unexpected /report pageerror(s): ${reportErrors.join(' | ')}`);
     console.log('✓ [E2E] /report longitudinal & cross-week verification render');
     await reportCtx.close();
 

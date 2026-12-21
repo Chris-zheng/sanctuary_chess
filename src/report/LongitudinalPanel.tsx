@@ -17,26 +17,47 @@ export interface LongitudinalDataDto {
 interface LongitudinalPanelProps {
   data: LongitudinalDataDto;
   selectedWeekStart: number | null;
+  locale: 'zh' | 'en';
+  onSelectWeek?: (weekStart: number) => void;
 }
 
-const AXIS_LABELS: Record<LongitudinalAxisId, { zh: string; short: string; desc: string }> = {
-  openingTransition: { zh: '开局衔接', short: '开局', desc: '开局谱胜率与前 12 回合失误控制' },
-  tacticalAlertness: { zh: '战术警觉', short: '战术', desc: '中局大失误密度、丢分幅度与错题复训' },
-  advantageConversion: { zh: '胜势转化', short: '转化', desc: '综合得分率、等级分净变化与黑白均衡度' },
-  timeDiscipline: { zh: '时间纪律', short: '用时', desc: '冲动走子占比 (<3s) 与读秒危局败率' },
-  endgameExecution: { zh: '残局兑现', short: '残局', desc: '长盘对局收官稳定性与残局漏着控制' },
+const AXIS_LABELS: Record<
+  LongitudinalAxisId,
+  { zh: string; en: string; descZh: string; descEn: string }
+> = {
+  openingTransition: {
+    zh: '开局衔接',
+    en: 'Opening Transition',
+    descZh: '开局谱胜率与前 12 回合失误控制',
+    descEn: 'Opening score rate and move 1–12 blunder control',
+  },
+  tacticalAlertness: {
+    zh: '战术警觉',
+    en: 'Tactical Alertness',
+    descZh: '中局大失误密度、丢分幅度与错题复训',
+    descEn: 'Middlegame blunder density, eval drop, and SRS drills',
+  },
+  advantageConversion: {
+    zh: '胜势转化',
+    en: 'Conversion',
+    descZh: '综合得分率、等级分净变化与黑白均衡度',
+    descEn: 'Score rate, rating delta, and White/Black balance',
+  },
+  timeDiscipline: {
+    zh: '时间纪律',
+    en: 'Time Discipline',
+    descZh: '冲动走子占比 (<3s) 与读秒危局败率',
+    descEn: 'Impulsive moves (<3s) and time-trouble loss rate',
+  },
+  endgameExecution: {
+    zh: '残局兑现',
+    en: 'Endgame Execution',
+    descZh: '长盘对局收官稳定性与残局漏着控制',
+    descEn: 'Long-game conversion stability and endgame accuracy',
+  },
 };
 
 type TrendMetric = 'overall' | LongitudinalAxisId;
-
-const TREND_OPTIONS: Array<{ id: TrendMetric; label: string }> = [
-  { id: 'overall', label: '综合' },
-  { id: 'openingTransition', label: '开局衔接' },
-  { id: 'tacticalAlertness', label: '战术警觉' },
-  { id: 'advantageConversion', label: '胜势转化' },
-  { id: 'timeDiscipline', label: '时间纪律' },
-  { id: 'endgameExecution', label: '残局兑现' },
-];
 
 function formatShortDate(ms: number): string {
   const d = new Date(ms);
@@ -78,8 +99,25 @@ function formatDelta(delta: number | null): { text: string; tone: 'up' | 'down' 
   return { text: '0', tone: 'flat' };
 }
 
-export default function LongitudinalPanel({ data, selectedWeekStart }: LongitudinalPanelProps) {
+export default function LongitudinalPanel({
+  data,
+  selectedWeekStart,
+  locale,
+  onSelectWeek,
+}: LongitudinalPanelProps) {
+  const isEn = locale === 'en';
   const [trendMetric, setTrendMetric] = useState<TrendMetric>('overall');
+
+  const trendOptions: Array<{ id: TrendMetric; label: string }> = useMemo(
+    () => [
+      { id: 'overall', label: isEn ? 'Overall' : '综合' },
+      ...LONGITUDINAL_AXIS_ORDER.map((id) => ({
+        id,
+        label: isEn ? AXIS_LABELS[id].en : AXIS_LABELS[id].zh,
+      })),
+    ],
+    [isEn]
+  );
 
   // Anchor radar comparison to selectedWeekStart if present in weeks, else latest week
   const { activePoint, prevPoint } = useMemo(() => {
@@ -112,7 +150,6 @@ export default function LongitudinalPanel({ data, selectedWeekStart }: Longitudi
     overallCurrent !== null && overallPrevious !== null ? overallCurrent - overallPrevious : null;
   const overallDeltaMeta = formatDelta(overallDelta);
 
-  // Trend series for chosen metric
   const trendPoints = useMemo(() => {
     return data.weeks.map((w) => ({
       weekStart: w.weekStart,
@@ -124,7 +161,6 @@ export default function LongitudinalPanel({ data, selectedWeekStart }: Longitudi
 
   const validTrendPoints = trendPoints.filter((p) => p.value !== null);
 
-  // SVG dimensions for radar & trend
   const radarSize = 264;
   const cx = radarSize / 2;
   const cy = radarSize / 2 + 4;
@@ -165,27 +201,43 @@ export default function LongitudinalPanel({ data, selectedWeekStart }: Longitudi
   }, [plottedDots]);
 
   const { verification } = data;
-  const verdictLabel =
-    verification.verdict === 'improved'
-      ? '已验证改善'
+  const verdictLabel = isEn
+    ? verification.verdict === 'improved'
+      ? 'Verified improvement'
       : verification.verdict === 'regressed'
-      ? '仍需强化'
+      ? 'Needs reinforcement'
       : verification.verdict === 'stable'
-      ? '持平观察'
-      : '待采集样本';
+      ? 'Holding steady'
+      : 'Collecting baseline'
+    : verification.verdict === 'improved'
+    ? '已验证改善'
+    : verification.verdict === 'regressed'
+    ? '仍需强化'
+    : verification.verdict === 'stable'
+    ? '持平观察'
+    : '待采集样本';
 
   return (
-    <section className="longitudinal-section" aria-label="五维纵向能力评估与跨周验证">
+    <section
+      className="longitudinal-section"
+      aria-label={isEn ? 'Longitudinal 5-axis competency and cross-week verification' : '五维纵向能力评估与跨周验证'}
+    >
       {data.weeks.length > 0 && activePoint && (
         <div className="report-card longitudinal-card">
           <div className="longitudinal-header">
             <div>
-              <p className="longitudinal-kicker">LONGITUDINAL COMPETENCY · 区别于单局准确度的长期能力体系</p>
-              <h2>五维能力雷达与周环比趋势</h2>
+              <p className="longitudinal-kicker">
+                {isEn
+                  ? 'Longitudinal Competency · Beyond single-game accuracy'
+                  : '长期能力档案 · 区别于单局准确度的五维能力体系'}
+              </p>
+              <h2>{isEn ? '5-Axis Competency Radar & Weekly Trend' : '五维能力雷达与周环比趋势'}</h2>
             </div>
             <div className="longitudinal-overall">
               <span className="longitudinal-overall-label">
-                {formatShortDate(activePoint.weekStart)} 周综合指数
+                {isEn
+                  ? `Week of ${formatShortDate(activePoint.weekStart)} Index`
+                  : `${formatShortDate(activePoint.weekStart)} 周综合指数`}
               </span>
               <div className="longitudinal-overall-value">
                 <strong>{overallCurrent ?? '—'}</strong>
@@ -204,7 +256,7 @@ export default function LongitudinalPanel({ data, selectedWeekStart }: Longitudi
                   viewBox={`0 0 ${radarSize} ${radarSize}`}
                   className="longitudinal-radar-svg"
                   role="img"
-                  aria-label="五维能力雷达图"
+                  aria-label={isEn ? '5-axis competency radar chart' : '五维能力雷达图'}
                 >
                   {[25, 50, 75, 100].map((level) => {
                     const ring = LONGITUDINAL_AXIS_ORDER.map((_, idx) => {
@@ -247,7 +299,7 @@ export default function LongitudinalPanel({ data, selectedWeekStart }: Longitudi
                           textAnchor={anchor}
                           className="radar-axis-label"
                         >
-                          {AXIS_LABELS[axis].zh}
+                          {isEn ? AXIS_LABELS[axis].en : AXIS_LABELS[axis].zh}
                         </text>
                       </g>
                     );
@@ -291,12 +343,16 @@ export default function LongitudinalPanel({ data, selectedWeekStart }: Longitudi
                 <div className="radar-legend">
                   <span className="radar-legend-item">
                     <i className="legend-swatch current" />
-                    所选周 ({formatShortDate(activePoint.weekStart)})
+                    {isEn
+                      ? `Selected (${formatShortDate(activePoint.weekStart)})`
+                      : `所选周 (${formatShortDate(activePoint.weekStart)})`}
                   </span>
                   {prevPoint && (
                     <span className="radar-legend-item">
                       <i className="legend-swatch prev" />
-                      上一周 ({formatShortDate(prevPoint.weekStart)})
+                      {isEn
+                        ? `Previous (${formatShortDate(prevPoint.weekStart)})`
+                        : `上一周 (${formatShortDate(prevPoint.weekStart)})`}
                     </span>
                   )}
                 </div>
@@ -306,15 +362,16 @@ export default function LongitudinalPanel({ data, selectedWeekStart }: Longitudi
                 {activeAxes.map((axis) => {
                   const meta = AXIS_LABELS[axis.id];
                   const d = formatDelta(axis.delta);
+                  const desc = isEn ? meta.descEn : meta.descZh;
                   return (
-                    <div key={axis.id} className="longitudinal-axis-row" title={meta.desc}>
+                    <div key={axis.id} className="longitudinal-axis-row" title={desc}>
                       <div className="longitudinal-axis-name">
-                        <strong>{meta.zh}</strong>
-                        <span>{meta.desc}</span>
+                        <strong>{isEn ? meta.en : meta.zh}</strong>
+                        <span>{desc}</span>
                       </div>
                       <div className="longitudinal-axis-metrics">
                         <span className="longitudinal-axis-score">
-                          {axis.current !== null ? axis.current : '待采集'}
+                          {axis.current !== null ? axis.current : isEn ? 'N/A' : '待采集'}
                         </span>
                         <span className={`longitudinal-delta ${d.tone}`}>{d.text}</span>
                       </div>
@@ -327,9 +384,17 @@ export default function LongitudinalPanel({ data, selectedWeekStart }: Longitudi
             {/* Right: Multi-Week Trend Curve */}
             <div className="longitudinal-trend-col">
               <div className="longitudinal-trend-head">
-                <h3>周环比趋势曲线（近 {data.weeks.length} 周）</h3>
-                <div className="longitudinal-metric-tabs" role="tablist" aria-label="选择趋势维度">
-                  {TREND_OPTIONS.map((opt) => (
+                <h3>
+                  {isEn
+                    ? `Week-over-Week Trend (${data.weeks.length} wks)`
+                    : `周环比趋势曲线（近 ${data.weeks.length} 周）`}
+                </h3>
+                <div
+                  className="longitudinal-metric-tabs"
+                  role="tablist"
+                  aria-label={isEn ? 'Select trend axis' : '选择趋势维度'}
+                >
+                  {trendOptions.map((opt) => (
                     <button
                       key={opt.id}
                       type="button"
@@ -346,13 +411,17 @@ export default function LongitudinalPanel({ data, selectedWeekStart }: Longitudi
 
               <div className="longitudinal-trend-wrap">
                 {validTrendPoints.length === 0 ? (
-                  <p className="report-muted">该维度暂无足够周样本，同步更多带时钟标签或错题记录的对局后自动绘出。</p>
+                  <p className="report-muted">
+                    {isEn
+                      ? 'Not enough weekly samples for this dimension yet. Sync games with clock tags or blunder vault reviews to plot the curve.'
+                      : '该维度暂无足够周样本，同步更多带时钟标签或错题记录的对局后自动绘出。'}
+                  </p>
                 ) : (
                   <svg
                     viewBox={`0 0 ${trendW} ${trendH}`}
                     className="longitudinal-trend-svg"
                     role="img"
-                    aria-label="多周能力变化趋势折线图"
+                    aria-label={isEn ? 'Multi-week competency trend chart' : '多周能力变化趋势折线图'}
                   >
                     {[20, 40, 60, 80, 100].map((tick) => {
                       const y = padT + plotH - (tick / 100) * plotH;
@@ -389,47 +458,82 @@ export default function LongitudinalPanel({ data, selectedWeekStart }: Longitudi
                       />
                     ))}
 
-                    {plottedDots.map((dot) => (
-                      <g key={dot.weekStart}>
-                        <text
-                          x={dot.x}
-                          y={trendH - 8}
-                          textAnchor="middle"
-                          className={`trend-x-label${dot.isSelected ? ' active' : ''}`}
+                    {plottedDots.map((dot) => {
+                      const clickable = Boolean(onSelectWeek);
+                      return (
+                        <g
+                          key={dot.weekStart}
+                          className={clickable ? 'trend-dot-group clickable' : 'trend-dot-group'}
+                          role={clickable ? 'button' : undefined}
+                          tabIndex={clickable ? 0 : undefined}
+                          aria-label={
+                            clickable
+                              ? isEn
+                                ? `Inspect week of ${dot.label}: score ${dot.value ?? 'N/A'}`
+                                : `查看 ${dot.label} 周报告：${dot.value ?? '待采集'} 分`
+                              : undefined
+                          }
+                          onClick={() => onSelectWeek?.(dot.weekStart)}
+                          onKeyDown={(e) => {
+                            if (clickable && (e.key === 'Enter' || e.key === ' ')) {
+                              e.preventDefault();
+                              onSelectWeek?.(dot.weekStart);
+                            }
+                          }}
                         >
-                          {dot.label}
-                        </text>
-                        {dot.y !== null && (
-                          <>
-                            <circle
-                              cx={dot.x}
-                              cy={dot.y}
-                              r={dot.isSelected ? 5 : 3.5}
-                              fill={dot.isSelected ? '#f4de94' : '#c9a63e'}
-                              stroke="#13161e"
-                              strokeWidth="1.5"
-                            >
-                              <title>{`${dot.label}: ${dot.value} 分`}</title>
-                            </circle>
-                            {(dot.isSelected || plottedDots.length <= 6) && (
-                              <text
-                                x={dot.x}
-                                y={dot.y - 9}
-                                textAnchor="middle"
-                                className="trend-point-val"
+                          <text
+                            x={dot.x}
+                            y={trendH - 8}
+                            textAnchor="middle"
+                            className={`trend-x-label${dot.isSelected ? ' active' : ''}`}
+                          >
+                            {dot.label}
+                          </text>
+                          {dot.y !== null && (
+                            <>
+                              <circle
+                                cx={dot.x}
+                                cy={dot.y}
+                                r={11}
+                                fill="transparent"
+                              />
+                              <circle
+                                cx={dot.x}
+                                cy={dot.y}
+                                r={dot.isSelected ? 5.2 : 3.6}
+                                fill={dot.isSelected ? '#f4de94' : '#c9a63e'}
+                                stroke="#13161e"
+                                strokeWidth="1.5"
+                                className="trend-dot-circle"
                               >
-                                {dot.value}
-                              </text>
-                            )}
-                          </>
-                        )}
-                      </g>
-                    ))}
+                                <title>
+                                  {isEn
+                                    ? `${dot.label}: ${dot.value} pts (click to open week)`
+                                    : `${dot.label}: ${dot.value} 分（点击切换该周）`}
+                                </title>
+                              </circle>
+                              {(dot.isSelected || plottedDots.length <= 6) && (
+                                <text
+                                  x={dot.x}
+                                  y={dot.y - 9}
+                                  textAnchor="middle"
+                                  className="trend-point-val"
+                                >
+                                  {dot.value}
+                                </text>
+                              )}
+                            </>
+                          )}
+                        </g>
+                      );
+                    })}
                   </svg>
                 )}
               </div>
               <p className="longitudinal-footnote">
-                评分仅来源于已同步对局、时钟纪律与错题复训记录；无样本维度严格显示“待采集”，不伪造基线分。
+                {isEn
+                  ? 'Scores are derived solely from synced games, clock discipline, and SRS reviews. Click any week point to jump to its report.'
+                  : '评分仅来源于已同步对局、时钟纪律与错题复训记录；点击趋势节点可直接切换对应周报。'}
               </p>
             </div>
           </div>
@@ -440,20 +544,30 @@ export default function LongitudinalPanel({ data, selectedWeekStart }: Longitudi
       <div className="report-card verification-card">
         <div className="verification-head">
           <div>
-            <p className="longitudinal-kicker">CROSS-WEEK PROOF · 从“练过”到“学会”的实战闭环验证</p>
-            <h3>{verification.headlineZh}</h3>
+            <p className="longitudinal-kicker">
+              {isEn
+                ? 'Cross-Week Proof · From practiced to mastered in real games'
+                : '跨周闭环验证 · 从“练过”到“学会”的实战复发率追踪'}
+            </p>
+            <h3>{isEn ? verification.headlineEn : verification.headlineZh}</h3>
           </div>
           <span className={`verification-status ${verification.verdict}`}>{verdictLabel}</span>
         </div>
 
-        <p className="verification-detail">{verification.detailZh}</p>
+        <p className="verification-detail">
+          {isEn ? verification.detailEn : verification.detailZh}
+        </p>
 
         {verification.baselineRecurrenceRate !== null &&
           verification.recentRecurrenceRate !== null && (
             <div className="verification-bars">
               <div className="verification-bar-row">
                 <div className="verification-bar-meta">
-                  <span>前期基线复发率（约两周前 · {verification.baselineGamesCount} 盘）</span>
+                  <span>
+                    {isEn
+                      ? `Baseline recurrence (~2 wks ago · ${verification.baselineGamesCount} games)`
+                      : `前期基线复发率（约两周前 · ${verification.baselineGamesCount} 盘）`}
+                  </span>
                   <strong>
                     {Math.round(verification.baselineRecurrenceRate * 100)}%（
                     {verification.baselineMistakeCount}/{verification.baselineGamesCount}）
@@ -462,14 +576,20 @@ export default function LongitudinalPanel({ data, selectedWeekStart }: Longitudi
                 <div className="verification-bar-track">
                   <div
                     className="verification-bar-fill baseline"
-                    style={{ width: `${Math.max(4, Math.round(verification.baselineRecurrenceRate * 100))}%` }}
+                    style={{
+                      width: `${Math.max(4, Math.round(verification.baselineRecurrenceRate * 100))}%`,
+                    }}
                   />
                 </div>
               </div>
 
               <div className="verification-bar-row">
                 <div className="verification-bar-meta">
-                  <span>最近实战复发率（近 {verification.recentGamesCount} 盘 Chess.com / Lichess）</span>
+                  <span>
+                    {isEn
+                      ? `Recent recurrence (last ${verification.recentGamesCount} Chess.com / Lichess games)`
+                      : `最近实战复发率（近 ${verification.recentGamesCount} 盘 Chess.com / Lichess）`}
+                  </span>
                   <strong>
                     {Math.round(verification.recentRecurrenceRate * 100)}%（
                     {verification.recentMistakeCount}/{verification.recentGamesCount}）
@@ -478,22 +598,26 @@ export default function LongitudinalPanel({ data, selectedWeekStart }: Longitudi
                 <div className="verification-bar-track">
                   <div
                     className={`verification-bar-fill recent ${verification.verdict}`}
-                    style={{ width: `${Math.max(4, Math.round(verification.recentRecurrenceRate * 100))}%` }}
+                    style={{
+                      width: `${Math.max(4, Math.round(verification.recentRecurrenceRate * 100))}%`,
+                    }}
                   />
                 </div>
               </div>
             </div>
           )}
 
-        <div className="verification-actions">
+        <div className="verification-actions no-print">
           <a className="report-plan-launch" href={verification.recommendedLaunchUrl}>
-            去 3D 专项巩固 →
+            {isEn ? 'Reinforce in 3D →' : '去 3D 专项巩固 →'}
           </a>
           <a
             className="report-plan-launch"
             href="/?launch=vision&title=OTB%203D%20盲区视觉小练习"
           >
-            启动 OTB 3D 视觉练习（马步 / 长斜线） →
+            {isEn
+              ? 'Start OTB 3D Vision Drill (Knights / Diagonals) →'
+              : '启动 OTB 3D 视觉练习（马步 / 长斜线） →'}
           </a>
         </div>
       </div>

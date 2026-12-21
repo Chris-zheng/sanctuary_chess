@@ -50,7 +50,7 @@ database_id = "8f2c1e40-..."
 npm run worker:d1:migrate
 ```
 
-预期：逐条 `executed successfully`（共 13 张表 + 索引）。
+预期：逐条 `executed successfully`（共 14 张表 + 索引）。
 
 校验表是否建全：
 
@@ -58,21 +58,26 @@ npm run worker:d1:migrate
 npm run worker:d1:query -- "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
 ```
 
-应包含这 13 张表：
+应包含这 14 张表：
 
 ```
-coach_reports  external_games  match_records  password_reset_tokens  rate_limit_counters
-schema_migrations  sessions  unlocked_badges  user_preferences  users
-weekly_plan_items  weekly_reports  weekly_runs
+coach_reports  external_games  match_records  mistake_cards  password_reset_tokens
+rate_limit_counters  schema_migrations  sessions  unlocked_badges  user_preferences
+users  weekly_plan_items  weekly_reports  weekly_runs
 ```
 
 > schema 用的是 `CREATE TABLE IF NOT EXISTS`，**不会给已有表加列**。改动已有表（`ALTER TABLE`
 > 在 SQLite 没有 `IF NOT EXISTS`）必须写成 `cloudflare/migrations/NNNN_xxx.sql`，然后用：
 >
 > ```bash
-> npm run worker:d1:migrate:delta        # 只跑没跑过的迁移，并记录到 schema_migrations
-> npm run worker:d1:migrate:delta -- --local    # 本地库
+> npm run worker:d1:migrate:delta -- --dry-run   # 预览待执行的增量迁移
+> npm run worker:d1:migrate:delta                # 仅跑没跑过的迁移，并记录到 schema_migrations
+> npm run worker:d1:migrate:delta -- --local     # 本地库
 > ```
+>
+> 已有线上库升级时，先跑 `npm run worker:d1:migrate`（补齐 `mistake_cards` 等新表），再跑
+> `npm run worker:d1:migrate:delta`（补齐 `users.lichess_username`、`user_preferences.weekly_email_enabled` 等新增列）。新库重复执行
+> `migrate:delta` 会自动识别已有列并记录基线，不会报错。
 >
 > 规则见 `cloudflare/migrations/README.md`：一个文件一处改动、发布后不再修改、按文件名顺序执行一次。
 
@@ -116,18 +121,19 @@ npm run worker:secret:list
 
 > 没有 Key 时接口不会崩：生成接口返回 `503 LLM_NOT_CONFIGURED`，cron 只导入、不生成。
 
-### 3.1 找回密码邮件（可选，但少了它就没有找回功能）
-找回密码通过 Resend 发送（`shared/email.ts` 里只有一次 HTTP 调用，换供应商改这里即可）：
+### 3.1 找回密码与周报邮件（可选）
+找回密码与每周自动推送的教练周报摘要（`POST /api/user/weekly/email` 与周日 cron）都通过 Resend 发送（`shared/email.ts` 里只有一次 HTTP 调用，换供应商改这里即可）。无活跃对局且无待复习错题的"安静周"会自动跳过发信：
 
 ```bash
 # 1) 在 resend.com 建 API Key，并在那边验证发信域名（需要 DNS 的 SPF/DKIM 记录）
-# 2) 写入两个变量：key 是 secret，发件地址是非敏感配置
+# 2) 写入变量：key 是 secret，发件地址和站点域名是非敏感配置
 npm run worker:secret:email-key        # 粘贴 Resend API Key
 ```
 
 ```toml
 # wrangler.toml [vars]
 EMAIL_FROM = "noreply@survivalos.app"
+PUBLIC_ORIGIN = "https://chess.survivalos.app"
 ```
 
 校验：
@@ -198,9 +204,11 @@ custom_domain = true
 BASE=https://chess.survivalos.app
 ```
 
-**5.1 接口活着**
+**5.1 接口与数据库健康检查**
 
 ```bash
+curl -s "$BASE/api/health"
+# {"ok":true,"provider":"cloudflare_d1","db":"ok","llmConfigured":true,"emailConfigured":true,"schemaVersion":"0002_add_weekly_email_enabled",...}
 curl -s "$BASE/api/auth/me"
 # {"authenticated":false,"provider":"cloudflare_d1","user":null}
 ```
@@ -239,9 +247,12 @@ curl -s -b cookies.txt -X POST -H 'x-requested-with: WizardChess' -d '{}' \
 curl -s -b cookies.txt -X POST -H 'content-type: application/json' -H 'x-requested-with: WizardChess' \
   -d '{}' "$BASE/api/user/weekly/generate" | head -c 300
 # {"ok":true,"weekStart":...,"reportId":"...","model":"...","report":{...}}
+
+curl -s -b cookies.txt "$BASE/api/user/weekly/longitudinal" | head -c 300
+# {"weeks":[...],"summary":{...},"verification":{...}}
 ```
 
-浏览器打开 `$BASE/report`：应显示本次生成的报告、历史侧栏与训练计划。
+浏览器打开 `$BASE/report`：应显示五维能力雷达、趋势曲线、跨周习惯验证卡、本次生成的报告与训练计划。
 
 **5.6 限流生效**
 
@@ -282,7 +293,7 @@ cron 是每周一次，等一周不现实。用临时高频 cron 验证一次线
    ```
    [weekly-ingest] user=... fetched=... inserted=...
    [weekly-cron] generated user=... week=...
-   [weekly-cron] summary {"users":1,"ingested":1,"generated":1,"skipped":0,"failed":0,"generationEnabled":true}
+   [weekly-cron] summary {"users":1,"ingested":1,"generated":1,"skipped":0,"failed":0,"emailed":1,"emailSkipped":0,"generationEnabled":true}
    ```
 
 5. **改回** `crons = ["0 18 * * SUN"]`，再 `npm run worker:deploy`。
@@ -351,15 +362,16 @@ npx wrangler d1 time-travel info wizard-chess-db
 ---
 
 ## 10. 上线检查清单
-- [ ] `npm run lint && npm test && npm run build` 全绿
+- [ ] `npm run lint && npm test && npm run build && npm run worker:dry-run` 全绿
+- [ ] Playwright E2E 回归通过（CI `e2e (ubuntu-latest)` 或本地 `npm run test:e2e`）
 - [ ] `wrangler.toml` 的 `database_id` 已替换（不再是 `REPLACE_WITH_...`）
-- [ ] `npm run worker:d1:migrate` 成功，10 张表齐全
+- [ ] `npm run worker:d1:migrate` 与 `npm run worker:d1:migrate:delta` 成功，14 张表及 `users.lichess_username` 齐全
 - [ ] `LLM_API_KEY` 已写入（`npm run worker:secret:list` 可见）
 - [ ] `npm run worker:deploy` 成功
 - [ ] `chess.survivalos.app` 解析到 Cloudflare、证书有效（`curl -sI` 无证书错误）
-- [ ] 冒烟 6 项全部通过（含 429 限流）
+- [ ] 冒烟 6 项全部通过（含 `/api/health`、`/api/user/weekly/longitudinal` 与 429 限流）
 - [ ] 临时高频 cron 验证过线上执行，**并已改回每周**
-- [ ] 至少一个真实用户完成「绑定 chess.com → 同步 → 生成 → `/report` 可见」
+- [ ] 至少一个真实用户完成「绑定 Chess.com / Lichess → 同步 → 生成 → `/report` 五维雷达可见」
 - [ ] 记录了回滚命令和当前部署 id
 
 ---

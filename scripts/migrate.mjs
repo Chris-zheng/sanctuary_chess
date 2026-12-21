@@ -23,6 +23,7 @@ const WRANGLER = path.join(ROOT, 'node_modules', 'wrangler', 'bin', 'wrangler.js
 const args = process.argv.slice(2);
 const local = args.includes('--local');
 const baseline = args.includes('--baseline');
+const dryRun = args.includes('--dry-run');
 const target = local ? '--local' : '--remote';
 
 function wrangler(extra) {
@@ -69,6 +70,11 @@ if (pending.length === 0) {
   process.exit(0);
 }
 
+if (dryRun) {
+  console.log(`Pending migrations (${pending.length}): ${pending.join(', ')}`);
+  process.exit(0);
+}
+
 if (baseline) {
   for (const name of pending) {
     const version = name.replace(/\.sql$/, '');
@@ -81,19 +87,39 @@ if (baseline) {
 for (const name of pending) {
   const version = name.replace(/\.sql$/, '');
   const file = path.join(MIGRATIONS_DIR, name);
+  const sql = readFileSync(file, 'utf8');
   console.log(`applying ${version}...`);
   try {
-    // The SQL is passed as ONE argv element via `--command=...`. Passing it as a
-    // separate value breaks as soon as the file starts with a `--` comment: wrangler's
-    // argument parser reads that comment as unknown flags.
-    wrangler([`--command=${readFileSync(file, 'utf8')}`]);
+    // Pass the absolute file path via --file rather than --command: SQL files often
+    // start with `--` comments, which wrangler's CLI parser misreads as flags if passed
+    // as a bare `--command <sql>` argument.
+    wrangler(['--file', file]);
     wrangler([
       '--command',
       `INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('${version}', ${Date.now()})`,
     ]);
     console.log(`  done`);
   } catch (err) {
-    console.error(`  FAILED: ${String(err.stderr || err.message).split('\n')[0]}`);
+    const detail = [err.stdout, err.stderr, err.message]
+      .filter(Boolean)
+      .map((chunk) => String(chunk).trim())
+      .join('\n');
+    // Fresh databases initialized from schema.sql already include columns added by
+    // historical ALTER TABLE ADD COLUMN migrations; record as applied safely.
+    if (/duplicate column name/i.test(detail) && /^\s*(--.*\n|\s)*ALTER\s+TABLE\s+\S+\s+ADD\s+COLUMN\b/i.test(sql)) {
+      wrangler([
+        '--command',
+        `INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('${version}', ${Date.now()})`,
+      ]);
+      console.log(`  column already present (baseline recorded)`);
+      continue;
+    }
+    const summaryLine =
+      detail
+        .split('\n')
+        .map((line) => line.trim())
+        .find((line) => line && !/proxy environment variables detected/i.test(line)) ?? detail;
+    console.error(`  FAILED: ${summaryLine}`);
     console.error('  later migrations were not applied.');
     process.exit(1);
   }

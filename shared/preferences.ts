@@ -15,6 +15,7 @@ export interface PreferenceRow {
   timezone?: string | null;
   locale?: string | null;
   weekly_report_enabled?: number | string | null;
+  weekly_email_enabled?: number | string | null;
   training_days_per_week?: number | string | null;
 }
 
@@ -22,6 +23,7 @@ export interface UserPreferences {
   timezone: string;
   locale: PreferenceLocale;
   weeklyReportEnabled: boolean;
+  weeklyEmailEnabled: boolean;
   trainingDaysPerWeek: number;
 }
 
@@ -34,6 +36,7 @@ export const PREFERENCE_ERRORS = {
   timezone: 'INVALID_TIMEZONE',
   locale: 'INVALID_LOCALE',
   weeklyFlag: 'INVALID_WEEKLY_FLAG',
+  weeklyEmailFlag: 'INVALID_WEEKLY_EMAIL_FLAG',
   trainingDays: 'INVALID_TRAINING_DAYS',
 } as const;
 
@@ -71,6 +74,10 @@ export function normalizePreferences(row?: PreferenceRow | null): UserPreference
       row?.weekly_report_enabled === undefined || row?.weekly_report_enabled === null
         ? true
         : Number(row.weekly_report_enabled) !== 0,
+    weeklyEmailEnabled:
+      row?.weekly_email_enabled === undefined || row?.weekly_email_enabled === null
+        ? true
+        : Number(row.weekly_email_enabled) !== 0,
     trainingDaysPerWeek:
       row?.training_days_per_week === undefined || row?.training_days_per_week === null
         ? DEFAULT_TRAINING_DAYS
@@ -118,6 +125,13 @@ export function applyPreferencePatch(
     current.weeklyReportEnabled = patch.weeklyReportEnabled;
   }
 
+  if (patch.weeklyEmailEnabled !== undefined) {
+    if (typeof patch.weeklyEmailEnabled !== 'boolean') {
+      return { ok: false, error: PREFERENCE_ERRORS.weeklyEmailFlag };
+    }
+    current.weeklyEmailEnabled = patch.weeklyEmailEnabled;
+  }
+
   if (patch.trainingDaysPerWeek !== undefined) {
     const days = Number(patch.trainingDaysPerWeek);
     if (!Number.isInteger(days) || days < MIN_TRAINING_DAYS || days > MAX_TRAINING_DAYS) {
@@ -130,12 +144,13 @@ export function applyPreferencePatch(
 }
 
 export const UPSERT_PREFERENCES_SQL = `INSERT INTO user_preferences
-  (user_id, timezone, locale, weekly_report_enabled, training_days_per_week, updated_at)
-  VALUES (?, ?, ?, ?, ?, ?)
+  (user_id, timezone, locale, weekly_report_enabled, weekly_email_enabled, training_days_per_week, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(user_id) DO UPDATE SET
     timezone = excluded.timezone,
     locale = excluded.locale,
     weekly_report_enabled = excluded.weekly_report_enabled,
+    weekly_email_enabled = excluded.weekly_email_enabled,
     training_days_per_week = excluded.training_days_per_week,
     updated_at = excluded.updated_at`;
 
@@ -149,6 +164,7 @@ export function preferenceParams(
     prefs.timezone,
     prefs.locale,
     prefs.weeklyReportEnabled ? 1 : 0,
+    prefs.weeklyEmailEnabled ? 1 : 0,
     prefs.trainingDaysPerWeek,
     updatedAt,
   ];

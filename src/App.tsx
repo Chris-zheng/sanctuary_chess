@@ -7,7 +7,14 @@ import { HistoryAnalysisModal, type HistoryModalTab } from './components/History
 import { BoardMinimap, type BoardMinimapState } from './components/BoardMinimap';
 import { AuthAccountModal } from './components/AuthAccountModal';
 import { OtbVisionOverlay } from './components/OtbVisionOverlay';
+import {
+  SparringCoachOverlay,
+  type SparringPromptState,
+} from './components/SparringCoachOverlay';
+import { OpeningTrainerModal } from './components/OpeningTrainerModal';
+import { MasterTheaterOverlay } from './components/MasterTheaterOverlay';
 import type { VisionDrillCategory } from '../shared/otbVisionDrill';
+import type { SparringStrictness } from '../shared/sparringCoach';
 import {
   type TrainingScheduleDay,
   clearChessComSessionCache,
@@ -96,6 +103,7 @@ interface WizardChessApi {
     timeControlId?: string;
     pieceSetId?: PieceSetId;
     themeId?: string;
+    sparringMode?: boolean;
   }) => void;
   resignCurrentMatch?: () => void;
   abandonToHome?: () => void;
@@ -118,6 +126,26 @@ interface WizardChessApi {
   nextOtbVisionChallenge?: () => unknown;
   revealOtbVisionTargets?: () => boolean;
   stopOtbVisionDrill?: () => boolean;
+  setSparringMode?: (enabled: boolean) => boolean;
+  setSparringStrictness?: (level: SparringStrictness) => SparringStrictness;
+  sparringRetryMove?: () => boolean;
+  sparringRevealBest?: () => boolean;
+  sparringAcceptBest?: () => boolean;
+  sparringKeepMove?: () => boolean;
+  sparringMarkSavedToVault?: () => boolean;
+  startOpeningCourse?: (courseId: string, opts?: { blindMode?: boolean }) => boolean;
+  stopOpeningCourse?: () => boolean;
+  revealOpeningHint?: () => boolean;
+  toggleOpeningBlindMode?: (force?: boolean) => boolean;
+  continueOpeningIntoSparring?: () => boolean;
+  setBroadcastPosition?: (opts: {
+    fen: string;
+    lastMoveUci?: string | null;
+    previewArrowUci?: string | null;
+    orientation?: 'w' | 'b';
+  }) => boolean;
+  exitBroadcastMode?: (returnToHome?: boolean) => boolean;
+  continueBroadcastIntoSparring?: (fen: string, side?: 'w' | 'b' | null) => boolean;
   resetCameraView?: () => void;
   setPieceBadgeMode?: (mode: PieceBadgeMode) => void;
   setPieceBadgesEnabled?: (enabled: boolean) => void;
@@ -166,6 +194,16 @@ const DEFAULT_CONFIG: EngineConfigState = {
   deliberateCandidate: null,
   deliberateStats: { reviewed: 0, reconsidered: 0, threatsSpotted: 0 },
   visionDrill: { active: false },
+  sparring: {
+    enabled: false,
+    strictness: 'gentle',
+    checking: false,
+    prompt: null,
+    retrying: false,
+    praise: null,
+    stats: { prompts: 0, selfCorrected: 0, acceptedBest: 0, savedMistakes: 0 },
+  },
+  openingCourse: { active: false },
   aiThinking: false,
   activePieceSetId: getStoredPieceSetId(),
   activeThemeId: 'classic_marble',
@@ -281,6 +319,8 @@ export default function App() {
   const [mistakeCards, setMistakeCards] = useState<MistakeCard[]>(() => loadMistakeVault());
   const [account, setAccount] = useState<CloudAccountState>(() => getCloudAccountState());
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [openingModalOpen, setOpeningModalOpen] = useState(false);
+  const [masterTheaterOpen, setMasterTheaterOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [historySelectedId, setHistorySelectedId] = useState<string | null>(null);
   const [historyAutoAnalyze, setHistoryAutoAnalyze] = useState(false);
@@ -721,6 +761,7 @@ export default function App() {
         setMobileSheetOpen(false);
         setDrawerOpen(false);
         setHistoryModalOpen(false);
+        setOpeningModalOpen(false);
         setAuthModalOpen(false);
         setExitModalOpen(false);
         setOpenMenu(null);
@@ -866,6 +907,42 @@ export default function App() {
     api.loadFenPosition?.(fen, playerColor, null);
   };
 
+  const handleSaveSparringMistake = useCallback(
+    (prompt: SparringPromptState) => {
+      const playerColor: 'w' | 'b' = config.playerColor === 'b' ? 'b' : 'w';
+      const phase = prompt.ply <= 14 ? 'opening' : prompt.ply >= 50 ? 'endgame' : 'middlegame';
+      const noteText = isEn
+        ? prompt.decision.stage2ExplanationEn
+        : prompt.decision.stage2ExplanationZh;
+      void addMistakeCards([
+        {
+          source: 'site',
+          sourceGameId: `sparring-${Date.now()}`,
+          ply: Math.max(1, prompt.ply),
+          fen: prompt.fenBefore,
+          playerColor,
+          playedUci: prompt.decision.playedUci,
+          bestUci: prompt.decision.bestUci,
+          playedSan: prompt.decision.playedSan,
+          bestSan: prompt.decision.bestSan,
+          evalBeforeCp: prompt.decision.evalBeforeCp,
+          evalAfterCp: prompt.decision.evalAfterCp,
+          winLossPct: prompt.decision.winLossPct,
+          phase,
+          openingName: config.detectedOpening || '',
+          aiElo: config.aiElo,
+          note: noteText,
+        },
+      ])
+        .then((res) => {
+          setMistakeCards(res.cards);
+          getEngineApi()?.sparringMarkSavedToVault?.();
+        })
+        .catch(() => {});
+    },
+    [config.playerColor, config.detectedOpening, config.aiElo, isEn]
+  );
+
   const handleLaunchSkillPrescription = (prescription: SkillPrescription) => {
     const api = getEngineApi();
     setHistoryModalOpen(false);
@@ -887,7 +964,7 @@ export default function App() {
     }
   };
 
-  const handleCompleteWeeklyMission = async () => {
+  const handleCompleteWeeklyMission = useCallback(async () => {
     if (!weeklyMission || weeklyMission.completed || weeklyMission.saving) return;
     if (!weeklyMission.planItemId || !account.authenticated) {
       setWeeklyMission((prev) => (prev ? { ...prev, completed: true } : null));
@@ -900,7 +977,24 @@ export default function App() {
     } catch {
       setWeeklyMission((prev) => (prev ? { ...prev, saving: false } : null));
     }
-  };
+  }, [weeklyMission, account.authenticated]);
+
+  // Phase 3 closed-loop feedback: automatically check off a launched weekly plan item
+  // when the player finishes the launched match/drill or clears 3 OTB vision challenges.
+  useEffect(() => {
+    if (!weeklyMission || weeklyMission.completed || weeklyMission.saving) return;
+    const visionCleared = (config.visionDrill?.solvedCount ?? 0) >= 3;
+    const matchFinished = Boolean(config.gameOver && config.moveCount >= 6);
+    if (visionCleared || matchFinished) {
+      void handleCompleteWeeklyMission();
+    }
+  }, [
+    weeklyMission,
+    config.visionDrill?.solvedCount,
+    config.gameOver,
+    config.moveCount,
+    handleCompleteWeeklyMission,
+  ]);
 
   const handleRequestHomeOrResign = () => {
     setMobileSheetOpen(false);
@@ -928,7 +1022,7 @@ export default function App() {
     .map((id) => TROPHY_BADGES.find((b) => b.id === id))
     .filter(Boolean);
 
-  const hideInGameHud = config.inHomeScreen || config.viewingTrophyWall;
+  const hideInGameHud = config.inHomeScreen || config.viewingTrophyWall || masterTheaterOpen;
 
   const localizedModeBadge = (() => {
     const modeName = isEn
@@ -1063,7 +1157,7 @@ export default function App() {
       <div id="canvas-container"></div>
 
       {/* Home Screen Overlay over Live 3D Cathedral */}
-      {config.inHomeScreen && (
+      {config.inHomeScreen && !masterTheaterOpen && (
         <HomeOverlay
           config={config}
           locale={locale}
@@ -1083,6 +1177,11 @@ export default function App() {
           onOpenHistory={() => openHistoryModal(null, false, 'history')}
           onOpenMistakes={() => openHistoryModal(null, false, 'mistakes')}
           onOpenChessComCoach={() => openHistoryModal(null, false, 'chesscom')}
+          onOpenOpeningTrainer={() => setOpeningModalOpen(true)}
+          onOpenMasterTheater={() => {
+            setWallCameFromHome(true);
+            setMasterTheaterOpen(true);
+          }}
           onEnterTrophyWall={() => {
             setWallCameFromHome(true);
             getEngineApi()?.enterTrophyWallView?.();
@@ -1560,6 +1659,43 @@ export default function App() {
                   <button
                     type="button"
                     role="menuitem"
+                    className={`hud-dropdown-item ${config.sparring?.enabled ? 'active' : ''}`}
+                    onClick={() => {
+                      getEngineApi()?.setSparringMode?.(!config.sparring?.enabled);
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <span>{t.sparringModeLabel}</span>
+                    {config.sparring?.enabled && <span className="hud-check">✓</span>}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="hud-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      setOpeningModalOpen(true);
+                    }}
+                  >
+                    <span>{t.openingCourseTitle}</span>
+                    <span className="hud-item-meta">14</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="hud-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      setWallCameFromHome(false);
+                      setMasterTheaterOpen(true);
+                    }}
+                  >
+                    <span>{t.masterTheaterTitle}</span>
+                    <span className="hud-item-meta">LIVE</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
                     className="hud-dropdown-item"
                     onClick={() => {
                       setOpenMenu(null);
@@ -1709,6 +1845,37 @@ export default function App() {
           </button>
           <button
             type="button"
+            className={`hud-btn mobile-only-sheet-btn ${config.sparring?.enabled ? 'active' : ''}`}
+            onClick={() => {
+              getEngineApi()?.setSparringMode?.(!config.sparring?.enabled);
+              setMobileSheetOpen(false);
+            }}
+          >
+            {t.sparringModeLabel}
+          </button>
+          <button
+            type="button"
+            className="hud-btn mobile-only-sheet-btn"
+            onClick={() => {
+              setMobileSheetOpen(false);
+              setOpeningModalOpen(true);
+            }}
+          >
+            {t.openingCourseTitle}
+          </button>
+          <button
+            type="button"
+            className="hud-btn mobile-only-sheet-btn"
+            onClick={() => {
+              setMobileSheetOpen(false);
+              setWallCameFromHome(false);
+              setMasterTheaterOpen(true);
+            }}
+          >
+            {t.masterTheaterTitle}
+          </button>
+          <button
+            type="button"
             className="hud-btn mobile-only-sheet-btn"
             onClick={() => {
               setMobileSheetOpen(false);
@@ -1849,6 +2016,17 @@ export default function App() {
         onToggleTournamentFocus={(enabled) => getEngineApi()?.setTournamentFocusMode?.(enabled)}
         onToggleDeliberateMode={(enabled) => getEngineApi()?.setDeliberateMode?.(enabled)}
         onStartVisionDrill={() => getEngineApi()?.startOtbVisionDrill?.('mixed')}
+        onToggleSparringMode={(enabled) => getEngineApi()?.setSparringMode?.(enabled)}
+        onSelectSparringStrictness={(level) => getEngineApi()?.setSparringStrictness?.(level)}
+        onOpenOpeningTrainer={() => {
+          setDrawerOpen(false);
+          setOpeningModalOpen(true);
+        }}
+        onOpenMasterTheater={() => {
+          setDrawerOpen(false);
+          setWallCameFromHome(false);
+          setMasterTheaterOpen(true);
+        }}
       />
 
       <HistoryAnalysisModal
@@ -1915,6 +2093,35 @@ export default function App() {
         onManualSync={handleManualSync}
         onProfileUpdated={handleProfileUpdated}
         onLoggedOut={handleLoggedOut}
+      />
+
+      <OpeningTrainerModal
+        open={openingModalOpen}
+        locale={locale}
+        onClose={() => setOpeningModalOpen(false)}
+        onStartCourse={(courseId, blindMode) => {
+          setOpeningModalOpen(false);
+          setDrawerOpen(false);
+          setWallCameFromHome(false);
+          getEngineApi()?.startOpeningCourse?.(courseId, { blindMode });
+        }}
+      />
+
+      <MasterTheaterOverlay
+        open={masterTheaterOpen}
+        locale={locale}
+        onSyncBoard3D={(opts) => {
+          getEngineApi()?.setBroadcastPosition?.(opts);
+        }}
+        onClose={() => {
+          setMasterTheaterOpen(false);
+          getEngineApi()?.exitBroadcastMode?.(wallCameFromHome);
+        }}
+        onPracticePosition={(fen, side) => {
+          setMasterTheaterOpen(false);
+          setWallCameFromHome(false);
+          getEngineApi()?.continueBroadcastIntoSparring?.(fen, side);
+        }}
       />
 
       {/* Mid-Game Resign / Abandon-to-Home Confirmation Modal */}
@@ -1992,6 +2199,27 @@ export default function App() {
           onNextVision={() => getEngineApi()?.nextOtbVisionChallenge?.()}
           onRevealVision={() => getEngineApi()?.revealOtbVisionTargets?.()}
           onStopVision={() => getEngineApi()?.stopOtbVisionDrill?.()}
+        />
+      )}
+
+      {/* Phase 4A: Live Guided Sparring Coach & Classic Opening Trainer Dock */}
+      {!hideInGameHud && (
+        <SparringCoachOverlay
+          locale={locale}
+          sparring={config.sparring}
+          openingCourse={config.openingCourse}
+          onRetryMove={() => getEngineApi()?.sparringRetryMove?.()}
+          onRevealBest={() => getEngineApi()?.sparringRevealBest?.()}
+          onAcceptBest={() => getEngineApi()?.sparringAcceptBest?.()}
+          onKeepMove={() => getEngineApi()?.sparringKeepMove?.()}
+          onSaveToMistakeVault={handleSaveSparringMistake}
+          onRevealOpeningHint={() => getEngineApi()?.revealOpeningHint?.()}
+          onToggleOpeningBlind={() => getEngineApi()?.toggleOpeningBlindMode?.()}
+          onReplayOpeningCourse={(courseId, blindMode) =>
+            getEngineApi()?.startOpeningCourse?.(courseId, { blindMode })
+          }
+          onContinueOpeningIntoSparring={() => getEngineApi()?.continueOpeningIntoSparring?.()}
+          onStopOpeningCourse={() => getEngineApi()?.stopOpeningCourse?.()}
         />
       )}
 

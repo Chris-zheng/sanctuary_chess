@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS user_preferences (
   locale TEXT NOT NULL DEFAULT 'zh',
   -- 1 = include this user in the weekly cron fan-out.
   weekly_report_enabled INTEGER NOT NULL DEFAULT 1,
+  -- 1 = email the weekly digest when the week has notable activity.
+  weekly_email_enabled INTEGER NOT NULL DEFAULT 1,
   -- How many training days next week's plan should fill.
   training_days_per_week INTEGER NOT NULL DEFAULT 3,
   updated_at INTEGER NOT NULL,
@@ -255,6 +257,23 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_reset_tokens_user ON password_reset_tokens(user_id);
+
+-- ---------------------------------------------------------------------------
+-- Phase 4B: Top-GM Master Broadcast AI Commentary Cache
+-- ---------------------------------------------------------------------------
+-- Keyed by SHA-256 / normalized (game_key, ply, move_uci, locale) so the same
+-- grandmaster move is only sent to the LLM once across all spectators.
+CREATE TABLE IF NOT EXISTS master_commentary_cache (
+  cache_key TEXT PRIMARY KEY,
+  game_key TEXT NOT NULL,
+  ply INTEGER NOT NULL,
+  locale TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  model TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_master_commentary_created
+  ON master_commentary_cache(created_at DESC);
 
 -- ---------------------------------------------------------------------------
 -- Applied incremental migrations

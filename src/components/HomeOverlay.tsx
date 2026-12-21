@@ -39,12 +39,15 @@ interface HomeOverlayProps {
     timeControlId: string;
     pieceSetId: PieceSetId;
     themeId: string;
+    sparringMode?: boolean;
   }) => void;
   onPreviewPieceSet: (pieceSetId: PieceSetId) => void;
   onPreviewTheme: (themeId: string) => void;
   onOpenHistory: () => void;
   onOpenMistakes: () => void;
   onOpenChessComCoach: () => void;
+  onOpenOpeningTrainer: () => void;
+  onOpenMasterTheater: () => void;
   onEnterTrophyWall: () => void;
 }
 
@@ -64,11 +67,14 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
   onOpenHistory,
   onOpenMistakes,
   onOpenChessComCoach,
+  onOpenOpeningTrainer,
+  onOpenMasterTheater,
   onEnterTrophyWall,
 }) => {
   const isEn = locale === 'en';
   const t = UI_TEXT[locale];
   const [side, setSide] = useState<'w' | 'b'>(config.playerColor === 'b' ? 'b' : 'w');
+  const [sparringEnabled, setSparringEnabled] = useState<boolean>(Boolean(config.sparring?.enabled));
   const [elo, setElo] = useState<number>(() => normalizeElo(config.aiElo));
   const latestEloRef = useRef<number>(normalizeElo(config.aiElo));
   const [mode, setMode] = useState<TrainingModeId>(config.aiTrainingMode);
@@ -80,12 +86,32 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
     config.activePieceSetId || 'classic_staunton'
   );
   const [themeId, setThemeId] = useState<string>(config.activeThemeId || 'classic_marble');
+  const [moreMenuOpen, setMoreMenuOpen] = useState<boolean>(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const synced = normalizeElo(config.aiElo);
     latestEloRef.current = synced;
     setElo(synced);
   }, [config.aiElo]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && e.target instanceof Node && !moreMenuRef.current.contains(e.target)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [moreMenuOpen]);
 
   const handleEloChange = (nextElo: number) => {
     const snapped = normalizeElo(nextElo);
@@ -232,6 +258,15 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
                 </select>
               </label>
             </div>
+
+            <label className="home-sparring-check">
+              <input
+                type="checkbox"
+                checked={sparringEnabled}
+                onChange={(e) => setSparringEnabled(e.target.checked)}
+              />
+              <span>{t.sparringHomeToggle}</span>
+            </label>
           </div>
 
           {/* Right column: Time Control, Piece Style & Material Theme */}
@@ -330,6 +365,7 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
                 timeControlId,
                 pieceSetId,
                 themeId,
+                sparringMode: sparringEnabled,
               })
             }
           >
@@ -337,9 +373,12 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
           </button>
 
           <div className="home-secondary-group">
-            <a href="/report" className="home-sec-btn home-sec-link">
-              {t.weeklyReportShort}
-            </a>
+            <button type="button" id="btn-home-openings" className="home-sec-btn" onClick={onOpenOpeningTrainer}>
+              {t.homeOpeningsBtn}
+            </button>
+            <button type="button" id="btn-home-masters" className="home-sec-btn" onClick={onOpenMasterTheater}>
+              {t.homeMastersBtn}
+            </button>
             <button type="button" className="home-sec-btn" onClick={onOpenMistakes}>
               {t.homeMistakesBtn}
               {(dueMistakeCount > 0 || totalMistakeCount > 0) && (
@@ -348,19 +387,70 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
                 </span>
               )}
             </button>
-            <button type="button" className="home-sec-btn" onClick={onOpenChessComCoach}>
-              {t.homeChessComBtn}
-            </button>
-            <button type="button" className="home-sec-btn" onClick={onOpenHistory}>
-              {t.historyBtn}
-              <span className="home-count-num">{matchCount}</span>
-            </button>
-            <button type="button" className="home-sec-btn" onClick={onEnterTrophyWall}>
-              {t.trophyBtn}
-              <span className="home-count-num">
-                {unlockedCount}/{TROPHY_BADGES.length}
-              </span>
-            </button>
+
+            <div className="home-more-wrap" ref={moreMenuRef}>
+              <button
+                type="button"
+                id="btn-home-more"
+                className={`home-sec-btn home-more-trigger ${moreMenuOpen ? 'active' : ''}`}
+                aria-expanded={moreMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setMoreMenuOpen((prev) => !prev)}
+              >
+                <span>{t.btnMoreMenu}</span>
+                <span className="home-more-caret" aria-hidden="true">▾</span>
+              </button>
+
+              {moreMenuOpen && (
+                <div className="home-more-menu" role="menu">
+                  <a
+                    href="/report"
+                    className="home-more-item"
+                    role="menuitem"
+                    onClick={() => setMoreMenuOpen(false)}
+                  >
+                    <span>{t.weeklyReportShort}</span>
+                  </a>
+                  <button
+                    type="button"
+                    className="home-more-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onOpenChessComCoach();
+                    }}
+                  >
+                    <span>{t.homeChessComBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="home-more-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onOpenHistory();
+                    }}
+                  >
+                    <span>{t.historyBtn}</span>
+                    <span className="home-count-num">{matchCount}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="home-more-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onEnterTrophyWall();
+                    }}
+                  >
+                    <span>{t.trophyBtn}</span>
+                    <span className="home-count-num">
+                      {unlockedCount}/{TROPHY_BADGES.length}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </footer>
       </div>

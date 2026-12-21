@@ -123,6 +123,7 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
   const [prefTimezone, setPrefTimezone] = useState<string>(() => getBrowserTimezone());
   const [prefLocale, setPrefLocale] = useState<'zh' | 'en'>(locale);
   const [prefWeeklyEnabled, setPrefWeeklyEnabled] = useState<boolean>(true);
+  const [prefWeeklyEmail, setPrefWeeklyEmail] = useState<boolean>(true);
   const [prefTrainingDays, setPrefTrainingDays] = useState<number>(3);
   const [prefsLoaded, setPrefsLoaded] = useState<boolean>(false);
   const [pushState, setPushState] = useState<PushState>('default');
@@ -164,6 +165,7 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
         setPrefTimezone(prefs.timezone || getBrowserTimezone());
         setPrefLocale(prefs.locale === 'en' ? 'en' : 'zh');
         setPrefWeeklyEnabled(prefs.weeklyReportEnabled);
+        setPrefWeeklyEmail(prefs.weeklyEmailEnabled !== false);
         setPrefTrainingDays(prefs.trainingDaysPerWeek || 3);
         setPrefsLoaded(true);
       })
@@ -302,11 +304,13 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
         timezone: prefTimezone,
         locale: prefLocale,
         weeklyReportEnabled: prefWeeklyEnabled,
+        weeklyEmailEnabled: prefWeeklyEmail,
         trainingDaysPerWeek: prefTrainingDays,
       });
       setPrefTimezone(saved.timezone);
       setPrefLocale(saved.locale);
       setPrefWeeklyEnabled(saved.weeklyReportEnabled);
+      setPrefWeeklyEmail(saved.weeklyEmailEnabled !== false);
       setPrefTrainingDays(saved.trainingDaysPerWeek);
       setInfoMsg(t.prefsSavedMsg);
     } catch (err: any) {
@@ -516,6 +520,27 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
                     disabled={busy || !prefsLoaded}
                   >
                     {prefWeeklyEnabled ? t.stateOn : t.stateOff}
+                  </button>
+                </div>
+
+                <div className="auth-prefs-head" style={{ marginTop: 8 }}>
+                  <div>
+                    <span className="auth-sub-label" style={{ display: 'block' }}>
+                      {t.prefsEmailDigest}
+                    </span>
+                    <span className="auth-footnote" style={{ margin: 0, textAlign: 'left' }}>
+                      {t.prefsEmailDigestHint}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    id="btn-pref-weekly-email"
+                    className={`sanctum-switch ${prefWeeklyEmail ? 'on' : ''}`}
+                    onClick={() => setPrefWeeklyEmail((prev) => !prev)}
+                    aria-pressed={prefWeeklyEmail}
+                    disabled={busy || !prefsLoaded || !prefWeeklyEnabled}
+                  >
+                    {prefWeeklyEmail && prefWeeklyEnabled ? t.stateOn : t.stateOff}
                   </button>
                 </div>
 

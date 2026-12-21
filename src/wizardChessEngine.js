@@ -15,14 +15,18 @@ import {
   setStoredPieceSetId
 } from './themes/pieceSets.ts';
 import { getThemeSurfaceTextures } from './themes/surfaceTextures.ts';
-import { stockfishAgent, moveToUci, boardToFen } from './ai/stockfishAgent.ts';
+import { stockfishAgent, moveToUci, uciToCoords, boardToFen } from './ai/stockfishAgent.ts';
 import {
   detectOpeningName,
   ENDGAME_DRILLS,
   getEloPreset,
   getTrainingGoal,
-  getTrainingMode
+  getTrainingMode,
+  OPENING_LINES
 } from './ai/trainingData.ts';
+import { evaluateSparringMove, isOpeningBookExempt } from '../shared/sparringCoach.ts';
+import { getOpeningCourseById } from '../shared/openingCourses.ts';
+import { recordOpeningCourseRun } from './data/openingMastery.ts';
 import {
   getTimeControlById,
   formatClock,
@@ -211,12 +215,21 @@ export function initWizardChess() {
 
     function getBoardFramingScale() {
       const aspect = Math.max(0.55, window.innerWidth / Math.max(1, window.innerHeight));
-      // Keep all 8 files (a-h) comfortably framed on narrow/split/portrait viewports
-      return Math.min(1.52, Math.max(1.0, 1.56 / aspect));
+      // Keep all 8 files (a-h), coordinate borders, and top HUD clearance comfortably framed across desktop & mobile
+      return Math.min(1.56, Math.max(1.0, 1.62 / aspect));
     }
 
-    const initScale = getBoardFramingScale();
-    camera.position.set(0, 0.78 + 3.72 * initScale, 0.92 * initScale);
+    function getOverheadCameraPose(color) {
+      const zSign = color === 'b' ? -1 : 1;
+      const scale = getBoardFramingScale();
+      return {
+        pos: new THREE.Vector3(0, 0.78 + 4.46 * scale, zSign * (1.36 * scale)),
+        target: new THREE.Vector3(0, 0.78, zSign * -0.22)
+      };
+    }
+
+    const initPose = getOverheadCameraPose('w');
+    camera.position.copy(initPose.pos);
 
     const orbitControls = new OrbitControls(camera, renderer.domElement);
     orbitControls.enableDamping = true;
@@ -225,7 +238,7 @@ export function initWizardChess() {
     orbitControls.minPolarAngle = 0.05;
     orbitControls.minDistance = 0.95;
     orbitControls.maxDistance = 36.0;
-    orbitControls.target.set(0, 0.78, 0);
+    orbitControls.target.copy(initPose.target);
     orbitControls.update();
 
     // =========================================================================
@@ -1072,6 +1085,118 @@ export function initWizardChess() {
       metalness: 0.18
     });
 
+    const boardCoordStrips = {
+      south: null,
+      north: null,
+      west: null,
+      east: null,
+      textures: null,
+      facing: 'w'
+    };
+
+    function createBoardCoordinateTexture(labels, orientation) {
+      const isHorizontal = orientation === 'horizontal';
+      const canvas = document.createElement('canvas');
+      canvas.width = isHorizontal ? 1024 : 128;
+      canvas.height = isHorizontal ? 128 : 1024;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // Subtle recessed dark-obsidian slate strip behind engraved coordinates
+        const grad = isHorizontal
+          ? ctx.createLinearGradient(0, 0, 0, canvas.height)
+          : ctx.createLinearGradient(0, 0, canvas.width, 0);
+        grad.addColorStop(0, 'rgba(13, 16, 24, 0.96)');
+        grad.addColorStop(0.5, 'rgba(20, 24, 34, 0.96)');
+        grad.addColorStop(1, 'rgba(13, 16, 24, 0.96)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Delicate gold hairlines along strip edges & tick marks between squares
+        ctx.strokeStyle = 'rgba(218, 180, 86, 0.34)';
+        ctx.lineWidth = 2;
+        if (isHorizontal) {
+          ctx.beginPath();
+          ctx.moveTo(0, 4);
+          ctx.lineTo(canvas.width, 4);
+          ctx.moveTo(0, canvas.height - 4);
+          ctx.lineTo(canvas.width, canvas.height - 4);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(4, 0);
+          ctx.lineTo(4, canvas.height);
+          ctx.moveTo(canvas.width - 4, 0);
+          ctx.lineTo(canvas.width - 4, canvas.height);
+          ctx.stroke();
+        }
+
+        // Subtle square divider ticks
+        ctx.strokeStyle = 'rgba(218, 180, 86, 0.18)';
+        ctx.lineWidth = 2;
+        for (let i = 1; i < 8; i++) {
+          ctx.beginPath();
+          if (isHorizontal) {
+            const x = (i / 8) * canvas.width;
+            ctx.moveTo(x, 18);
+            ctx.lineTo(x, canvas.height - 18);
+          } else {
+            const y = (i / 8) * canvas.height;
+            ctx.moveTo(18, y);
+            ctx.lineTo(canvas.width - 18, y);
+          }
+          ctx.stroke();
+        }
+
+        // Crisp luminous antique-gold serif labels centered on each square
+        ctx.font = '700 66px Georgia, "Times New Roman", serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        for (let i = 0; i < 8; i++) {
+          const ch = labels[i];
+          const cx = isHorizontal ? ((i + 0.5) / 8) * canvas.width : canvas.width * 0.5;
+          const cy = isHorizontal ? canvas.height * 0.53 : ((i + 0.5) / 8) * canvas.height + 2;
+
+          // Subtle engraved drop shadow for crisp grazing-angle legibility
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+          ctx.fillText(ch, cx + 2, cy + 3);
+          ctx.fillStyle = '#f2d98c';
+          ctx.fillText(ch, cx, cy);
+        }
+      }
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 8);
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    function setBoardCoordinateOrientation(facingSide) {
+      const side = facingSide === 'b' ? 'b' : 'w';
+      if (!boardCoordStrips.textures || !boardCoordStrips.south) return;
+      if (boardCoordStrips.facing === side) return;
+      boardCoordStrips.facing = side;
+
+      const isBlack = side === 'b';
+      const fileTex = isBlack ? boardCoordStrips.textures.filesBlack : boardCoordStrips.textures.filesWhite;
+      const rankTex = isBlack ? boardCoordStrips.textures.ranksBlack : boardCoordStrips.textures.ranksWhite;
+      const rotY = isBlack ? Math.PI : 0;
+
+      for (const mesh of [boardCoordStrips.south, boardCoordStrips.north]) {
+        mesh.material.map = fileTex;
+        mesh.material.needsUpdate = true;
+        mesh.rotation.y = rotY;
+      }
+      for (const mesh of [boardCoordStrips.west, boardCoordStrips.east]) {
+        mesh.material.map = rankTex;
+        mesh.material.needsUpdate = true;
+        mesh.rotation.y = rotY;
+      }
+    }
+
     function buildChessBoardGrid() {
       const tileH = 0.036;
       const sqGeo = new THREE.BoxGeometry(BOARD_SQ_SIZE * 0.985, tileH, BOARD_SQ_SIZE * 0.985);
@@ -1089,23 +1214,136 @@ export function initWizardChess() {
         }
       }
 
-      // Sculpted Golden Border Frame around the 8x8 tiles on top of the Obsidian Altar
+      // Sculpted Multi-Tier Border Frame + Engraved Algebraic Coordinates (a-h, 1-8)
+      const boardSpan = 8.0 * BOARD_SQ_SIZE;
       const halfB = 4.0 * BOARD_SQ_SIZE;
-      const rimW = 0.06;
-      const rimH = 0.042;
-      const horizGeo = new THREE.BoxGeometry(halfB * 2 + rimW * 2, rimH, rimW);
-      const vertGeo = new THREE.BoxGeometry(rimW, rimH, halfB * 2);
-      for (const s of [-1, 1]) {
-        const hBar = new THREE.Mesh(horizGeo, goldTrimMat);
-        hBar.position.set(0, BOARD_SURFACE_Y - rimH * 0.45, s * (halfB + rimW * 0.5));
-        hBar.receiveShadow = true;
-        boardGroup.add(hBar);
+      const innerRim = 0.018;
+      const coordBandW = 0.145;
+      const outerRim = 0.028;
+      const frameH = 0.040;
+      const bandBaseMat = new THREE.MeshStandardMaterial({
+        color: 0x12151e,
+        roughness: 0.52,
+        metalness: 0.24
+      });
 
-        const vBar = new THREE.Mesh(vertGeo, goldTrimMat);
-        vBar.position.set(s * (halfB + rimW * 0.5), BOARD_SURFACE_Y - rimH * 0.45, 0);
-        vBar.receiveShadow = true;
-        boardGroup.add(vBar);
+      // Inner fine gold trim right around the 64 squares
+      const innerHGeo = new THREE.BoxGeometry(boardSpan + innerRim * 2, frameH, innerRim);
+      const innerVGeo = new THREE.BoxGeometry(innerRim, frameH, boardSpan);
+      for (const s of [-1, 1]) {
+        const ih = new THREE.Mesh(innerHGeo, goldTrimMat);
+        ih.position.set(0, BOARD_SURFACE_Y - frameH * 0.48, s * (halfB + innerRim * 0.5));
+        ih.receiveShadow = true;
+        boardGroup.add(ih);
+
+        const iv = new THREE.Mesh(innerVGeo, goldTrimMat);
+        iv.position.set(s * (halfB + innerRim * 0.5), BOARD_SURFACE_Y - frameH * 0.48, 0);
+        iv.receiveShadow = true;
+        boardGroup.add(iv);
       }
+
+      // Obsidian coordinate apron backing slabs around all 4 sides + 4 gilded corner plaques
+      const bandCenter = halfB + innerRim + coordBandW * 0.5;
+      const bandHGeo = new THREE.BoxGeometry(boardSpan, frameH * 0.96, coordBandW);
+      const bandVGeo = new THREE.BoxGeometry(coordBandW, frameH * 0.96, boardSpan);
+      for (const s of [-1, 1]) {
+        const bh = new THREE.Mesh(bandHGeo, bandBaseMat);
+        bh.position.set(0, BOARD_SURFACE_Y - frameH * 0.5, s * bandCenter);
+        bh.receiveShadow = true;
+        boardGroup.add(bh);
+
+        const bv = new THREE.Mesh(bandVGeo, bandBaseMat);
+        bv.position.set(s * bandCenter, BOARD_SURFACE_Y - frameH * 0.5, 0);
+        bv.receiveShadow = true;
+        boardGroup.add(bv);
+      }
+
+      const cornerGeo = new THREE.BoxGeometry(coordBandW + innerRim * 2, frameH * 1.02, coordBandW + innerRim * 2);
+      const cornerCenter = halfB + innerRim + coordBandW * 0.5;
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const corner = new THREE.Mesh(cornerGeo, bandBaseMat);
+          corner.position.set(sx * cornerCenter, BOARD_SURFACE_Y - frameH * 0.49, sz * cornerCenter);
+          corner.receiveShadow = true;
+          boardGroup.add(corner);
+
+          const studGeo = new THREE.OctahedronGeometry(0.022, 0);
+          studGeo.scale(1, 0.42, 1);
+          const stud = new THREE.Mesh(studGeo, goldTrimMat);
+          stud.position.set(sx * cornerCenter, BOARD_SURFACE_Y + 0.005, sz * cornerCenter);
+          boardGroup.add(stud);
+        }
+      }
+
+      // Outer gilded molding border enclosing the coordinate apron
+      const outerSpan = boardSpan + (innerRim + coordBandW) * 2;
+      const outerCenter = halfB + innerRim + coordBandW + outerRim * 0.5;
+      const outerHGeo = new THREE.BoxGeometry(outerSpan + outerRim * 2, frameH * 1.08, outerRim);
+      const outerVGeo = new THREE.BoxGeometry(outerRim, frameH * 1.08, outerSpan);
+      for (const s of [-1, 1]) {
+        const oh = new THREE.Mesh(outerHGeo, goldTrimMat);
+        oh.position.set(0, BOARD_SURFACE_Y - frameH * 0.44, s * outerCenter);
+        oh.receiveShadow = true;
+        boardGroup.add(oh);
+
+        const ov = new THREE.Mesh(outerVGeo, goldTrimMat);
+        ov.position.set(s * outerCenter, BOARD_SURFACE_Y - frameH * 0.44, 0);
+        ov.receiveShadow = true;
+        boardGroup.add(ov);
+      }
+
+      // High-anisotropy engraved coordinate strips (a-h files, 1-8 ranks) on all 4 edges
+      const textures = {
+        filesWhite: createBoardCoordinateTexture(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'], 'horizontal'),
+        filesBlack: createBoardCoordinateTexture(['h', 'g', 'f', 'e', 'd', 'c', 'b', 'a'], 'horizontal'),
+        ranksWhite: createBoardCoordinateTexture(['8', '7', '6', '5', '4', '3', '2', '1'], 'vertical'),
+        ranksBlack: createBoardCoordinateTexture(['1', '2', '3', '4', '5', '6', '7', '8'], 'vertical')
+      };
+      boardCoordStrips.textures = textures;
+
+      const makeCoordMat = (tex) =>
+        new THREE.MeshStandardMaterial({
+          map: tex,
+          roughness: 0.42,
+          metalness: 0.25,
+          emissive: 0x3b2c0c,
+          emissiveIntensity: 0.24,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2
+        });
+
+      const hPlaneGeo = new THREE.PlaneGeometry(boardSpan, coordBandW * 0.94);
+      hPlaneGeo.rotateX(-Math.PI / 2);
+      const vPlaneGeo = new THREE.PlaneGeometry(coordBandW * 0.94, boardSpan);
+      vPlaneGeo.rotateX(-Math.PI / 2);
+
+      const coordY = BOARD_SURFACE_Y + 0.0025;
+
+      const southStrip = new THREE.Mesh(hPlaneGeo, makeCoordMat(textures.filesWhite));
+      southStrip.position.set(0, coordY, bandCenter);
+      southStrip.receiveShadow = true;
+      boardGroup.add(southStrip);
+
+      const northStrip = new THREE.Mesh(hPlaneGeo, makeCoordMat(textures.filesWhite));
+      northStrip.position.set(0, coordY, -bandCenter);
+      northStrip.receiveShadow = true;
+      boardGroup.add(northStrip);
+
+      const westStrip = new THREE.Mesh(vPlaneGeo, makeCoordMat(textures.ranksWhite));
+      westStrip.position.set(-bandCenter, coordY, 0);
+      westStrip.receiveShadow = true;
+      boardGroup.add(westStrip);
+
+      const eastStrip = new THREE.Mesh(vPlaneGeo, makeCoordMat(textures.ranksWhite));
+      eastStrip.position.set(bandCenter, coordY, 0);
+      eastStrip.receiveShadow = true;
+      boardGroup.add(eastStrip);
+
+      boardCoordStrips.south = southStrip;
+      boardCoordStrips.north = northStrip;
+      boardCoordStrips.west = westStrip;
+      boardCoordStrips.east = eastStrip;
     }
 
     buildChessBoardGrid();
@@ -1850,6 +2088,42 @@ export function initWizardChess() {
       avgReactionMs: null,
       lastFeedback: null
     };
+
+    // Phase 4A: Live Guided Sparring Coach state
+    let sparringMode = false;
+    try {
+      sparringMode = localStorage.getItem('wizard_chess_sparring_mode') === '1';
+    } catch (e) {}
+    let sparringStrictness = 'gentle';
+    try {
+      const savedStrict = localStorage.getItem('wizard_chess_sparring_strictness');
+      if (savedStrict === 'strict' || savedStrict === 'gentle') sparringStrictness = savedStrict;
+    } catch (e) {}
+    let sparringChecking = false;
+    let sparringPrompt = null; // { stage: 1 | 2, decision, fenBefore, fenAfter, ply, savedToVault }
+    let sparringRetryHint = null; // persisted 3D cue while user tries again after Undo
+    let sparringPraise = null; // { textZh, textEn, seq }
+    let sparringPraiseSeq = 0;
+    const sparringStats = { prompts: 0, selfCorrected: 0, acceptedBest: 0, savedMistakes: 0 };
+    let sparringPreEval = null; // { fen, candidates }
+    let sparringCheckToken = 0;
+
+    // Phase 4A: Interactive Opening & Trap Course Trainer state
+    const openingCourseState = {
+      active: false,
+      courseId: null,
+      blindMode: false,
+      stepIndex: 0,
+      completed: false,
+      mistakesTotal: 0,
+      mistakesOnStep: 0,
+      hintRevealed: false,
+      feedbackKind: 'idle',
+      feedbackZh: '',
+      feedbackEn: '',
+      expectedUci: null,
+      opponentTimer: null
+    };
     let chronicleMode = getStoredChronicleMode();
     let lastChronicleText = null;
     let lastChronicleSeq = 0;
@@ -1970,6 +2244,45 @@ export function initWizardChess() {
       const evalTurn = currentTurn;
       const fullMoveNum = Math.floor(uciMoveHistory.length / 2) + 1;
       const fen = boardToFen(boardState, evalTurn, fullMoveNum);
+
+      // When Live Guided Sparring is enabled on the player's turn, run a single MultiPV=3 search
+      // on the secondary evalWorker so BOTH the Live Eval Bar and pre-move sparring candidates are populated
+      // with zero worker contention.
+      const shouldPreCacheSparring =
+        sparringMode &&
+        !openingCourseState.active &&
+        !visionDrillState.active &&
+        !scriptedGameActive &&
+        !inHomeScreen &&
+        !viewingTrophyWall &&
+        !gameOver &&
+        evalTurn === playerColor;
+
+      if (shouldPreCacheSparring) {
+        stockfishAgent
+          .evaluatePositionMultiPv(fen, 10, 220, 3)
+          .then((candidates) => {
+            if (token !== liveEvalRequestToken || !candidates || candidates.length === 0) return;
+            sparringPreEval = { fen, candidates };
+            const top = candidates[0];
+            const sign = evalTurn === 'w' ? 1 : -1;
+            const cpWhite = Math.round(top.cp * sign);
+            const mateWhite = top.isMate && typeof top.mateIn === 'number' ? top.mateIn * sign : null;
+            let winPctWhite = cpToWhiteWinPct(cpWhite);
+            if (top.isMate && mateWhite !== null) {
+              winPctWhite = mateWhite > 0 ? 98 : 2;
+            }
+            liveEval = {
+              cpWhite,
+              isMate: Boolean(top.isMate && mateWhite !== null),
+              mateWhite,
+              winPctWhite
+            };
+            notifyConfigChange();
+          })
+          .catch(() => {});
+        return;
+      }
 
       stockfishAgent
         .evaluatePositionLive(fen, 8, 105)
@@ -2205,6 +2518,31 @@ export function initWizardChess() {
               attempts: visionDrillState.attempts,
               avgReactionMs: visionDrillState.avgReactionMs,
               lastFeedback: visionDrillState.lastFeedback
+            }
+          : { active: false },
+        sparring: {
+          enabled: sparringMode,
+          strictness: sparringStrictness,
+          checking: sparringChecking,
+          prompt: sparringPrompt ? { ...sparringPrompt, decision: { ...sparringPrompt.decision } } : null,
+          retrying: Boolean(sparringRetryHint),
+          praise: sparringPraise ? { ...sparringPraise } : null,
+          stats: { ...sparringStats }
+        },
+        openingCourse: openingCourseState.active
+          ? {
+              active: true,
+              courseId: openingCourseState.courseId,
+              blindMode: openingCourseState.blindMode,
+              stepIndex: openingCourseState.stepIndex,
+              completed: openingCourseState.completed,
+              mistakesTotal: openingCourseState.mistakesTotal,
+              mistakesOnStep: openingCourseState.mistakesOnStep,
+              hintRevealed: openingCourseState.hintRevealed,
+              feedbackKind: openingCourseState.feedbackKind,
+              feedbackZh: openingCourseState.feedbackZh,
+              feedbackEn: openingCourseState.feedbackEn,
+              expectedUci: openingCourseState.expectedUci
             }
           : { active: false },
         aiThinking,
@@ -2502,11 +2840,12 @@ export function initWizardChess() {
     }
 
     function setCameraForSide(color, immediate = false) {
-      // Golden Tactical Elevation (~44 deg) with aspect-ratio auto-fit so all 64 squares + Archmage opponent stay cleanly visible
+      // Golden Tactical Elevation (~41 deg) with headroom so top HUD never obscures back-rank pieces or the Boss
       const zSign = color === 'b' ? -1 : 1;
       const scale = getBoardFramingScale();
-      const desiredPos = new THREE.Vector3(0, 0.78 + 2.48 * scale, zSign * (2.68 * scale));
-      const desiredTarget = new THREE.Vector3(0, 0.80, zSign * -0.06);
+      setBoardCoordinateOrientation(color);
+      const desiredPos = new THREE.Vector3(0, 0.78 + 2.86 * scale, zSign * (3.36 * scale));
+      const desiredTarget = new THREE.Vector3(0, 0.88, zSign * -0.32);
       if (immediate) {
         activeCamTransition = null;
         camera.position.copy(desiredPos);
@@ -2518,11 +2857,9 @@ export function initWizardChess() {
     }
 
     function setOverheadCameraForSide(color, immediate = false) {
-      // Default Tactical Overhead View — full 8x8 visibility with subtle perspective depth toward the player's side
-      const zSign = color === 'b' ? -1 : 1;
-      const scale = getBoardFramingScale();
-      const desiredPos = new THREE.Vector3(0, 0.78 + 3.72 * scale, zSign * (0.92 * scale));
-      const desiredTarget = new THREE.Vector3(0, 0.78, 0);
+      // Default Tactical Overhead View — frames full 8x8 board + a-h/1-8 border with clean top clearance for clocks & eval HUD
+      setBoardCoordinateOrientation(color);
+      const { pos: desiredPos, target: desiredTarget } = getOverheadCameraPose(color);
       if (immediate) {
         activeCamTransition = null;
         camera.position.copy(desiredPos);
@@ -2788,10 +3125,13 @@ export function initWizardChess() {
         gameOver,
         capturedByWhite,
         capturedByBlack,
+        capturedPiecesW: [...capturedPieces.w],
+        capturedPiecesB: [...capturedPieces.b],
         scriptCursor,
         scriptedGameActive,
         scriptDeviated,
         uciMoveHistory: [...uciMoveHistory],
+        displayMoveHistory: [...displayMoveHistory],
         detectedOpening,
         cells: boardState.map((row) =>
           row.map((p) => (p ? { type: p.type, color: p.color, hasMoved: Boolean(p.hasMoved) } : null))
@@ -2836,8 +3176,19 @@ export function initWizardChess() {
       gameOver = snap.gameOver;
       capturedByWhite = snap.capturedByWhite;
       capturedByBlack = snap.capturedByBlack;
+      if (Array.isArray(snap.capturedPiecesW)) {
+        capturedPieces.w.length = 0;
+        capturedPieces.w.push(...snap.capturedPiecesW);
+      }
+      if (Array.isArray(snap.capturedPiecesB)) {
+        capturedPieces.b.length = 0;
+        capturedPieces.b.push(...snap.capturedPiecesB);
+      }
       if (Array.isArray(snap.uciMoveHistory)) {
         uciMoveHistory = [...snap.uciMoveHistory];
+      }
+      if (Array.isArray(snap.displayMoveHistory)) {
+        displayMoveHistory = [...snap.displayMoveHistory];
       }
       if (snap.detectedOpening !== undefined) {
         detectedOpening = snap.detectedOpening;
@@ -2881,6 +3232,20 @@ export function initWizardChess() {
       preMoveHighlightTask = null;
       deliberateCandidate = null;
       visionDrillState.active = false;
+      sparringChecking = false;
+      sparringPrompt = null;
+      sparringRetryHint = null;
+      sparringPreEval = null;
+      sparringCheckToken += 1;
+      if (openingCourseState.opponentTimer) {
+        clearTimeout(openingCourseState.opponentTimer);
+        openingCourseState.opponentTimer = null;
+      }
+      if (!preserveScript) {
+        openingCourseState.active = false;
+        openingCourseState.courseId = null;
+        openingCourseState.completed = false;
+      }
       activeMoveTweens.length = 0;
       clearCheckmateSequence();
       if (activeDuelSavedCam) {
@@ -3001,6 +3366,7 @@ export function initWizardChess() {
       gameEndMeta = null;
       viewingTrophyWall = false;
       inHomeScreen = false;
+      broadcastSpectateMode = false;
       hoveredPiece = null;
       lastChronicleText = null;
       announcedEndgame = Boolean(drillId);
@@ -3065,6 +3431,135 @@ export function initWizardChess() {
       notifyConfigChange();
       maybeScheduleAIMove();
       return true;
+    }
+
+    let broadcastSpectateMode = false;
+
+    function setBroadcastPosition({
+      fen,
+      lastMoveUci = null,
+      previewArrowUci = null,
+      orientation = null,
+    } = {}) {
+      if (!fen) return false;
+      if (aiTimer) {
+        clearTimeout(aiTimer);
+        aiTimer = null;
+      }
+      if (openingCourseState.opponentTimer) {
+        clearTimeout(openingCourseState.opponentTimer);
+        openingCourseState.opponentTimer = null;
+      }
+      aiSearchSeq++;
+      aiThinking = false;
+      preMoveHighlightTask = null;
+      activeMoveTweens.length = 0;
+      clearCheckmateSequence();
+      orbitControls.enabled = true;
+      clearAllPieces();
+      clearSquareHighlights();
+      stoneDestruction.clear();
+      magicVfx.clearTransient();
+      magicVfx.setCheckHalo(null);
+
+      selectedSquare = null;
+      validMoves = [];
+      lastBoardMove = null;
+      isAnimatingMove = false;
+      gameOver = false;
+      viewingTrophyWall = false;
+      inHomeScreen = false;
+      openingCourseState.active = false;
+      sparringPrompt = null;
+      sparringRetryHint = null;
+      sparringChecking = false;
+      deliberateCandidate = null;
+      visionDrillState.active = false;
+      broadcastSpectateMode = true;
+
+      const parts = String(fen).trim().split(/\s+/);
+      const rows = (parts[0] || '').split('/');
+      const turnStr = parts[1] === 'b' ? 'b' : 'w';
+      const mapChar = { p: 'pawn', r: 'rook', n: 'knight', b: 'bishop', q: 'queen', k: 'king' };
+
+      for (let r = 0; r < 8 && r < rows.length; r++) {
+        let c = 0;
+        for (const ch of rows[r]) {
+          if (ch >= '1' && ch <= '8') {
+            c += parseInt(ch, 10);
+          } else {
+            const type = mapChar[ch.toLowerCase()];
+            if (type && c < 8) {
+              const color = ch === ch.toUpperCase() ? 'w' : 'b';
+              const inst = instantiatePiece(type, color, r, c);
+              boardState[r][c] = inst;
+              c++;
+            }
+          }
+        }
+      }
+
+      currentTurn = turnStr;
+
+      if (lastMoveUci && lastMoveUci.length >= 4) {
+        const lm = uciToCoords(lastMoveUci);
+        if (lm) {
+          lastBoardMove = { fromR: lm.fromR, fromC: lm.fromC, toR: lm.toR, toC: lm.toC };
+          addOtbHighlightRing(lm.fromR, lm.fromC, 0xf59e0b, 0.011, 0.095, 0.145);
+          addOtbHighlightRing(lm.toR, lm.toC, 0xf59e0b, 0.013, 0.11, 0.165);
+        }
+      }
+
+      if (previewArrowUci && previewArrowUci.length >= 4) {
+        const pv = uciToCoords(previewArrowUci);
+        if (pv) {
+          addOtbHighlightRing(pv.fromR, pv.fromC, 0x10b981, 0.014, 0.105, 0.155);
+          addOtbHighlightRing(pv.toR, pv.toC, 0x10b981, 0.015, 0.115, 0.17);
+          addCoachArrow3D(pv.fromR, pv.fromC, pv.toR, pv.toC, 0x10b981, 0.02);
+        }
+      }
+
+      if (orientation === 'w' || orientation === 'b') {
+        if (playerColor !== orientation || activeCameraPreset !== 'top') {
+          playerColor = orientation;
+          playerCamSide = orientation;
+          overheadCamSide = orientation;
+          activeCameraPreset = 'top';
+          setActiveCamButton('btn-cam-top');
+          setOverheadCameraForSide(orientation, false);
+          opponentFigure.setPlayerSide(orientation, false);
+        }
+      }
+
+      syncFloatingBadgeVisibility();
+      renderer.shadowMap.needsUpdate = true;
+      notifyConfigChange();
+      return true;
+    }
+
+    function exitBroadcastMode(returnToHome = true) {
+      broadcastSpectateMode = false;
+      clearSquareHighlights();
+      if (returnToHome) {
+        abandonToHome();
+      } else {
+        notifyConfigChange();
+      }
+      return true;
+    }
+
+    function continueBroadcastIntoSparring(fen, side = null) {
+      broadcastSpectateMode = false;
+      sparringMode = true;
+      sparringPrompt = null;
+      sparringRetryHint = null;
+      sparringChecking = false;
+      try {
+        localStorage.setItem('wizard_chess_sparring_mode', '1');
+      } catch (e) {}
+      const turnInFen = String(fen || '').trim().split(/\s+/)[1] === 'b' ? 'b' : 'w';
+      const chosenSide = side === 'w' || side === 'b' ? side : turnInFen;
+      return loadFenPosition(fen, chosenSide, null);
     }
 
     // =========================================================================
@@ -3317,6 +3812,428 @@ export function initWizardChess() {
       const pos = boardToWorld(r, c);
       mesh.position.set(pos.x, BOARD_SURFACE_Y + yOffset, pos.z);
       squareHighlightsGroup.add(mesh);
+    }
+
+    // Phase 4A: Elevated flat 3D coaching arrow rendered cleanly inside squareHighlightsGroup
+    function addCoachArrow3D(fromR, fromC, toR, toC, colorHex = 0x10b981, yOffset = 0.018) {
+      const p0 = boardToWorld(fromR, fromC);
+      const p1 = boardToWorld(toR, toC);
+      const dx = p1.x - p0.x;
+      const dz = p1.z - p0.z;
+      const totalLen = Math.hypot(dx, dz);
+      if (totalLen < 0.05) return;
+
+      const headLen = Math.min(0.16, totalLen * 0.36);
+      const headWidth = 0.135;
+      const shaftWidth = 0.048;
+      const startInset = 0.06;
+      const shaftLen = Math.max(0.03, totalLen - headLen - startInset);
+
+      const group = new THREE.Group();
+      const mat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.88,
+        side: THREE.DoubleSide
+      });
+
+      // Shaft along +X in local group space, rotated onto XZ plane
+      const shaftGeo = new THREE.PlaneGeometry(shaftLen, shaftWidth);
+      shaftGeo.rotateX(-Math.PI / 2);
+      const shaftMesh = new THREE.Mesh(shaftGeo, mat);
+      shaftMesh.position.set(startInset + shaftLen / 2, 0, 0);
+      group.add(shaftMesh);
+
+      // Triangular arrowhead pointing along +X
+      const headShape = new THREE.Shape();
+      headShape.moveTo(startInset + shaftLen + headLen, 0);
+      headShape.lineTo(startInset + shaftLen, headWidth / 2);
+      headShape.lineTo(startInset + shaftLen, -headWidth / 2);
+      headShape.closePath();
+      const headGeo = new THREE.ShapeGeometry(headShape);
+      headGeo.rotateX(-Math.PI / 2);
+      const headMesh = new THREE.Mesh(headGeo, mat);
+      group.add(headMesh);
+
+      const angle = Math.atan2(-dz, dx);
+      group.position.set(p0.x, BOARD_SURFACE_Y + yOffset, p0.z);
+      group.rotation.y = angle;
+      squareHighlightsGroup.add(group);
+    }
+
+    function renderSparringHighlights() {
+      clearSquareHighlights();
+      const activeCue = sparringPrompt
+        ? {
+            stage: sparringPrompt.stage,
+            fromSq: sparringPrompt.decision.bestFromSq,
+            toSq: sparringPrompt.decision.bestToSq
+          }
+        : sparringRetryHint;
+      if (!activeCue) return;
+      const fromRc = algebraicToRc(activeCue.fromSq);
+      const toRc = algebraicToRc(activeCue.toSq);
+      if (activeCue.stage === 1) {
+        if (fromRc) addOtbHighlightRing(fromRc.r, fromRc.c, 0xf59e0b, 0.014, 0.112, 0.168);
+      } else if (activeCue.stage >= 2) {
+        if (fromRc) addOtbHighlightRing(fromRc.r, fromRc.c, 0x10b981, 0.013, 0.105, 0.155);
+        if (toRc) addOtbHighlightRing(toRc.r, toRc.c, 0x10b981, 0.014, 0.112, 0.168);
+        if (fromRc && toRc) addCoachArrow3D(fromRc.r, fromRc.c, toRc.r, toRc.c, 0x10b981, 0.019);
+      }
+    }
+
+    function renderOpeningCourseHighlights() {
+      clearSquareHighlights();
+      if (!openingCourseState.active || openingCourseState.completed || !openingCourseState.expectedUci) return;
+      const coords = uciToCoords(openingCourseState.expectedUci);
+      if (!coords) return;
+      if (openingCourseState.hintRevealed || openingCourseState.mistakesOnStep >= 2) {
+        addOtbHighlightRing(coords.fromR, coords.fromC, 0x10b981, 0.013, 0.105, 0.155);
+        addOtbHighlightRing(coords.toR, coords.toC, 0x10b981, 0.014, 0.112, 0.168);
+        addCoachArrow3D(coords.fromR, coords.fromC, coords.toR, coords.toC, 0x10b981, 0.019);
+      } else if (openingCourseState.mistakesOnStep === 1) {
+        addOtbHighlightRing(coords.fromR, coords.fromC, 0xf59e0b, 0.014, 0.112, 0.168);
+      }
+    }
+
+    function runSparringMoveCheck({ fenBefore, uciHistoryBefore, playedUci, fenAfter, ply }) {
+      const myToken = ++sparringCheckToken;
+      sparringChecking = true;
+      notifyConfigChange();
+
+      const bookExempt = isOpeningBookExempt(uciHistoryBefore, playedUci, OPENING_LINES);
+      if (bookExempt) {
+        sparringChecking = false;
+        if (sparringRetryHint) {
+          sparringRetryHint = null;
+          sparringStats.selfCorrected += 1;
+          sparringPraiseSeq += 1;
+          sparringPraise = {
+            textZh: '精准走入开局主线！',
+            textEn: 'Solid book move!',
+            seq: sparringPraiseSeq
+          };
+        }
+        triggerLiveEvalUpdate();
+        notifyConfigChange();
+        maybeScheduleAIMove();
+        return;
+      }
+
+      const candidatesPromise =
+        sparringPreEval && sparringPreEval.fen === fenBefore && sparringPreEval.candidates.length > 0
+          ? Promise.resolve(sparringPreEval.candidates)
+          : stockfishAgent.evaluatePositionMultiPv(fenBefore, 9, 180, 3);
+
+      candidatesPromise
+        .then(async (candidates) => {
+          if (myToken !== sparringCheckToken || gameOver || !sparringMode || openingCourseState.active) {
+            sparringChecking = false;
+            notifyConfigChange();
+            return;
+          }
+          if (!candidates || candidates.length === 0) {
+            sparringChecking = false;
+            triggerLiveEvalUpdate();
+            notifyConfigChange();
+            maybeScheduleAIMove();
+            return;
+          }
+
+          let playedEvalAfterMoverView = null;
+          const inCandidates = candidates.find((c) => c.uci === playedUci);
+          if (!inCandidates && candidates[0].uci !== playedUci) {
+            const afterEval = await stockfishAgent.evaluatePositionLive(fenAfter, 8, 125);
+            if (myToken !== sparringCheckToken) return;
+            if (afterEval) {
+              playedEvalAfterMoverView = {
+                cp: -afterEval.cp,
+                isMate: afterEval.isMate,
+                mateIn: typeof afterEval.mateIn === 'number' ? -afterEval.mateIn : undefined
+              };
+            }
+          }
+
+          const decision = evaluateSparringMove({
+            fenBefore,
+            playedUci,
+            bestCandidates: candidates,
+            playedEvalAfterMoverView,
+            strictness: sparringStrictness,
+            bookExempt: false
+          });
+
+          sparringChecking = false;
+          if (decision.triggered) {
+            sparringPrompt = {
+              stage: 1,
+              decision,
+              fenBefore,
+              fenAfter,
+              ply,
+              savedToVault: false
+            };
+            sparringStats.prompts += 1;
+            renderSparringHighlights();
+            wizardAudio.playSelect('bishop', 0);
+            notifyConfigChange();
+            // Intentionally pause AI reply until player retries, reveals/accepts best, or keeps move
+            return;
+          }
+
+          if (sparringRetryHint) {
+            sparringRetryHint = null;
+            sparringStats.selfCorrected += 1;
+            sparringPraiseSeq += 1;
+            sparringPraise = {
+              textZh: `干得漂亮！${decision.playedSan} 比刚才强多了。`,
+              textEn: `Great find! ${decision.playedSan} is much stronger.`,
+              seq: sparringPraiseSeq
+            };
+            wizardAudio.playSelect('queen', 0);
+          } else if (candidates[0].uci === playedUci) {
+            sparringPraiseSeq += 1;
+            sparringPraise = {
+              textZh: `最佳选择 · ${decision.playedSan}`,
+              textEn: `Best move · ${decision.playedSan}`,
+              seq: sparringPraiseSeq
+            };
+          }
+
+          triggerLiveEvalUpdate();
+          notifyConfigChange();
+          maybeScheduleAIMove();
+        })
+        .catch(() => {
+          if (myToken !== sparringCheckToken) return;
+          sparringChecking = false;
+          triggerLiveEvalUpdate();
+          notifyConfigChange();
+          maybeScheduleAIMove();
+        });
+    }
+
+    function sparringRetryMove() {
+      if (!sparringPrompt || isAnimatingMove) return false;
+      const cue = {
+        stage: sparringPrompt.stage,
+        fromSq: sparringPrompt.decision.bestFromSq,
+        toSq: sparringPrompt.decision.bestToSq
+      };
+      const lastEntry = moveHistory.pop();
+      sparringPrompt = null;
+      if (lastEntry && lastEntry.snapshot) {
+        restoreBoardSnapshot(lastEntry.snapshot);
+      }
+      sparringRetryHint = cue;
+      renderSparringHighlights();
+      wizardAudio.playSelect('knight', 0);
+      notifyConfigChange();
+      return true;
+    }
+
+    function sparringRevealBest() {
+      if (!sparringPrompt) return false;
+      sparringPrompt = { ...sparringPrompt, stage: 2 };
+      renderSparringHighlights();
+      wizardAudio.playSelect('bishop', 0);
+      notifyConfigChange();
+      return true;
+    }
+
+    function sparringAcceptBest() {
+      if (!sparringPrompt || isAnimatingMove) return false;
+      const bestUci = sparringPrompt.decision.bestUci;
+      const coords = uciToCoords(bestUci);
+      if (!coords) return false;
+      const lastEntry = moveHistory.pop();
+      sparringPrompt = null;
+      sparringRetryHint = null;
+      sparringStats.acceptedBest += 1;
+      if (lastEntry && lastEntry.snapshot) {
+        restoreBoardSnapshot(lastEntry.snapshot);
+      }
+      executeChessMove(coords.fromR, coords.fromC, coords.toR, coords.toC, {
+        fromSparringAccept: true,
+        promotion: coords.promo || 'queen'
+      });
+      notifyConfigChange();
+      return true;
+    }
+
+    function sparringKeepMove() {
+      if (!sparringPrompt) return false;
+      sparringPrompt = null;
+      sparringRetryHint = null;
+      clearSquareHighlights();
+      triggerLiveEvalUpdate();
+      notifyConfigChange();
+      maybeScheduleAIMove();
+      return true;
+    }
+
+    function sparringMarkSavedToVault() {
+      if (!sparringPrompt || sparringPrompt.savedToVault) return false;
+      sparringPrompt = { ...sparringPrompt, savedToVault: true };
+      sparringStats.savedMistakes += 1;
+      notifyConfigChange();
+      return true;
+    }
+
+    function scheduleOpeningCourseOpponentReply() {
+      if (openingCourseState.opponentTimer) {
+        clearTimeout(openingCourseState.opponentTimer);
+        openingCourseState.opponentTimer = null;
+      }
+      const course = getOpeningCourseById(openingCourseState.courseId);
+      if (!openingCourseState.active || openingCourseState.completed || !course) return;
+      const step = course.steps[openingCourseState.stepIndex];
+      if (!step) return;
+      const stepColor = openingCourseState.stepIndex % 2 === 0 ? 'w' : 'b';
+      if (stepColor === course.playerSide) {
+        openingCourseState.expectedUci = step.uci;
+        renderOpeningCourseHighlights();
+        notifyConfigChange();
+        return;
+      }
+
+      openingCourseState.expectedUci = null;
+      openingCourseState.opponentTimer = setTimeout(() => {
+        openingCourseState.opponentTimer = null;
+        if (!openingCourseState.active || openingCourseState.completed || isAnimatingMove) return;
+        const coords = uciToCoords(step.uci);
+        if (!coords) return;
+        executeChessMove(coords.fromR, coords.fromC, coords.toR, coords.toC, {
+          fromOpeningCourse: true,
+          promotion: coords.promo || 'queen'
+        });
+      }, 480);
+    }
+
+    function finishOpeningCourseIfDone(course) {
+      if (openingCourseState.stepIndex < course.steps.length) return false;
+      openingCourseState.completed = true;
+      openingCourseState.expectedUci = null;
+      openingCourseState.hintRevealed = false;
+      openingCourseState.feedbackKind = 'completed';
+      openingCourseState.feedbackZh = course.middlegamePlanZh;
+      openingCourseState.feedbackEn = course.middlegamePlanEn;
+      const playerMoves = course.steps.filter((_, idx) => (idx % 2 === 0 ? 'w' : 'b') === course.playerSide).length;
+      recordOpeningCourseRun(course.id, playerMoves, openingCourseState.mistakesTotal);
+      clearSquareHighlights();
+      wizardAudio.playMatchStart();
+      notifyConfigChange();
+      return true;
+    }
+
+    function startOpeningCourse(courseId, blindOrOpts = false) {
+      const course = getOpeningCourseById(courseId);
+      if (!course) return false;
+      const blindMode =
+        typeof blindOrOpts === 'object' && blindOrOpts !== null
+          ? Boolean(blindOrOpts.blindMode)
+          : Boolean(blindOrOpts);
+      wizardAudio.unlock();
+      if (openingCourseState.opponentTimer) {
+        clearTimeout(openingCourseState.opponentTimer);
+        openingCourseState.opponentTimer = null;
+      }
+      broadcastSpectateMode = false;
+      playerColor = course.playerSide;
+      inHomeScreen = false;
+      viewingTrophyWall = false;
+      scriptedGameActive = false;
+      deliberateCandidate = null;
+      visionDrillState.active = false;
+      sparringPrompt = null;
+      sparringRetryHint = null;
+      sparringChecking = false;
+
+      // Preserve course state across resetChessBoard by initializing after reset
+      resetChessBoard(true, false);
+      openingCourseState.active = true;
+      openingCourseState.courseId = course.id;
+      openingCourseState.blindMode = blindMode;
+      openingCourseState.stepIndex = 0;
+      openingCourseState.completed = false;
+      openingCourseState.mistakesTotal = 0;
+      openingCourseState.mistakesOnStep = 0;
+      openingCourseState.hintRevealed = false;
+      openingCourseState.feedbackKind = 'info';
+      openingCourseState.feedbackZh = course.taglineZh;
+      openingCourseState.feedbackEn = course.taglineEn;
+      openingCourseState.expectedUci = course.playerSide === 'w' ? course.steps[0]?.uci || null : null;
+
+      if (aiTimer) {
+        clearTimeout(aiTimer);
+        aiTimer = null;
+      }
+      wizardAudio.playSelect('queen', 0);
+      notifyConfigChange();
+      scheduleOpeningCourseOpponentReply();
+      return true;
+    }
+
+    function stopOpeningCourse() {
+      if (openingCourseState.opponentTimer) {
+        clearTimeout(openingCourseState.opponentTimer);
+        openingCourseState.opponentTimer = null;
+      }
+      openingCourseState.active = false;
+      openingCourseState.courseId = null;
+      openingCourseState.completed = false;
+      openingCourseState.expectedUci = null;
+      clearSquareHighlights();
+      notifyConfigChange();
+      return true;
+    }
+
+    function revealOpeningHint() {
+      if (!openingCourseState.active || openingCourseState.completed) return false;
+      openingCourseState.hintRevealed = true;
+      const course = getOpeningCourseById(openingCourseState.courseId);
+      const step = course?.steps[openingCourseState.stepIndex];
+      if (step) {
+        openingCourseState.feedbackKind = 'hint';
+        openingCourseState.feedbackZh = `推荐走法：${step.san} — ${step.noteZh}`;
+        openingCourseState.feedbackEn = `Recommended: ${step.san} — ${step.noteEn}`;
+      }
+      renderOpeningCourseHighlights();
+      wizardAudio.playSelect('bishop', 0);
+      notifyConfigChange();
+      return true;
+    }
+
+    function toggleOpeningBlindMode(val) {
+      if (!openingCourseState.active) return false;
+      openingCourseState.blindMode = typeof val === 'boolean' ? val : !openingCourseState.blindMode;
+      notifyConfigChange();
+      return true;
+    }
+
+    function continueOpeningIntoSparring() {
+      if (!openingCourseState.active) return false;
+      const course = getOpeningCourseById(openingCourseState.courseId);
+      if (openingCourseState.opponentTimer) {
+        clearTimeout(openingCourseState.opponentTimer);
+        openingCourseState.opponentTimer = null;
+      }
+      openingCourseState.active = false;
+      openingCourseState.courseId = null;
+      openingCourseState.completed = false;
+      openingCourseState.expectedUci = null;
+      sparringMode = true;
+      try {
+        localStorage.setItem('wizard_chess_sparring_mode', '1');
+      } catch (e) {}
+      if (course) {
+        detectedOpening = `${course.nameZh} · ${course.nameEn}`;
+      }
+      clearSquareHighlights();
+      triggerLiveEvalUpdate();
+      notifyConfigChange();
+      maybeScheduleAIMove();
+      return true;
     }
 
     function analyzeCandidateOpponentThreats(fromR, fromC, toR, toC) {
@@ -3662,8 +4579,11 @@ export function initWizardChess() {
       lastBoardMove = { fromR, fromC, toR, toC };
 
       const isPromotionMove = piece.type === 'pawn' && (toR === 0 || toR === 7);
+      const fenBeforeMove = boardToFen(boardState, piece.color, Math.floor(uciMoveHistory.length / 2) + 1);
+      const uciHistoryBeforeMove = [...uciMoveHistory];
+      const playedUciMove = moveToUci(fromR, fromC, toR, toC, isPromotionMove ? 'q' : '');
       const openingBeforeMove = detectedOpening;
-      uciMoveHistory.push(moveToUci(fromR, fromC, toR, toC, isPromotionMove ? 'q' : ''));
+      uciMoveHistory.push(playedUciMove);
       displayMoveHistory.push(uciToFileRankLabel(fromR, fromC, toR, toC, isCapture));
       let newlyDetectedOpening = null;
       if (!activeDrillId) {
@@ -4181,6 +5101,95 @@ export function initWizardChess() {
           slowMoRemaining = 0.52;
         }
 
+        // Phase 4A: Opening & Trap Course step validation
+        if (openingCourseState.active && !openingCourseState.completed) {
+          const course = getOpeningCourseById(openingCourseState.courseId);
+          if (course) {
+            const expectedStep = course.steps[openingCourseState.stepIndex];
+            if (options.fromOpeningCourse) {
+              openingCourseState.stepIndex += 1;
+              if (expectedStep) {
+                openingCourseState.feedbackKind = 'info';
+                openingCourseState.feedbackZh = `${expectedStep.san}：${expectedStep.noteZh}`;
+                openingCourseState.feedbackEn = `${expectedStep.san}: ${expectedStep.noteEn}`;
+              }
+              if (!finishOpeningCourseIfDone(course)) {
+                openingCourseState.mistakesOnStep = 0;
+                openingCourseState.hintRevealed = false;
+                const nextStep = course.steps[openingCourseState.stepIndex];
+                openingCourseState.expectedUci = nextStep ? nextStep.uci : null;
+                renderOpeningCourseHighlights();
+                notifyConfigChange();
+              }
+              return landedPiece;
+            }
+
+            if (piece.color === course.playerSide && expectedStep) {
+              if (playedUciMove === expectedStep.uci) {
+                openingCourseState.stepIndex += 1;
+                openingCourseState.mistakesOnStep = 0;
+                openingCourseState.hintRevealed = false;
+                openingCourseState.feedbackKind = 'correct';
+                openingCourseState.feedbackZh = `走对了 ${expectedStep.san}！${expectedStep.noteZh}`;
+                openingCourseState.feedbackEn = `Correct — ${expectedStep.san}! ${expectedStep.noteEn}`;
+                wizardAudio.playSelect('queen', boardColToPan(toC));
+                if (!finishOpeningCourseIfDone(course)) {
+                  notifyConfigChange();
+                  scheduleOpeningCourseOpponentReply();
+                }
+                return landedPiece;
+              }
+
+              // Deviation or classic trap! Restore pre-move board cleanly and show targeted coaching hint
+              const lastEntry = moveHistory.pop();
+              if (lastEntry && lastEntry.snapshot) {
+                restoreBoardSnapshot(lastEntry.snapshot);
+              }
+              openingCourseState.mistakesTotal += 1;
+              openingCourseState.mistakesOnStep += 1;
+              openingCourseState.expectedUci = expectedStep.uci;
+              const trapHit = expectedStep.traps?.find((tr) => tr.wrongUci === playedUciMove);
+              if (trapHit) {
+                openingCourseState.feedbackKind = 'trap';
+                openingCourseState.feedbackZh = trapHit.warningZh;
+                openingCourseState.feedbackEn = trapHit.warningEn;
+              } else {
+                openingCourseState.feedbackKind = 'hint';
+                openingCourseState.feedbackZh =
+                  expectedStep.hintZh || `这步偏离了本条棋路思路，观察金色光环提示的棋子。`;
+                openingCourseState.feedbackEn =
+                  expectedStep.hintEn || `Off the course line—look at the highlighted piece for the thematic move.`;
+              }
+              renderOpeningCourseHighlights();
+              wizardAudio.playInvalidMove(boardColToPan(toC));
+              notifyConfigChange();
+              return landedPiece;
+            }
+          }
+        }
+
+        // Phase 4A: Live Guided Sparring post-move Socratic check
+        if (
+          sparringMode &&
+          piece.color === playerColor &&
+          !options.fromSparringAccept &&
+          !options.fromOpeningCourse &&
+          !openingCourseState.active &&
+          !gameOver &&
+          !scriptedGameActive &&
+          !visionDrillState.active
+        ) {
+          const fenAfterMove = boardToFen(boardState, currentTurn, Math.floor(uciMoveHistory.length / 2) + 1);
+          runSparringMoveCheck({
+            fenBefore: fenBeforeMove,
+            uciHistoryBefore: uciHistoryBeforeMove,
+            playedUci: playedUciMove,
+            fenAfter: fenAfterMove,
+            ply: uciMoveHistory.length
+          });
+          return landedPiece;
+        }
+
         triggerLiveEvalUpdate();
         notifyConfigChange();
         maybeScheduleAIMove();
@@ -4693,7 +5702,8 @@ export function initWizardChess() {
         aiTimer = null;
       }
       if (gameOver || isAnimatingMove || preMoveHighlightTask || aiThinking) return;
-      if (inHomeScreen || viewingTrophyWall || visionDrillState.active) return;
+      if (inHomeScreen || viewingTrophyWall || visionDrillState.active || broadcastSpectateMode) return;
+      if (sparringPrompt || sparringChecking || openingCourseState.active) return;
       if (scriptedGameActive) return;
       if (!aiAutoPlay) return;
 
@@ -5835,11 +6845,13 @@ export function initWizardChess() {
 
     function handleBoardSquareClick(clickedR, clickedC) {
       if (clickedR < 0 || clickedR > 7 || clickedC < 0 || clickedC > 7) return false;
-      if (inHomeScreen || viewingTrophyWall) return false;
+      if (inHomeScreen || viewingTrophyWall || broadcastSpectateMode) return false;
       if (visionDrillState.active) {
         return handleVisionDrillSquareClick(clickedR, clickedC);
       }
-      if (isAnimatingMove || gameOver || aiThinking) return false;
+      if (isAnimatingMove || gameOver || aiThinking || sparringChecking) return false;
+      if (sparringPrompt) return false;
+      if (openingCourseState.active && openingCourseState.completed) return false;
       if (!scriptedGameActive && currentTurn !== playerColor && (aiTimer !== null || aiThinking)) {
         return false;
       }
@@ -6158,12 +7170,9 @@ export function initWizardChess() {
       if (viewingTrophyWall) return;
       const scale = getBoardFramingScale();
       if (activeCameraPreset === 'top') {
-        const zSign = overheadCamSide === 'b' ? -1 : 1;
-        smoothCameraTo(
-          new THREE.Vector3(0, 0.78 + 3.72 * scale, zSign * (0.92 * scale)),
-          new THREE.Vector3(0, 0.78, 0),
-          0.55
-        );
+        const { pos, target } = getOverheadCameraPose(overheadCamSide);
+        setBoardCoordinateOrientation(overheadCamSide);
+        smoothCameraTo(pos, target, 0.55);
       } else if (activeCameraPreset === 'side') {
         const xSign = sideCamSide === 'west' ? -1 : 1;
         smoothCameraTo(
@@ -6345,6 +7354,44 @@ export function initWizardChess() {
       nextOtbVisionChallenge: () => nextOtbVisionChallenge(),
       revealOtbVisionTargets: () => revealOtbVisionTargets(),
       stopOtbVisionDrill: () => stopOtbVisionDrill(),
+      setSparringMode: (val) => {
+        sparringMode = Boolean(val);
+        try {
+          localStorage.setItem('wizard_chess_sparring_mode', sparringMode ? '1' : '0');
+        } catch (e) {}
+        if (!sparringMode) {
+          sparringChecking = false;
+          sparringRetryHint = null;
+          if (sparringPrompt) {
+            sparringPrompt = null;
+            clearSquareHighlights();
+            maybeScheduleAIMove();
+          }
+        } else if (!inHomeScreen && !gameOver && currentTurn === playerColor) {
+          triggerLiveEvalUpdate();
+        }
+        notifyConfigChange();
+      },
+      setSparringStrictness: (level) => {
+        sparringStrictness = level === 'strict' ? 'strict' : 'gentle';
+        try {
+          localStorage.setItem('wizard_chess_sparring_strictness', sparringStrictness);
+        } catch (e) {}
+        notifyConfigChange();
+      },
+      sparringRetryMove: () => sparringRetryMove(),
+      sparringRevealBest: () => sparringRevealBest(),
+      sparringAcceptBest: () => sparringAcceptBest(),
+      sparringKeepMove: () => sparringKeepMove(),
+      sparringMarkSavedToVault: () => sparringMarkSavedToVault(),
+      startOpeningCourse: (courseId, blindOrOpts = false) => startOpeningCourse(courseId, blindOrOpts),
+      stopOpeningCourse: () => stopOpeningCourse(),
+      revealOpeningHint: () => revealOpeningHint(),
+      toggleOpeningBlindMode: (val) => toggleOpeningBlindMode(val),
+      continueOpeningIntoSparring: () => continueOpeningIntoSparring(),
+      setBroadcastPosition: (opts) => setBroadcastPosition(opts),
+      exitBroadcastMode: (returnToHome = true) => exitBroadcastMode(returnToHome),
+      continueBroadcastIntoSparring: (fen, side = null) => continueBroadcastIntoSparring(fen, side),
       resetCameraView: () => resetCurrentCameraView(),
       setPieceBadgeMode: (mode) => {
         const nextMode = mode === 'off' || mode === 'hover' || mode === 'always' ? mode : 'hover';
@@ -6420,6 +7467,12 @@ export function initWizardChess() {
         if (opts.themeId) {
           applyPieceTheme(opts.themeId);
         }
+        if (typeof opts.sparringMode === 'boolean') {
+          sparringMode = opts.sparringMode;
+          try {
+            localStorage.setItem('wizard_chess_sparring_mode', sparringMode ? '1' : '0');
+          } catch (e) {}
+        }
         inHomeScreen = false;
         viewingTrophyWall = false;
         scriptedGameActive = false;
@@ -6434,6 +7487,17 @@ export function initWizardChess() {
           clearTimeout(aiTimer);
           aiTimer = null;
         }
+        if (openingCourseState.opponentTimer) {
+          clearTimeout(openingCourseState.opponentTimer);
+          openingCourseState.opponentTimer = null;
+        }
+        openingCourseState.active = false;
+        openingCourseState.courseId = null;
+        openingCourseState.completed = false;
+        sparringChecking = false;
+        sparringPrompt = null;
+        sparringRetryHint = null;
+        sparringCheckToken += 1;
         aiSearchSeq++;
         aiThinking = false;
         stockfishAgent.notifyNewGame(aiElo);

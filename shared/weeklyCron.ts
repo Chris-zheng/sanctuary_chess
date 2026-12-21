@@ -9,16 +9,25 @@
 // - Work already done is skipped: delivered runs, successful reports, and failures
 //   inside a retry window, so a repeated cron cannot burn the model budget twice.
 import { previousWeekStartMs } from './week.ts';
-import type { Locale } from './weeklyReport.ts';
+import type { WeeklyFacts } from './week.ts';
+import type { Locale, WeeklyReport } from './weeklyReport.ts';
 
 export interface CronUser {
   id: string;
   username: string;
   lichessUsername?: string;
+  email?: string;
   timezone: string;
   locale: Locale;
   /** How many training days the generated plan should fill. */
   trainingDaysPerWeek: number;
+  /** Whether automated weekly digest emails are enabled (default true). */
+  weeklyEmailEnabled?: boolean;
+}
+
+export interface CronGeneratedPayload {
+  facts: WeeklyFacts;
+  report: WeeklyReport;
 }
 
 export type SkipReason = 'delivered' | 'recently-failed' | 'report-exists';
@@ -28,7 +37,12 @@ export interface CronDeps {
   getRun(userId: string, weekStart: number): Promise<{ status: string; updatedAt: number } | null>;
   hasReport(userId: string, weekStart: number): Promise<boolean>;
   ingest(user: CronUser): Promise<void>;
-  generate(user: CronUser, weekStart: number): Promise<void>;
+  generate(user: CronUser, weekStart: number): Promise<CronGeneratedPayload | void>;
+  deliverEmail?(
+    user: CronUser,
+    weekStart: number,
+    payload: CronGeneratedPayload,
+  ): Promise<'sent' | 'skipped'>;
   log(message: string): void;
   /** How long a failed run is left alone before another attempt. */
   retryAfterMs: number;
@@ -40,6 +54,8 @@ export interface CronSummary {
   generated: number;
   skipped: number;
   failed: number;
+  emailed: number;
+  emailSkipped: number;
   generationEnabled: boolean;
 }
 
@@ -72,6 +88,8 @@ export async function runWeeklyCron(
     generated: 0,
     skipped: 0,
     failed: 0,
+    emailed: 0,
+    emailSkipped: 0,
     generationEnabled: options.generationEnabled,
   };
 
@@ -113,9 +131,28 @@ export async function runWeeklyCron(
         continue;
       }
 
-      await deps.generate(user, weekStart);
+      const generated = await deps.generate(user, weekStart);
       summary.generated += 1;
       deps.log(`[weekly-cron] generated user=${user.id} week=${weekStart}`);
+
+      // Best-effort email delivery: an email outage never invalidates the saved report.
+      if (generated && deps.deliverEmail) {
+        try {
+          const outcome = await deps.deliverEmail(user, weekStart, generated);
+          if (outcome === 'sent') {
+            summary.emailed += 1;
+            deps.log(`[weekly-cron] emailed user=${user.id} week=${weekStart}`);
+          } else {
+            summary.emailSkipped += 1;
+          }
+        } catch (emailErr) {
+          deps.log(
+            `[weekly-cron] email failed user=${user.id}: ${
+              emailErr instanceof Error ? emailErr.message : String(emailErr)
+            }`,
+          );
+        }
+      }
     } catch (err) {
       summary.failed += 1;
       deps.log(

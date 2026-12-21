@@ -105,3 +105,49 @@ jobs:
       - name: Validate Worker config
         if: runner.os == 'Linux'
         run: npm run worker:dry-run
+
+      # Verify schema.sql + delta migration runner apply cleanly to a fresh local D1 DB.
+      - name: Validate D1 baseline & delta migrations (local)
+        if: runner.os == 'Linux'
+        run: |
+          node node_modules/wrangler/bin/wrangler.js d1 execute wizard-chess-db --local --file=cloudflare/schema.sql
+          npm run worker:d1:migrate:delta -- --local
+
+  e2e:
+    name: e2e (ubuntu-latest)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build production bundle
+        run: npm run build
+
+      # Install playwright-core + Chromium outside the repo workspace so package.json
+      # and bun.lock stay strictly frozen and clean.
+      - name: Install Playwright Chromium
+        run: |
+          mkdir -p /tmp/pw
+          npm --prefix /tmp/pw install --no-save playwright-core@1.52.0
+          /tmp/pw/node_modules/.bin/playwright-core install --with-deps chromium
+
+      - name: Run Playwright E2E regression suite
+        env:
+          PLAYWRIGHT_MODULE_PATH: /tmp/pw/node_modules/playwright-core/index.mjs
+        run: npm run test:e2e
+

@@ -31,6 +31,10 @@ const EXPECTED_TABLES = [
   'unlocked_badges',
   'coach_reports',
   'mistake_cards',
+  'rate_limit_counters',
+  'password_reset_tokens',
+  'master_commentary_cache',
+  'schema_migrations',
 ];
 
 let server;
@@ -227,4 +231,93 @@ test('mistake_cards enforces uniqueness on (user_id, source, source_game_id, ply
   await insertCard('mc-u-1');
   await assert.rejects(() => insertCard('mc-u-2'), /UNIQUE|constraint/i);
 });
+
+test('legacy DB without lichess_username, weekly_email_enabled, or mistake_cards upgrades cleanly via schema.sql + delta migrations', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { readdirSync, readFileSync } = await import('node:fs');
+
+  const legacyDb = new DatabaseSync(':memory:');
+  // Simulate a pre-Phase-2B production D1 database missing `users.lichess_username`,
+  // `user_preferences.weekly_email_enabled`, and `mistake_cards`.
+  legacyDb.exec(`
+    CREATE TABLE users (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      password_hash TEXT NOT NULL,
+      chesscom_username TEXT DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE user_preferences (
+      user_id TEXT PRIMARY KEY,
+      timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+      locale TEXT NOT NULL DEFAULT 'zh',
+      weekly_report_enabled INTEGER NOT NULL DEFAULT 1,
+      training_days_per_week INTEGER NOT NULL DEFAULT 3,
+      updated_at INTEGER NOT NULL
+    );
+    INSERT INTO users (id, username, email, password_hash, chesscom_username, created_at, updated_at)
+    VALUES ('legacy-u1', 'legacy_player', 'legacy@example.com', 'hash', 'hikaru', 1000, 1000);
+    INSERT INTO user_preferences (user_id, timezone, locale, weekly_report_enabled, training_days_per_week, updated_at)
+    VALUES ('legacy-u1', 'UTC', 'en', 1, 4, 1000);
+  `);
+
+  // Step 1: Apply baseline schema.sql (creates mistake_cards, schema_migrations, etc.)
+  const schemaSql = readFileSync(new URL('../cloudflare/schema.sql', import.meta.url), 'utf8');
+  for (const stmt of splitSqlStatements(schemaSql)) {
+    legacyDb.exec(stmt);
+  }
+
+  // Step 2: Apply every delta migration in cloudflare/migrations/*.sql in sorted order
+  const migrationsDir = new URL('../cloudflare/migrations/', import.meta.url);
+  const files = readdirSync(migrationsDir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort();
+  assert.ok(files.includes('0001_add_lichess_username.sql'));
+  assert.ok(files.includes('0002_add_weekly_email_enabled.sql'));
+  assert.ok(files.includes('0003_master_commentary_cache.sql'));
+
+  for (const file of files) {
+    const sql = readFileSync(new URL(file, migrationsDir), 'utf8');
+    for (const stmt of splitSqlStatements(sql)) {
+      legacyDb.exec(stmt);
+    }
+    const version = file.replace(/\.sql$/, '');
+    legacyDb
+      .prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+      .run(version, Date.now());
+  }
+
+  // Verify upgraded users & user_preferences tables preserve legacy rows and accept new columns
+  legacyDb
+    .prepare('UPDATE users SET lichess_username = ? WHERE id = ?')
+    .run('DrNykterstein', 'legacy-u1');
+  const userRow = legacyDb
+    .prepare('SELECT username, chesscom_username, lichess_username FROM users WHERE id = ?')
+    .get('legacy-u1');
+  assert.equal(userRow.username, 'legacy_player');
+  assert.equal(userRow.chesscom_username, 'hikaru');
+  assert.equal(userRow.lichess_username, 'DrNykterstein');
+
+  const prefRow = legacyDb
+    .prepare('SELECT timezone, locale, weekly_email_enabled, training_days_per_week FROM user_preferences WHERE user_id = ?')
+    .get('legacy-u1');
+  assert.equal(prefRow.timezone, 'UTC');
+  assert.equal(prefRow.locale, 'en');
+  assert.equal(prefRow.weekly_email_enabled, 1);
+  assert.equal(prefRow.training_days_per_week, 4);
+
+  // Verify all 14 tables now exist
+  const tableRows = legacyDb
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+    .all();
+  const tableNames = tableRows.map((r) => r.name);
+  for (const expected of EXPECTED_TABLES) {
+    assert.ok(tableNames.includes(expected), `upgraded DB missing table ${expected}`);
+  }
+
+  legacyDb.close();
+});
+
 

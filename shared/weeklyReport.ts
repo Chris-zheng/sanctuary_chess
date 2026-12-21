@@ -19,9 +19,6 @@ export type PlanKind = 'drill' | 'opening' | 'puzzle' | 'game' | 'study';
 
 const PLAN_KINDS: PlanKind[] = ['drill', 'opening', 'puzzle', 'game', 'study'];
 
-/** Seven training days plus one spare, so a slightly long plan still fits. */
-const MAX_PLAN_ITEMS = 8;
-
 export interface PlanItem {
   kind: PlanKind;
   title: string;
@@ -87,15 +84,33 @@ function itemList(
   });
 }
 
-function planItems(value: unknown, issues: string[]): PlanItem[] {
+function planItems(
+  value: unknown,
+  issues: string[],
+  trainingDaysPerWeek?: number,
+): PlanItem[] {
   if (!Array.isArray(value) || value.length === 0) {
     issues.push('trainingPlan must be a non-empty array');
     return [];
   }
 
-  // The cap bounds the output size, not the plan: the user can ask for up to seven
-  // training days, and truncating to four made that preference impossible to honour.
-  return value.slice(0, MAX_PLAN_ITEMS).map((entry, index) => {
+  let limit = 4;
+  if (
+    typeof trainingDaysPerWeek === 'number' &&
+    Number.isFinite(trainingDaysPerWeek) &&
+    trainingDaysPerWeek >= 1
+  ) {
+    const requested = Math.trunc(trainingDaysPerWeek);
+    const min = Math.max(1, requested - 2);
+    const max = Math.min(10, requested + 2);
+    if (value.length < min || value.length > max) {
+      issues.push(`trainingPlan has ${value.length} items, expected about ${requested}`);
+      return [];
+    }
+    limit = max;
+  }
+
+  return value.slice(0, limit).map((entry, index) => {
     const record = (entry ?? {}) as Record<string, unknown>;
     const rawKind = String(record.kind ?? '').trim().toLowerCase();
     const kind = (PLAN_KINDS as string[]).includes(rawKind) ? (rawKind as PlanKind) : 'study';
@@ -111,29 +126,8 @@ function planItems(value: unknown, issues: string[]): PlanItem[] {
   });
 }
 
-/**
- * The plan length is a user preference (how many training days they want), so it is
- * checked here — but leniently. Losing a whole report because the model wrote four
- * items instead of five is a worse outcome than a plan that is one item short, so
- * only a gross mismatch (less than N-1, or more than N+2) fails validation and walks
- * to the next provider.
- */
-function checkedPlan(value: unknown, issues: string[], expectedPlanDays?: number): PlanItem[] {
-  const plan = planItems(value, issues);
-  if (!expectedPlanDays || plan.length === 0) return plan;
-
-  const min = Math.max(1, expectedPlanDays - 1);
-  const max = expectedPlanDays + 2;
-  if (plan.length < min || plan.length > max) {
-    issues.push(
-      `trainingPlan has ${plan.length} items, expected about ${expectedPlanDays} (allowed ${min}-${max})`,
-    );
-  }
-  return plan;
-}
-
 /** Validates and normalises model output into the stored report shape. */
-export function parseWeeklyReport(raw: unknown, expectedPlanDays?: number): WeeklyReport {
+export function parseWeeklyReport(raw: unknown, trainingDaysPerWeek?: number): WeeklyReport {
   const issues: string[] = [];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new ReportValidationError(['output must be a JSON object']);
@@ -146,7 +140,7 @@ export function parseWeeklyReport(raw: unknown, expectedPlanDays?: number): Week
     summary: requiredString(value.summary, 'summary', 400, issues),
     strengths: itemList(value.strengths, 'strengths', 3, issues),
     weaknesses: itemList(value.weaknesses, 'weaknesses', 3, issues),
-    trainingPlan: checkedPlan(value.trainingPlan, issues, expectedPlanDays),
+    trainingPlan: planItems(value.trainingPlan, issues, trainingDaysPerWeek),
     encouragement: optionalString(value.encouragement, 80),
   };
 
@@ -197,7 +191,7 @@ const OUTPUT_SHAPE = `{
 export function buildReportMessages(
   facts: WeeklyFacts,
   locale: Locale,
-  planDays?: number,
+  trainingDaysPerWeek?: number,
 ): { system: string; user: string } {
   const noGames = facts.totals.games === 0 && facts.site.games === 0;
   const hasSite = facts.site.games > 0;
@@ -206,13 +200,17 @@ export function buildReportMessages(
   const languageRule =
     locale === 'en' ? 'Write the JSON string values in English.' : 'JSON 的字符串内容用简体中文书写。';
 
-  // The user picks how many days a week they can train; the plan has to match it or
-  // the setting is decorative.
-  const planRule = planDays
-    ? locale === 'en'
-      ? `The player trains ${planDays} day(s) per week. The trainingPlan must contain exactly ${planDays} items, one per training day.`
-      : `该棋手每周训练 ${planDays} 天。trainingPlan 必须正好 ${planDays} 条，每条对应一个训练日。`
-    : '';
+  const trainingDaysRule =
+    typeof trainingDaysPerWeek === 'number' &&
+    Number.isFinite(trainingDaysPerWeek) &&
+    trainingDaysPerWeek >= 1
+      ? (() => {
+          const days = Math.trunc(trainingDaysPerWeek);
+          return locale === 'en'
+            ? `The player trains ${days} day(s) per week; include about ${days} concrete items in trainingPlan (roughly one per training day).`
+            : `该玩家计划每周训练 ${days} 天，请在 trainingPlan 中安排约 ${days} 项具体训练任务（大致对应每天 1 项）。`;
+        })()
+      : '';
 
   const noGamesRule = noGames
     ? locale === 'en'
@@ -246,7 +244,7 @@ export function buildReportMessages(
     OUTPUT_SHAPE,
     '',
     languageRule,
-    planRule,
+    trainingDaysRule,
     siteRule,
     behavioralRule,
     noGamesRule,
@@ -297,7 +295,6 @@ export interface GenerateOptions {
   weekStart: number;
   timezone: string;
   locale: Locale;
-  /** How many training days the plan should fill (user preference). */
   trainingDaysPerWeek?: number;
   /**
    * Best-effort import hook, called once when the week contains no external games.

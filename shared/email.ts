@@ -32,6 +32,7 @@ export interface EmailMessage {
   to: string;
   subject: string;
   text: string;
+  html?: string;
 }
 
 export const DEFAULT_EMAIL_API_URL = 'https://api.resend.com/emails';
@@ -59,18 +60,23 @@ export async function sendEmail(
   config: EmailConfig,
   message: EmailMessage,
 ): Promise<void> {
+  const payload: Record<string, unknown> = {
+    from: config.from,
+    to: [message.to],
+    subject: message.subject,
+    text: message.text,
+  };
+  if (message.html) {
+    payload.html = message.html;
+  }
+
   const response = await fetchImpl(config.apiUrl, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${config.apiKey}`,
     },
-    body: JSON.stringify({
-      from: config.from,
-      to: [message.to],
-      subject: message.subject,
-      text: message.text,
-    }),
+    body: JSON.stringify(payload),
   });
 
   if (!response.ok) {

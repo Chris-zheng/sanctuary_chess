@@ -5,8 +5,6 @@
  */
 import { ChessComError, fetchRecentGames } from '../shared/chesscom.ts';
 import { LichessError, fetchLichessRecentGames, validateLichessUsername } from '../shared/lichess.ts';
-import { sendWebPush } from '../shared/webpush.ts';
-import type { VapidKeys } from '../shared/webpush.ts';
 import {
   isValidReviewGrade,
   sanitizeMistakeCardInput,
@@ -15,10 +13,11 @@ import {
 } from '../shared/srs.ts';
 import type { MistakeCard } from '../shared/srs.ts';
 import { generateWeeklyReport, ReportValidationError } from '../shared/weeklyReport.ts';
-import type { Locale, PlanItem, RunStatus, WeeklyStore } from '../shared/weeklyReport.ts';
+import type { Locale, PlanItem, RunStatus, WeeklyReport, WeeklyStore } from '../shared/weeklyReport.ts';
 import { toSiteMatch } from '../shared/week.ts';
 import { rowsToPgn } from '../shared/pgn.ts';
 import { emailConfigFromEnv, sendEmail } from '../shared/email.ts';
+import { buildWeeklyDigestEmail, shouldSendWeeklyEmail } from '../shared/weeklyEmail.ts';
 import { RESET_TTL_MS, resetEmail, resetLink } from '../shared/passwordReset.ts';
 import type { SiteMatchRow, StoredGame } from '../shared/week.ts';
 import { previousWeekStartMs, weekStartMs } from '../shared/week.ts';
@@ -40,14 +39,31 @@ import type {
   CrossWeekMistakeRow,
 } from '../shared/longitudinalReport.ts';
 import type { WeeklyFacts } from '../shared/week.ts';
+import {
+  fetchLichessBroadcastRound,
+  fetchLichessTopBroadcasts,
+  getCuratedMasterGameSummaries,
+  isValidRoundId,
+  type MasterBroadcastEvent,
+  type MasterGameSummary,
+} from '../shared/masterBroadcast.ts';
+import {
+  buildMasterCommentaryCacheKey,
+  buildPositionFacts,
+  generateAiMasterCommentary,
+  generateLocalMasterCommentary,
+  parseMasterCommentaryBody,
+  type MasterMoveCommentary,
+} from '../shared/masterCommentary.ts';
 
-export /** Minimal shape of the Workers execution context (no workers-types here). */
-interface ExecutionContext {
-  waitUntil(promise: Promise<unknown>): void;
-  passThroughOnException?(): void;
-}
+let workerMasterEventsCache: {
+  expiresAt: number;
+  liveEvents: MasterBroadcastEvent[];
+  liveAvailable: boolean;
+} | null = null;
+const workerMasterRoundCache = new Map<string, { expiresAt: number; games: MasterGameSummary[] }>();
 
-interface Env {
+export interface Env {
   DB: D1Database;
   ASSETS?: Fetcher;
   // Cloudflare rate-limiting bindings (see wrangler.toml). Optional so local
@@ -57,10 +73,6 @@ interface Env {
   // Report generation credentials (wrangler secret / .dev.vars). Absent means the
   // generate endpoint reports LLM_NOT_CONFIGURED and cron stays ingest-only.
   LLM_API_KEY?: string;
-  // Web Push (VAPID). Absent means the notify path is skipped, not an error.
-  VAPID_PUBLIC_KEY?: string;
-  VAPID_PRIVATE_KEY?: string;
-  VAPID_SUBJECT?: string;
   LLM_BASE_URL?: string;
   LLM_MODEL?: string;
   LLM_TIMEOUT_MS?: string;
@@ -75,6 +87,8 @@ interface Env {
   EMAIL_API_KEY?: string;
   EMAIL_FROM?: string;
   EMAIL_API_URL?: string;
+  /** Canonical public origin for links inside cron-sent emails (defaults to https://chess.survivalos.app). */
+  PUBLIC_ORIGIN?: string;
   /** Language for system-sent email when the user's preference is unknown. */
   DEFAULT_LOCALE?: string;
   /** Upper bound on players handled per cron invocation (default 10, hard cap 25). */
@@ -103,55 +117,6 @@ interface Fetcher {
 const SESSION_COOKIE_NAME = 'wc_cf_session';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-/**
- * Pushes "your weekly report is ready" to every device the user registered.
- *
- * Best effort by design: a push failure must never fail the report that already exists.
- * Dead endpoints (410/404) are deleted so the next send skips them.
- */
-async function notifyWeeklyReport(
-  env: Env,
-  userId: string,
-  payload: { title: string; body: string; url: string },
-): Promise<void> {
-  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return;
-
-  const keys: VapidKeys = {
-    publicKey: env.VAPID_PUBLIC_KEY,
-    privateKey: env.VAPID_PRIVATE_KEY,
-    subject: env.VAPID_SUBJECT || 'mailto:admin@survivalos.app',
-  };
-
-  const rows = await env.DB.prepare(
-    'SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?',
-  )
-    .bind(userId)
-    .all<{ id: string; endpoint: string; p256dh: string; auth: string }>();
-
-  for (const row of rows.results ?? []) {
-    try {
-      const result = await sendWebPush(
-        fetch,
-        { endpoint: row.endpoint, p256dh: row.p256dh, auth: row.auth },
-        payload,
-        keys,
-      );
-      if (result.gone) {
-        await env.DB.prepare('DELETE FROM push_subscriptions WHERE id = ?').bind(row.id).run();
-      } else if (result.ok) {
-        await env.DB.prepare('UPDATE push_subscriptions SET last_success_at = ? WHERE id = ?')
-          .bind(Date.now(), row.id)
-          .run();
-      } else {
-        console.warn(`[push] ${result.status} for subscription ${row.id}`);
-      }
-    } catch (err) {
-      console.warn(
-        `[push] failed for subscription ${row.id}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-}
 function hexFromBytes(bytes: Uint8Array): string {
   return Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
@@ -761,7 +726,7 @@ function createWorkerWeeklyStore(db: D1Database): WeeklyStore {
 }
 
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) {
       if (env.ASSETS) return env.ASSETS.fetch(request);
@@ -804,7 +769,7 @@ export default {
           }
         }
       } else if (
-        url.pathname.startsWith('/api/user/') &&
+        (url.pathname.startsWith('/api/user/') || url.pathname.startsWith('/api/masters/')) &&
         (await rateLimitExceeded(env.API_RATE_LIMITER, `ip:${clientIp}`))
       ) {
         return rateLimitedResponse();
@@ -818,7 +783,28 @@ export default {
     if (url.pathname === '/api/health' && method === 'GET') {
       try {
         await env.DB.prepare('SELECT 1 AS ok').first();
-        return jsonResp({ ok: true, provider: 'cloudflare_d1', timestamp: Date.now() });
+        let schemaVersion: string | null = null;
+        try {
+          const mig = await env.DB.prepare(
+            'SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1',
+          ).first<{ version?: string }>();
+          if (mig?.version) schemaVersion = String(mig.version);
+        } catch {
+          // Tolerate databases initialized prior to schema_migrations.
+        }
+        const emailCfg = emailConfigFromEnv({
+          EMAIL_API_KEY: env.EMAIL_API_KEY,
+          EMAIL_FROM: env.EMAIL_FROM,
+          EMAIL_API_URL: env.EMAIL_API_URL,
+        });
+        return jsonResp({
+          ok: true,
+          provider: 'cloudflare_d1',
+          timestamp: Date.now(),
+          llmConfigured: anyLlmConfigured(llmEnv(env)),
+          emailConfigured: Boolean(emailCfg),
+          schemaVersion,
+        });
       } catch {
         return jsonResp({ ok: false, error: 'DB_UNAVAILABLE' }, 503);
       }
@@ -1279,30 +1265,31 @@ export default {
       const row = await env.DB.prepare('SELECT * FROM user_preferences WHERE user_id = ?')
         .bind(authUser.id)
         .first<PreferenceRow & { updated_at?: number }>();
-
+      const prefs = normalizePreferences(row);
       return jsonResp({
-        ...normalizePreferences(row),
+        ...prefs,
         updatedAt: row?.updated_at ? Number(row.updated_at) : null,
       });
     }
 
     if (url.pathname === '/api/user/preferences' && method === 'PATCH') {
+      const body = await request.json().catch(() => null);
       const existing = await env.DB.prepare('SELECT * FROM user_preferences WHERE user_id = ?')
         .bind(authUser.id)
         .first<PreferenceRow>();
-
-      const body = await request.json().catch(() => null);
-      // Validation, defaults and the upsert live in shared/preferences.ts so this
-      // Worker and the Express server cannot drift apart.
-      const patched = applyPreferencePatch(body, existing);
-      if (!patched.ok) return jsonResp({ error: patched.error }, 400);
+      const result = applyPreferencePatch(body, existing);
+      if (!result.ok) return jsonResp({ error: result.error }, 400);
 
       const now = Date.now();
       await env.DB.prepare(UPSERT_PREFERENCES_SQL)
-        .bind(...preferenceParams(authUser.id, patched.value, now))
+        .bind(...preferenceParams(authUser.id, result.value, now))
         .run();
 
-      return jsonResp({ ok: true, ...patched.value, updatedAt: now });
+      return jsonResp({
+        ok: true,
+        ...result.value,
+        updatedAt: now,
+      });
     }
 
     if (url.pathname === '/api/user/chesscom/sync' && method === 'POST') {
@@ -1666,67 +1653,6 @@ export default {
       });
     }
 
-    // -------------------------------------------------------------------------
-    // Web Push: subscription bookkeeping. Sending happens after a report is stored.
-    // -------------------------------------------------------------------------
-    if (url.pathname === '/api/user/push' && method === 'GET') {
-      const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?')
-        .bind(authUser.id)
-        .first<{ n: number }>();
-      return jsonResp({
-        configured: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY),
-        publicKey: env.VAPID_PUBLIC_KEY || null,
-        subscriptions: Number(row?.n ?? 0),
-      });
-    }
-
-    if (url.pathname === '/api/user/push/subscribe' && method === 'POST') {
-      const body = (await request.json().catch(() => null)) as {
-        endpoint?: unknown;
-        p256dh?: unknown;
-        auth?: unknown;
-      } | null;
-
-      const endpoint = String(body?.endpoint || '').trim();
-      const p256dh = String(body?.p256dh || '').trim();
-      const auth = String(body?.auth || '').trim();
-
-      // Shape checks only: the browser produced these values, and a malformed one can
-      // only make its own device unreachable.
-      if (!/^https:\/\/[^\s]{8,900}$/.test(endpoint)) {
-        return jsonResp({ error: 'INVALID_PUSH_ENDPOINT' }, 400);
-      }
-      if (!/^[A-Za-z0-9_-]{80,120}$/.test(p256dh) || !/^[A-Za-z0-9_-]{20,30}$/.test(auth)) {
-        return jsonResp({ error: 'INVALID_PUSH_KEYS' }, 400);
-      }
-
-      const now = Date.now();
-      const id = crypto.randomUUID();
-      // One row per endpoint: re-subscribing on the same device must not duplicate sends.
-      await env.DB.prepare(
-        `INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(endpoint) DO UPDATE SET
-           user_id = excluded.user_id,
-           p256dh = excluded.p256dh,
-           auth = excluded.auth`,
-      )
-        .bind(id, authUser.id, endpoint, p256dh, auth, now)
-        .run();
-
-      return jsonResp({ ok: true });
-    }
-
-    if (url.pathname === '/api/user/push/unsubscribe' && method === 'POST') {
-      const body = (await request.json().catch(() => null)) as { endpoint?: unknown } | null;
-      const endpoint = String(body?.endpoint || '').trim();
-      if (endpoint) {
-        await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?')
-          .bind(authUser.id, endpoint)
-          .run();
-      }
-      return jsonResp({ ok: true });
-    }
     if (url.pathname === '/api/user/weekly/reports' && method === 'GET') {
       const authUser = await getAuthenticatedUser(request, env);
       if (!authUser) return jsonResp({ error: 'UNAUTHORIZED' }, 401);
@@ -1757,9 +1683,16 @@ export default {
         };
       });
 
+      const emailCfg = emailConfigFromEnv({
+        EMAIL_API_KEY: env.EMAIL_API_KEY,
+        EMAIL_FROM: env.EMAIL_FROM,
+        EMAIL_API_URL: env.EMAIL_API_URL,
+      });
+
       return jsonResp({
         reports,
         generationEnabled: anyLlmConfigured(llmEnv(env)),
+        emailEnabled: Boolean(emailCfg),
       });
     }
 
@@ -1934,6 +1867,84 @@ export default {
       return jsonResp({ ok: true, status });
     }
 
+    if (url.pathname === '/api/user/weekly/email' && method === 'POST') {
+      const authUser = await getAuthenticatedUser(request, env);
+      if (!authUser) return jsonResp({ error: 'UNAUTHORIZED' }, 401);
+
+      const emailConfig = emailConfigFromEnv({
+        EMAIL_API_KEY: env.EMAIL_API_KEY,
+        EMAIL_FROM: env.EMAIL_FROM,
+        EMAIL_API_URL: env.EMAIL_API_URL,
+      });
+      if (!emailConfig) return jsonResp({ error: 'EMAIL_NOT_CONFIGURED' }, 503);
+
+      const body = (await request.json().catch(() => null)) as { weekStart?: unknown } | null;
+      const requested = Number(body?.weekStart);
+      const hasWeek = Number.isFinite(requested) && requested > 0;
+
+      const [row, prefRow] = await Promise.all([
+        (hasWeek
+          ? env.DB.prepare(
+              `SELECT week_start, facts_json, report_json
+                 FROM weekly_reports WHERE user_id = ? AND week_start = ?`,
+            ).bind(authUser.id, Math.trunc(requested))
+          : env.DB.prepare(
+              `SELECT week_start, facts_json, report_json
+                 FROM weekly_reports WHERE user_id = ?
+                 ORDER BY week_start DESC LIMIT 1`,
+            ).bind(authUser.id)
+        ).first<{ week_start: number; facts_json: string; report_json: string }>(),
+        env.DB.prepare('SELECT * FROM user_preferences WHERE user_id = ?')
+          .bind(authUser.id)
+          .first<PreferenceRow>(),
+      ]);
+
+      if (!row) return jsonResp({ error: 'REPORT_NOT_FOUND' }, 404);
+
+      const planRows = await env.DB.prepare(
+        `SELECT id, kind, title, detail, target_ref, target_value
+           FROM weekly_plan_items
+          WHERE user_id = ? AND week_start = ?
+          ORDER BY position ASC`,
+      )
+        .bind(authUser.id, Number(row.week_start))
+        .all<{
+          id: string;
+          kind: string;
+          title: string;
+          detail: string | null;
+          target_ref: string | null;
+          target_value: number | null;
+        }>();
+
+      const prefs = normalizePreferences(prefRow);
+      const origin = (env.PUBLIC_ORIGIN || '').trim() || url.origin;
+
+      try {
+        const message = buildWeeklyDigestEmail({
+          to: authUser.email,
+          username: authUser.username,
+          weekStart: Number(row.week_start),
+          locale: prefs.locale,
+          facts: JSON.parse(String(row.facts_json)) as WeeklyFacts,
+          report: JSON.parse(String(row.report_json)) as WeeklyReport,
+          planItems: planRows.results.map((item) => ({
+            id: String(item.id),
+            kind: String(item.kind),
+            title: String(item.title),
+            detail: item.detail,
+            targetRef: item.target_ref,
+            targetValue: item.target_value === null ? null : Number(item.target_value),
+          })),
+          origin,
+        });
+        await sendEmail(fetch, emailConfig, message);
+        return jsonResp({ ok: true, weekStart: Number(row.week_start), sentTo: authUser.email });
+      } catch {
+        return jsonResp({ error: 'EMAIL_SEND_FAILED' }, 502);
+      }
+    }
+
     if (url.pathname === '/api/user/weekly/generate' && method === 'POST') {
       const authUser = await getAuthenticatedUser(request, env);
       if (!authUser) return jsonResp({ error: 'UNAUTHORIZED' }, 401);
@@ -1943,7 +1954,10 @@ export default {
       )
         .bind(authUser.id)
         .first<PreferenceRow>();
-      const { timezone, locale, trainingDaysPerWeek } = normalizePreferences(prefs);
+      const normalizedPrefs = normalizePreferences(prefs);
+      const timezone = normalizedPrefs.timezone;
+      const locale: Locale = normalizedPrefs.locale;
+      const trainingDaysPerWeek = normalizedPrefs.trainingDaysPerWeek;
 
       // Resolved after the locale is known: each report language may use a
       // different provider, and the other language's provider is the backup.
@@ -1999,16 +2013,6 @@ export default {
           },
         });
 
-        // ctx.waitUntil, not fire-and-forget: once the response is returned the runtime may
-        // cancel pending work, which silently dropped every push.
-        ctx.waitUntil(
-          notifyWeeklyReport(env, authUser.id, {
-            title: '本周教练报告已生成',
-            body: result.report.headline,
-            url: '/report',
-          }).catch(() => {}),
-        );
-
         return jsonResp({
           ok: true,
           weekStart,
@@ -2033,6 +2037,154 @@ export default {
       }
     }
 
+    // --- Phase 4B: Top-GM Live Broadcasts & AI Move Commentary ---
+    if (url.pathname === '/api/masters/events' && method === 'GET') {
+      const curatedGames = getCuratedMasterGameSummaries();
+      const now = Date.now();
+      const llmConfigured = anyLlmConfigured(llmEnv(env));
+
+      if (workerMasterEventsCache && workerMasterEventsCache.expiresAt > now) {
+        return jsonResp({
+          liveEvents: workerMasterEventsCache.liveEvents,
+          curatedGames,
+          liveAvailable: workerMasterEventsCache.liveAvailable,
+          fetchedAt: now,
+          llmConfigured,
+        });
+      }
+
+      let liveEvents: MasterBroadcastEvent[] = [];
+      let liveAvailable = false;
+      try {
+        liveEvents = await fetchLichessTopBroadcasts(fetch, 10);
+        liveAvailable = liveEvents.length > 0;
+        workerMasterEventsCache = { expiresAt: now + 60_000, liveEvents, liveAvailable };
+      } catch {
+        workerMasterEventsCache = { expiresAt: now + 15_000, liveEvents: [], liveAvailable: false };
+      }
+
+      return jsonResp({
+        liveEvents,
+        curatedGames,
+        liveAvailable,
+        fetchedAt: now,
+        llmConfigured,
+      });
+    }
+
+    if (url.pathname.startsWith('/api/masters/round/') && method === 'GET') {
+      const roundId = decodeURIComponent(url.pathname.slice('/api/masters/round/'.length)).trim();
+      if (!isValidRoundId(roundId)) {
+        return jsonResp({ error: 'INVALID_ROUND_ID' }, 400);
+      }
+
+      const now = Date.now();
+      const hit = workerMasterRoundCache.get(roundId);
+      if (hit && hit.expiresAt > now) {
+        return jsonResp({ roundId, games: hit.games, fetchedAt: now, cached: true });
+      }
+
+      try {
+        const eventFallback = url.searchParams.get('event')?.slice(0, 100) || undefined;
+        const roundFallback = url.searchParams.get('round')?.slice(0, 60) || undefined;
+        const games = await fetchLichessBroadcastRound(fetch, roundId, {
+          eventFallback,
+          roundFallback,
+        });
+        if (workerMasterRoundCache.size > 40) workerMasterRoundCache.clear();
+        workerMasterRoundCache.set(roundId, { expiresAt: now + 45_000, games });
+        return jsonResp({ roundId, games, fetchedAt: now, cached: false });
+      } catch {
+        return jsonResp({ error: 'BROADCAST_ROUND_FETCH_FAILED', roundId, games: [] }, 502);
+      }
+    }
+
+    if (url.pathname === '/api/masters/comment' && method === 'POST') {
+      const body = await request.json().catch(() => null);
+      const parsed = parseMasterCommentaryBody(body);
+      if (!parsed) {
+        return jsonResp({ error: 'INVALID_COMMENTARY_REQUEST' }, 400);
+      }
+
+      const facts = buildPositionFacts(parsed);
+      if (!facts) {
+        return jsonResp({ error: 'INVALID_MOVE_CONTEXT' }, 400);
+      }
+
+      const cacheKey = buildMasterCommentaryCacheKey(parsed);
+      const providers = llmProviderChain(
+        llmEnv(env),
+        parsed.locale,
+        parsed.locale === 'zh' ? 'en' : 'zh',
+      );
+      const llmConfigured = providers.length > 0;
+
+      try {
+        const cachedRow = await env.DB.prepare(
+          'SELECT payload_json, model FROM master_commentary_cache WHERE cache_key = ?',
+        )
+          .bind(cacheKey)
+          .first<{ payload_json?: string; model?: string | null }>();
+        if (cachedRow?.payload_json) {
+          const stored = JSON.parse(String(cachedRow.payload_json)) as MasterMoveCommentary;
+          return jsonResp({
+            commentary: { ...stored, source: 'cache', model: cachedRow.model ?? stored.model ?? null },
+            cached: true,
+            llmConfigured,
+          });
+        }
+      } catch {
+        // Ignore transient cache lookup errors.
+      }
+
+      if (llmConfigured) {
+        try {
+          const result = await generateAiMasterCommentary({
+            fetchImpl: fetch,
+            providers,
+            req: parsed,
+          });
+          try {
+            await env.DB.prepare(
+              `INSERT INTO master_commentary_cache
+                 (cache_key, game_key, ply, locale, payload_json, model, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(cache_key) DO UPDATE SET
+                 payload_json = excluded.payload_json,
+                 model = excluded.model,
+                 created_at = excluded.created_at`,
+            )
+              .bind(
+                cacheKey,
+                parsed.gameKey,
+                parsed.ply,
+                parsed.locale,
+                JSON.stringify(result.commentary),
+                result.model,
+                Date.now(),
+              )
+              .run();
+          } catch {
+            // Ignore non-fatal cache write failure.
+          }
+          return jsonResp({
+            commentary: result.commentary,
+            cached: false,
+            llmConfigured: true,
+          });
+        } catch {
+          // Fall through cleanly to local tactical commentary.
+        }
+      }
+
+      return jsonResp({
+        commentary: generateLocalMasterCommentary(parsed),
+        cached: false,
+        llmConfigured,
+        fallback: true,
+      });
+    }
+
     return jsonResp({ error: 'NOT_FOUND' }, 404);
   },
 
@@ -2052,7 +2204,8 @@ export default {
       {
         listUsers: async (limit) => {
           const rows = await env.DB.prepare(
-            `SELECT u.id, u.chesscom_username, u.lichess_username, p.timezone, p.locale, p.training_days_per_week
+            `SELECT u.id, u.email, u.chesscom_username, u.lichess_username,
+                    p.timezone, p.locale, p.weekly_email_enabled, p.training_days_per_week
                FROM users u
                LEFT JOIN user_preferences p ON p.user_id = u.id
               WHERE (u.chesscom_username != '' OR COALESCE(u.lichess_username, '') != '')
@@ -2063,24 +2216,28 @@ export default {
             .bind(limit)
             .all<{
               id: string;
+              email: string | null;
               chesscom_username: string | null;
               lichess_username: string | null;
               timezone: string | null;
               locale: string | null;
+              weekly_email_enabled: number | null;
               training_days_per_week: number | null;
             }>();
 
-          return rows.results.map((row) => ({
-            id: String(row.id),
-            username: String(row.chesscom_username || '').trim().toLowerCase(),
-            lichessUsername: String(row.lichess_username || '').trim().toLowerCase(),
-            timezone: row.timezone || 'Asia/Shanghai',
-            locale: (row.locale === 'en' ? 'en' : 'zh') as Locale,
-            trainingDaysPerWeek: Math.max(
-              1,
-              Math.min(7, Math.trunc(Number(row.training_days_per_week)) || 3)
-            ),
-          }));
+          return rows.results.map((row) => {
+            const prefs = normalizePreferences(row);
+            return {
+              id: String(row.id),
+              email: String(row.email || '').trim().toLowerCase(),
+              username: String(row.chesscom_username || '').trim().toLowerCase(),
+              lichessUsername: String(row.lichess_username || '').trim().toLowerCase(),
+              timezone: prefs.timezone,
+              locale: prefs.locale,
+              trainingDaysPerWeek: prefs.trainingDaysPerWeek,
+              weeklyEmailEnabled: prefs.weeklyEmailEnabled,
+            };
+          });
         },
 
         getRun: async (userId, weekStart) => {
@@ -2129,12 +2286,62 @@ export default {
             locale: user.locale,
             trainingDaysPerWeek: user.trainingDaysPerWeek,
           });
+          return { facts: generated.facts, report: generated.report };
+        },
 
-          await notifyWeeklyReport(env, user.id, {
-            title: '本周教练报告已生成',
-            body: generated.report.headline,
-            url: '/report',
+        deliverEmail: async (user, weekStart, payload) => {
+          const emailConfig = emailConfigFromEnv({
+            EMAIL_API_KEY: env.EMAIL_API_KEY,
+            EMAIL_FROM: env.EMAIL_FROM,
+            EMAIL_API_URL: env.EMAIL_API_URL,
           });
+          if (!emailConfig) return 'skipped';
+
+          const decision = shouldSendWeeklyEmail({
+            to: user.email,
+            emailDigestEnabled: user.weeklyEmailEnabled !== false,
+            facts: payload.facts,
+          });
+          if (!decision.send) {
+            console.log(`[weekly-cron] email skipped user=${user.id} reason=${decision.reason}`);
+            return 'skipped';
+          }
+
+          const planRows = await env.DB.prepare(
+            `SELECT id, kind, title, detail, target_ref, target_value
+               FROM weekly_plan_items
+              WHERE user_id = ? AND week_start = ?
+              ORDER BY position ASC`,
+          )
+            .bind(user.id, weekStart)
+            .all<{
+              id: string;
+              kind: string;
+              title: string;
+              detail: string | null;
+              target_ref: string | null;
+              target_value: number | null;
+            }>();
+
+          const message = buildWeeklyDigestEmail({
+            to: user.email!,
+            username: user.username || user.lichessUsername,
+            weekStart,
+            locale: user.locale,
+            facts: payload.facts,
+            report: payload.report,
+            planItems: planRows.results.map((item) => ({
+              id: String(item.id),
+              kind: String(item.kind),
+              title: String(item.title),
+              detail: item.detail,
+              targetRef: item.target_ref,
+              targetValue: item.target_value === null ? null : Number(item.target_value),
+            })),
+            origin: (env.PUBLIC_ORIGIN || '').trim() || 'https://chess.survivalos.app',
+          });
+          await sendEmail(fetch, emailConfig, message);
+          return 'sent';
         },
 
         log: (message) => console.log(message),

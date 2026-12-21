@@ -435,6 +435,7 @@ export interface CloudUserPreferences {
   timezone: string;
   locale: 'zh' | 'en';
   weeklyReportEnabled: boolean;
+  weeklyEmailEnabled: boolean;
   trainingDaysPerWeek: number;
   updatedAt: number | null;
 }
@@ -444,7 +445,12 @@ export async function fetchCloudPreferences(): Promise<CloudUserPreferences> {
 }
 
 export async function updateCloudPreferences(
-  patch: Partial<Pick<CloudUserPreferences, 'timezone' | 'locale' | 'weeklyReportEnabled' | 'trainingDaysPerWeek'>>
+  patch: Partial<
+    Pick<
+      CloudUserPreferences,
+      'timezone' | 'locale' | 'weeklyReportEnabled' | 'weeklyEmailEnabled' | 'trainingDaysPerWeek'
+    >
+  >
 ): Promise<CloudUserPreferences> {
   return apiFetch<CloudUserPreferences>('/api/user/preferences', {
     method: 'PATCH',
@@ -562,11 +568,13 @@ export async function deleteCloudMistake(cardId: string): Promise<void> {
 export async function fetchWeeklyReportSummary(): Promise<{
   reports: WeeklyReportSummaryItem[];
   generationEnabled: boolean;
+  emailEnabled?: boolean;
 }> {
-  return apiFetch<{ reports: WeeklyReportSummaryItem[]; generationEnabled: boolean }>(
-    '/api/user/weekly/reports',
-    { method: 'GET' }
-  );
+  return apiFetch<{
+    reports: WeeklyReportSummaryItem[];
+    generationEnabled: boolean;
+    emailEnabled?: boolean;
+  }>('/api/user/weekly/reports', { method: 'GET' });
 }
 
 export async function updateWeeklyPlanItemStatus(

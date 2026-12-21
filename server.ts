@@ -20,9 +20,7 @@ import {
 import type { MistakeCard } from './shared/srs.ts';
 import { createWeeklyStore } from './server/weeklyStore.ts';
 import { generateWeeklyReport, ReportValidationError } from './shared/weeklyReport.ts';
-import type { Locale } from './shared/weeklyReport.ts';
-import { anyLlmConfigured, llmConfigFromEnv, llmProviderChain, LlmError } from './shared/llm.ts';
-import { previousWeekStartMs, weekStartMs } from './shared/week.ts';
+import type { Locale, WeeklyReport } from './shared/weeklyReport.ts';
 import {
   applyPreferencePatch,
   normalizePreferences,
@@ -30,9 +28,12 @@ import {
   UPSERT_PREFERENCES_SQL,
 } from './shared/preferences.ts';
 import type { PreferenceRow } from './shared/preferences.ts';
+import { anyLlmConfigured, llmConfigFromEnv, llmProviderChain, LlmError } from './shared/llm.ts';
+import { previousWeekStartMs, weekStartMs } from './shared/week.ts';
 import type { SiteMatchRow } from './shared/week.ts';
 import { rowsToPgn } from './shared/pgn.ts';
 import { emailConfigFromEnv, sendEmail } from './shared/email.ts';
+import { buildWeeklyDigestEmail } from './shared/weeklyEmail.ts';
 import { RESET_TTL_MS, resetEmail, resetLink } from './shared/passwordReset.ts';
 import {
   computeCrossWeekVerification,
@@ -43,6 +44,22 @@ import type {
   CrossWeekMistakeRow,
 } from './shared/longitudinalReport.ts';
 import type { WeeklyFacts } from './shared/week.ts';
+import {
+  fetchLichessBroadcastRound,
+  fetchLichessTopBroadcasts,
+  getCuratedMasterGameSummaries,
+  isValidRoundId,
+  type MasterBroadcastEvent,
+  type MasterGameSummary,
+} from './shared/masterBroadcast.ts';
+import {
+  buildMasterCommentaryCacheKey,
+  buildPositionFacts,
+  generateAiMasterCommentary,
+  generateLocalMasterCommentary,
+  parseMasterCommentaryBody,
+  type MasterMoveCommentary,
+} from './shared/masterCommentary.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -171,6 +188,8 @@ export interface WizardChessApp {
 export interface ServerOptions {
   /** Overrides for the in-process rate limiters (tests set `disabled: true`). */
   rateLimit?: Partial<RateLimitOptions>;
+  /** Optional fetch implementation override (used by integration tests). */
+  fetchImpl?: typeof fetch;
 }
 
 /**
@@ -178,6 +197,7 @@ export interface ServerOptions {
  * `node server.ts` calls this and listens; tests import it directly and listen on port 0.
  */
 export async function createServerApp(options: ServerOptions = {}): Promise<WizardChessApp> {
+  const fetchFn = options.fetchImpl ?? fetch;
   const d1 = new D1Client();
   await d1.ensureSchema();
   const weeklyStore = createWeeklyStore(d1);
@@ -210,7 +230,7 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
       limiters.auth(req, res, next);
       return;
     }
-    if (req.path.startsWith('/user/')) {
+    if (req.path.startsWith('/user/') || req.path.startsWith('/masters/')) {
       limiters.api(req, res, next);
       return;
     }
@@ -293,7 +313,23 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
   app.get('/api/health', async (_req: Request, res: Response) => {
     try {
       await d1.first('SELECT 1 AS ok');
-      res.json({ ok: true, provider: d1.mode, timestamp: Date.now() });
+      let schemaVersion: string | null = null;
+      try {
+        const mig = await d1.first<{ version?: string }>(
+          'SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1'
+        );
+        if (mig?.version) schemaVersion = String(mig.version);
+      } catch {
+        // Older local databases without schema_migrations still report healthy.
+      }
+      res.json({
+        ok: true,
+        provider: d1.mode,
+        timestamp: Date.now(),
+        llmConfigured: anyLlmConfigured(process.env),
+        emailConfigured: Boolean(emailConfigFromEnv(process.env)),
+        schemaVersion,
+      });
     } catch {
       res.status(503).json({ ok: false, error: 'DB_UNAVAILABLE' });
     }
@@ -744,9 +780,9 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
         'SELECT * FROM user_preferences WHERE user_id = ?',
         [user.id]
       );
-
+      const prefs = normalizePreferences(row);
       res.json({
-        ...normalizePreferences(row),
+        ...prefs,
         updatedAt: row?.updated_at ? Number(row.updated_at) : null,
       });
     } catch {
@@ -761,19 +797,20 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
         'SELECT * FROM user_preferences WHERE user_id = ?',
         [user.id]
       );
-
-      // Validation, defaults and the upsert live in shared/preferences.ts so the
-      // Worker and this server cannot drift apart.
-      const patched = applyPreferencePatch(req.body, existing);
-      if (!patched.ok) {
-        res.status(400).json({ error: patched.error });
+      const result = applyPreferencePatch(req.body, existing);
+      if (!result.ok) {
+        res.status(400).json({ error: result.error });
         return;
       }
 
       const now = Date.now();
-      await d1.query(UPSERT_PREFERENCES_SQL, preferenceParams(user.id, patched.value, now));
+      await d1.query(UPSERT_PREFERENCES_SQL, preferenceParams(user.id, result.value, now));
 
-      res.json({ ok: true, ...patched.value, updatedAt: now });
+      res.json({
+        ok: true,
+        ...result.value,
+        updatedAt: now,
+      });
     } catch {
       res.status(500).json({ error: 'PREFERENCES_UPDATE_FAILED' });
     }
@@ -1333,12 +1370,15 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
       const user = req.authUser!;
 
       const prefs = await d1.first<PreferenceRow>(
-        // SELECT * tolerates databases created before a column was added (there is
-        // no migration runner yet); missing values fall back to defaults.
+        // SELECT * tolerates databases created before a column was added; missing
+        // values fall back to defaults via normalizePreferences below.
         'SELECT * FROM user_preferences WHERE user_id = ?',
         [user.id]
       );
-      const { timezone, locale, trainingDaysPerWeek } = normalizePreferences(prefs);
+      const normalizedPrefs = normalizePreferences(prefs);
+      const timezone = normalizedPrefs.timezone;
+      const locale: Locale = normalizedPrefs.locale;
+      const trainingDaysPerWeek = normalizedPrefs.trainingDaysPerWeek;
 
       // Resolved after the locale is known: each report language may use a
       // different provider, and the other language's provider is the backup.
@@ -1465,6 +1505,7 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
       res.json({
         reports,
         generationEnabled: anyLlmConfigured(process.env),
+        emailEnabled: Boolean(emailConfigFromEnv(process.env)),
       });
     } catch {
       res.status(500).json({ error: 'WEEKLY_LIST_FAILED' });
@@ -1678,6 +1719,88 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
     }
   });
 
+  app.post('/api/user/weekly/email', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const emailConfig = emailConfigFromEnv(process.env);
+      if (!emailConfig) {
+        res.status(503).json({ error: 'EMAIL_NOT_CONFIGURED' });
+        return;
+      }
+
+      const user = req.authUser!;
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        weekStart?: unknown;
+      };
+      const requested = Number(body.weekStart);
+      const hasWeek = Number.isFinite(requested) && requested > 0;
+
+      const [row, prefRow] = await Promise.all([
+        d1.first<{
+          week_start: number;
+          facts_json: string;
+          report_json: string;
+        }>(
+          hasWeek
+            ? `SELECT week_start, facts_json, report_json
+                 FROM weekly_reports WHERE user_id = ? AND week_start = ?`
+            : `SELECT week_start, facts_json, report_json
+                 FROM weekly_reports WHERE user_id = ?
+                 ORDER BY week_start DESC LIMIT 1`,
+          hasWeek ? [user.id, Math.trunc(requested)] : [user.id]
+        ),
+        d1.first<PreferenceRow>('SELECT * FROM user_preferences WHERE user_id = ?', [user.id]),
+      ]);
+
+      if (!row) {
+        res.status(404).json({ error: 'REPORT_NOT_FOUND' });
+        return;
+      }
+
+      const planRows = await d1.query<{
+        id: string;
+        kind: string;
+        title: string;
+        detail: string | null;
+        target_ref: string | null;
+        target_value: number | null;
+      }>(
+        `SELECT id, kind, title, detail, target_ref, target_value
+           FROM weekly_plan_items
+          WHERE user_id = ? AND week_start = ?
+          ORDER BY position ASC`,
+        [user.id, Number(row.week_start)]
+      );
+
+      const prefs = normalizePreferences(prefRow);
+      const origin =
+        (process.env.PUBLIC_ORIGIN || '').trim() ||
+        `${req.protocol}://${req.get('host') || 'localhost:3000'}`;
+
+      const message = buildWeeklyDigestEmail({
+        to: user.email,
+        username: user.username,
+        weekStart: Number(row.week_start),
+        locale: prefs.locale,
+        facts: JSON.parse(String(row.facts_json)) as WeeklyFacts,
+        report: JSON.parse(String(row.report_json)) as WeeklyReport,
+        planItems: planRows.results.map((item) => ({
+          id: String(item.id),
+          kind: String(item.kind),
+          title: String(item.title),
+          detail: item.detail,
+          targetRef: item.target_ref,
+          targetValue: item.target_value === null ? null : Number(item.target_value),
+        })),
+        origin,
+      });
+
+      await sendEmail(fetch, emailConfig, message);
+      res.json({ ok: true, weekStart: Number(row.week_start), sentTo: user.email });
+    } catch {
+      res.status(502).json({ error: 'EMAIL_SEND_FAILED' });
+    }
+  });
+
   app.patch('/api/user/profile', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.authUser!;
@@ -1740,6 +1863,171 @@ export async function createServerApp(options: ServerOptions = {}): Promise<Wiza
     } catch {
       res.status(500).json({ error: 'UPDATE_PROFILE_FAILED' });
     }
+  });
+
+  // --- Phase 4B: Top-GM Live Broadcasts & AI Move Commentary ---
+  let masterEventsCache: { expiresAt: number; liveEvents: MasterBroadcastEvent[]; liveAvailable: boolean } | null = null;
+  const masterRoundCache = new Map<string, { expiresAt: number; games: MasterGameSummary[] }>();
+
+  app.get('/api/masters/events', async (_req: Request, res: Response) => {
+    const curatedGames = getCuratedMasterGameSummaries();
+    const now = Date.now();
+    if (masterEventsCache && masterEventsCache.expiresAt > now) {
+      res.json({
+        liveEvents: masterEventsCache.liveEvents,
+        curatedGames,
+        liveAvailable: masterEventsCache.liveAvailable,
+        fetchedAt: now,
+        llmConfigured: anyLlmConfigured(process.env),
+      });
+      return;
+    }
+
+    let liveEvents: MasterBroadcastEvent[] = [];
+    let liveAvailable = false;
+    try {
+      liveEvents = await fetchLichessTopBroadcasts(fetchFn, 10);
+      liveAvailable = liveEvents.length > 0;
+      masterEventsCache = {
+        expiresAt: now + 60_000,
+        liveEvents,
+        liveAvailable,
+      };
+    } catch {
+      // Upstream timeout or offline: still return curated offline mastergames cleanly.
+      masterEventsCache = {
+        expiresAt: now + 15_000,
+        liveEvents: [],
+        liveAvailable: false,
+      };
+    }
+
+    res.json({
+      liveEvents,
+      curatedGames,
+      liveAvailable,
+      fetchedAt: now,
+      llmConfigured: anyLlmConfigured(process.env),
+    });
+  });
+
+  app.get('/api/masters/round/:roundId', async (req: Request, res: Response) => {
+    const roundId = String(req.params.roundId || '').trim();
+    if (!isValidRoundId(roundId)) {
+      res.status(400).json({ error: 'INVALID_ROUND_ID' });
+      return;
+    }
+
+    const now = Date.now();
+    const hit = masterRoundCache.get(roundId);
+    if (hit && hit.expiresAt > now) {
+      res.json({ roundId, games: hit.games, fetchedAt: now, cached: true });
+      return;
+    }
+
+    try {
+      const eventFallback = typeof req.query.event === 'string' ? req.query.event.slice(0, 100) : undefined;
+      const roundFallback = typeof req.query.round === 'string' ? req.query.round.slice(0, 60) : undefined;
+      const games = await fetchLichessBroadcastRound(fetchFn, roundId, {
+        eventFallback,
+        roundFallback,
+      });
+      if (masterRoundCache.size > 40) masterRoundCache.clear();
+      masterRoundCache.set(roundId, { expiresAt: now + 45_000, games });
+      res.json({ roundId, games, fetchedAt: now, cached: false });
+    } catch {
+      res.status(502).json({ error: 'BROADCAST_ROUND_FETCH_FAILED', roundId, games: [] });
+    }
+  });
+
+  app.post('/api/masters/comment', async (req: Request, res: Response) => {
+    const parsed = parseMasterCommentaryBody(req.body);
+    if (!parsed) {
+      res.status(400).json({ error: 'INVALID_COMMENTARY_REQUEST' });
+      return;
+    }
+
+    const facts = buildPositionFacts(parsed);
+    if (!facts) {
+      res.status(400).json({ error: 'INVALID_MOVE_CONTEXT' });
+      return;
+    }
+
+    const cacheKey = buildMasterCommentaryCacheKey(parsed);
+    const providers = llmProviderChain(
+      process.env,
+      parsed.locale,
+      parsed.locale === 'zh' ? 'en' : 'zh',
+    );
+    const llmConfigured = providers.length > 0;
+
+    // 1. Check global D1/SQLite cache first (zero token cost on repeat views)
+    try {
+      const cachedRow = await d1.first<{ payload_json?: string; model?: string | null }>(
+        'SELECT payload_json, model FROM master_commentary_cache WHERE cache_key = ?',
+        [cacheKey],
+      );
+      if (cachedRow?.payload_json) {
+        const stored = JSON.parse(String(cachedRow.payload_json)) as MasterMoveCommentary;
+        res.json({
+          commentary: { ...stored, source: 'cache', model: cachedRow.model ?? stored.model ?? null },
+          cached: true,
+          llmConfigured,
+        });
+        return;
+      }
+    } catch {
+      // Cache lookup error should never block commentary generation.
+    }
+
+    // 2. If LLM is configured, generate Stockfish-grounded commentary and cache it
+    if (llmConfigured) {
+      try {
+        const result = await generateAiMasterCommentary({
+          fetchImpl: fetchFn,
+          providers,
+          req: parsed,
+        });
+        try {
+          await d1.query(
+            `INSERT INTO master_commentary_cache
+               (cache_key, game_key, ply, locale, payload_json, model, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(cache_key) DO UPDATE SET
+               payload_json = excluded.payload_json,
+               model = excluded.model,
+               created_at = excluded.created_at`,
+            [
+              cacheKey,
+              parsed.gameKey,
+              parsed.ply,
+              parsed.locale,
+              JSON.stringify(result.commentary),
+              result.model,
+              Date.now(),
+            ],
+          );
+        } catch {
+          // Ignore non-fatal cache write failure.
+        }
+        res.json({
+          commentary: result.commentary,
+          cached: false,
+          llmConfigured: true,
+        });
+        return;
+      } catch {
+        // Fall through cleanly to local tactical commentary on upstream outage.
+      }
+    }
+
+    // 3. Guaranteed zero-failure local Stockfish-grounded fallback
+    res.json({
+      commentary: generateLocalMasterCommentary(parsed),
+      cached: false,
+      llmConfigured,
+      fallback: true,
+    });
   });
 
   // Unknown /api/* must answer with JSON, never with the SPA shell.

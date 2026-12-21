@@ -360,6 +360,118 @@ export class StockfishAgent {
     });
   }
 
+  /**
+   * Secondary-worker MultiPV analysis for Live Guided Sparring pre-move caching.
+   * Never interrupts the primary AI opponent search worker.
+   */
+  public async evaluatePositionMultiPv(
+    fen: string,
+    depth = 10,
+    movetimeMs = 240,
+    multiPv = 3
+  ): Promise<Array<{ multipv: number; uci: string; cp: number; isMate: boolean; mateIn?: number; pv: string[] }> | null> {
+    const ok = await this.initEvalWorker();
+    if (!ok || !this.evalWorker) return null;
+
+    this.cancelLiveEval();
+    const mySeq = ++this.evalSeq;
+    const w = this.evalWorker;
+    const pvCount = Math.max(1, Math.min(5, Math.round(multiPv)));
+
+    return new Promise((resolve) => {
+      const byPv = new Map<
+        number,
+        { multipv: number; uci: string; cp: number; isMate: boolean; mateIn?: number; pv: string[] }
+      >();
+      let fallbackBestMove: string | undefined;
+      let finished = false;
+
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(safetyTimer);
+        if (this.evalCancel === finish) {
+          this.evalCancel = null;
+        }
+        w.onmessage = null;
+        if (mySeq !== this.evalSeq) {
+          resolve(null);
+          return;
+        }
+        const list = [...byPv.values()].sort((a, b) => a.multipv - b.multipv);
+        if (list.length > 0) {
+          resolve(list);
+        } else if (fallbackBestMove) {
+          resolve([{ multipv: 1, uci: fallbackBestMove, cp: 0, isMate: false, pv: [fallbackBestMove] }]);
+        } else {
+          resolve(null);
+        }
+      };
+
+      this.evalCancel = finish;
+      const safetyTimer = setTimeout(() => {
+        try {
+          w.postMessage('stop');
+        } catch {
+          // ignore
+        }
+        finish();
+      }, Math.max(1200, movetimeMs + 900));
+
+      w.onmessage = (ev) => {
+        if (mySeq !== this.evalSeq) {
+          finish();
+          return;
+        }
+        const line = typeof ev.data === 'string' ? ev.data : '';
+        if (!line) return;
+
+        if (line.startsWith('info ') && line.includes(' score ') && line.includes(' pv ')) {
+          const mpvMatch = line.match(/\bmultipv\s+(\d+)/);
+          const idx = mpvMatch ? parseInt(mpvMatch[1], 10) : 1;
+          const mateMatch = line.match(/\bscore\s+mate\s+(-?\d+)/);
+          const cpMatch = line.match(/\bscore\s+cp\s+(-?\d+)/);
+          const pvMatch = line.match(/\bpv\s+([a-h][1-8][a-h][1-8][qrbn]?(?:\s+[a-h][1-8][a-h][1-8][qrbn]?)*)/);
+          const pvMoves = pvMatch ? pvMatch[1].trim().split(/\s+/).slice(0, 5) : [];
+          const uci = pvMoves[0];
+          if (!uci) return;
+
+          if (mateMatch) {
+            const mateIn = parseInt(mateMatch[1], 10);
+            byPv.set(idx, {
+              multipv: idx,
+              uci,
+              cp: mateIn > 0 ? 10000 - mateIn * 10 : -10000 - mateIn * 10,
+              isMate: true,
+              mateIn,
+              pv: pvMoves,
+            });
+          } else if (cpMatch) {
+            byPv.set(idx, {
+              multipv: idx,
+              uci,
+              cp: parseInt(cpMatch[1], 10),
+              isMate: false,
+              pv: pvMoves,
+            });
+          }
+        } else if (line.startsWith('bestmove ')) {
+          const bm = line.split(/\s+/)[1];
+          if (bm && bm !== '(none)') {
+            fallbackBestMove = bm;
+          }
+          finish();
+        }
+      };
+
+      w.postMessage('setoption name Skill Level value 20');
+      w.postMessage(`setoption name MultiPV value ${pvCount}`);
+      w.postMessage(`position fen ${fen}`);
+      w.postMessage(`go depth ${depth} movetime ${movetimeMs}`);
+    });
+  }
+
+
   private bootWorker(url: string, isWasm: boolean): Promise<boolean> {
     return new Promise((resolve) => {
       if (typeof Worker === 'undefined') {
