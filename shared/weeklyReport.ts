@@ -8,8 +8,9 @@ import { completeJsonAuto, LlmError } from './llm.ts';
 import type { FetchLike, LlmConfig } from './llm.ts';
 import { computeFacts } from './week.ts';
 import type { MistakeWeekSummary, SiteMatch, StoredGame, WeeklyFacts } from './week.ts';
+import { analyzeWeekWithEngine, type EngineOptions } from './engineEval.ts';
 
-export const PROMPT_VERSION = 'weekly-v2';
+export const PROMPT_VERSION = 'weekly-v3';
 export const REPORT_VERSION = 1;
 export const WEEK_MS = 7 * 86_400_000;
 
@@ -233,6 +234,17 @@ export function buildReportMessages(
         : `若 \`facts.clockStats\`（秒走冲动率、读秒局败率）或 \`facts.mistakes\`（本地 Stockfish 抓出的个人错题阶段分布与复习进度）有数据，请结合它们分析行为短板，并在 \`dueCount > 0\` 时安排错题本间隔复习任务。`
       : '';
 
+  const engine = facts.engine;
+  const engineRule = engine
+    ? locale === 'en'
+      ? `\`facts.engine\` is a server-side shallow search (depth ${engine.depth}) over ${engine.games} of this week's external games: ${engine.plies} plies, accuracy ${engine.accuracy ?? 'n/a'}%, blunders ${engine.blunders}, mistakes ${engine.mistakes}, inaccuracies ${engine.inaccuracies}. It finds immediate tactical errors (hanging pieces, simple captures), not deep strategy. You may cite at most one engine moment: use its moveNumber, san and bestSan verbatim and say the engine preferred the alternative. Do not quote an accuracy number other than the one above.${engine.truncated ? ' The search was cut short by its time budget: say the sample is partial.' : ''}`
+      : `\`facts.engine\` 是服务端浅层搜索（深度 ${engine.depth}）对本周 ${engine.games} 盘外部对局的分析：${engine.plies} 个半回合，准确率 ${engine.accuracy ?? '无'}%，漏着 ${engine.blunders}、失误 ${engine.mistakes}、不精确 ${engine.inaccuracies}。它抓的是直接的战术错误（送子、简单吃子），不是深层战略。最多引用其中一个 engine.moments：原样使用它的 moveNumber、san 与 bestSan，并说明引擎更推荐后者。不要引用上面之外的准确率数字。${engine.truncated ? '搜索因时间预算被截断，要说明样本不完整。' : ''}`
+    : '';
+  const fieldNameRule =
+    locale === 'en'
+      ? 'Never print internal field names or raw keys in report strings (no `facts.totals`, `clockStats`, `harvestedCount`, `impulsiveRate`, `totals.games=0`, `recentForm 为 D` etc.). Translate the data into plain language with numbers.'
+      : '所有面向用户的字符串都用自然语言，不得出现内部字段名或原始键名（不要写 `facts.totals`、`clockStats`、`harvestedCount`、`impulsiveRate`、`totals.games=0`、`recentForm 为 D` 之类）；把数据翻译成自然语言和数字。';
+
   const user = [
     `Week start (epoch ms): ${facts.weekStart}`,
     `Timezone: ${facts.timezone}`,
@@ -248,6 +260,8 @@ export function buildReportMessages(
     siteRule,
     behavioralRule,
     noGamesRule,
+    engineRule,
+    fieldNameRule,
   ]
     .filter(Boolean)
     .join('\n');
@@ -296,6 +310,11 @@ export interface GenerateOptions {
   timezone: string;
   locale: Locale;
   trainingDaysPerWeek?: number;
+  /**
+   * Enables the server-side engine pass over this week's external games. Undefined keeps
+   * generation exactly as before (tests and the Express path do not pay the CPU cost).
+   */
+  engine?: EngineOptions;
   /**
    * Best-effort import hook, called once when the week contains no external games.
    *
@@ -357,6 +376,20 @@ export async function generateWeeklyReport(options: GenerateOptions): Promise<Ge
     }
 
     const facts = computeFacts(games, weekStart, options.timezone, siteMatches, mistakeSummary);
+
+    // Server-side engine pass. Optional and best effort: a slow or failing search must
+    // never cost the user their report.
+    if (options.engine && facts.totals.games > 0 && games.length > 0) {
+      try {
+        const engine = analyzeWeekWithEngine(games, options.engine);
+        if (engine) facts.engine = engine;
+      } catch (err) {
+        console.error(
+          `[weekly-report] engine analysis failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
     const messages = buildReportMessages(facts, options.locale, options.trainingDaysPerWeek);
 
     // Walk the provider chain. A failure — missing model, upstream error, or output

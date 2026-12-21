@@ -64,3 +64,9 @@ simple = { limit = 120, period = 60 }
 # so the schedule uses the SUN keyword.
 [triggers]
 crons = ["0 18 * * SUN"]
+
+# Server-side engine evaluation (shared/engineEval.ts) is CPU-bound: the weekly cron may run
+# a shallow search for several users in one invocation. 120s keeps headroom over the 30s
+# default without anywhere near the 300s ceiling. Requires Workers Paid.
+[limits]
+cpu_ms = 120000

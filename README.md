@@ -447,9 +447,16 @@ Not implemented yet, in rough dependency order:
    /api/user/chesscom/sync`, and a weekly Worker cron writing games into D1. Still open: the in-app
    coach (`src/ai/chessComCoach.ts`) fetches its own copy in the browser for interactive use, so
    the same games exist in two places for now.
-2. **Generated analysis** — partially done: an LLM now narrates the weekly statistics and writes a
-   plan. Still missing: engine-based evaluation (accuracy, blunders) computed server-side, which is
-   what would let the report make tactical claims instead of only statistical ones.
+2. **Generated analysis** — an LLM narrates the weekly statistics and writes a plan;
+   since weekly-v3 a server-side engine pass (`shared/engineEval.ts`) also produces
+   per-move loss, accuracy and up to five "moments" (blunder/mistake/inaccuracy with the
+   engine's preferred move) for the week's external games. It is deliberately a shallow
+   search (default depth 1 plus 2-ply quiescence, 6s budget, newest two games) — the
+   Worker cannot load the browser's worker-style Stockfish build and a 30s CPU budget
+   cannot run a deep search over a whole week. It finds hanging pieces and simple
+   captures, not deep strategy; the prompt is told the depth and the budget, and the
+   existing site-game mistake vault (client Stockfish) remains the deeper source.
+   Remaining: deeper engine or a queue/offline analysis for full-game accuracy.
 3. ~~**Weekly report delivery**~~ — done: `/report` ships full `zh`/`en` bilingual chrome, interactive trend chart navigation, Markdown copy, print/PDF dossier layout, and on-demand `POST /api/user/weekly/email`. Automated cron email delivery (`shared/weeklyEmail.ts`) is gated by `user_preferences.weekly_email_enabled` and a smart quiet-week filter (`shouldSendWeeklyEmail`) so inactive weeks never trigger spam.
 4. ~~**Scheduled analysis**~~ — done: the weekly cron imports, generates reports, and delivers notable digests sequentially, skipping completed work. Scale path when that stops holding: Cloudflare Queues with one message per player, or Durable Objects for per-user serialisation.
 5. **Hardening for real users** — rate limiting, password reset, account deletion, data export, D1 delta migrations, CI Playwright E2E, and `/api/health` readiness metadata shipped; email verification and scheduled D1 backups remain optional operational follow-ups.

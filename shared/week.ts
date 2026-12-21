@@ -3,9 +3,11 @@
 // Everything here is pure so it can run in workerd and Node, and so the numbers a
 // report is based on can be recomputed and diffed later.
 //
-// Scope note: this computes *statistics*, not engine evaluation. There is no
-// Stockfish in the server path yet, so no accuracy/blunder numbers are produced and
-// the prompt is told not to invent them.
+// Scope note: this file computes *statistics*. Accuracy/blunder numbers come from
+// shared/engineEval.ts, which runs a shallow server-side search and attaches its result
+// as `facts.engine` (optional: absent when the week had no external games).
+
+import type { EngineWeekFacts } from './engineEval.ts';
 
 export interface StoredGame {
   source?: 'chesscom' | 'lichess';
@@ -184,6 +186,11 @@ export interface WeeklyFacts {
    * smaller sample. Kept separate so the model never adds the two together.
    */
   site: SiteFacts;
+  /**
+   * Server-side shallow engine analysis of the week's external games.
+   * Absent when the week had no external games or the feature was not enabled.
+   */
+  engine?: EngineWeekFacts;
 }
 
 /** One finished game played in this app (see match_records). */

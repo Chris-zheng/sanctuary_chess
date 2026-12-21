@@ -2126,6 +2126,8 @@ export default {
           timezone,
           locale,
           trainingDaysPerWeek,
+          // Server-side shallow engine pass over this week's external games.
+          engine: {},
           // Pull Chess.com & Lichess games in when this week looks empty, so a user who binds
           // mid-week does not have to wait for the cron to get a real report.
           ensureGames: async () => {
@@ -2443,6 +2445,7 @@ export default {
             timezone: user.timezone,
             locale: user.locale,
             trainingDaysPerWeek: user.trainingDaysPerWeek,
+            engine: {},
           });
           await notifyWeeklyReport(env, user.id, {
             title: '本周教练报告已生成',
