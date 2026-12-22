@@ -247,6 +247,13 @@ async function run() {
     await page.waitForSelector('canvas', { timeout: 20_000 });
     await page.waitForFunction(() => Boolean(window.wizardChess?.getConfig), { timeout: 20_000 });
 
+    // getConfig exists as soon as the engine object is built, but the async startup still
+    // has to finish loading assets and call resetChessBoard(orientCamera) — which sets the
+    // camera preset back to 'top'. Without waiting for the loading overlay to hide, the
+    // first setCameraPreset('player') can be overwritten a frame later (flaky by ~1 in 3).
+    await page.waitForSelector('#loading-overlay.hidden', { timeout: 30_000 });
+    await page.waitForTimeout(200);
+
     // Verify 3D canvas has non-zero bounding box
     const canvasBox = await page.locator('canvas').first().boundingBox();
     assert.ok(canvasBox && canvasBox.width >= 600 && canvasBox.height >= 400, '3D canvas rendered');
