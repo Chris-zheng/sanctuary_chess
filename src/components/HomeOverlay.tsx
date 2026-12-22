@@ -20,6 +20,7 @@ import {
   TRAINING_MODE_EN,
   UI_TEXT,
 } from '../i18n/locale';
+import type { DailyTrainingPack } from '../../shared/dailyTraining';
 
 interface HomeOverlayProps {
   config: EngineConfigState;
@@ -49,6 +50,10 @@ interface HomeOverlayProps {
   onOpenOpeningTrainer: () => void;
   onOpenMasterTheater: () => void;
   onEnterTrophyWall: () => void;
+  dailyPack: DailyTrainingPack;
+  dailyCompletedCount: number;
+  dailyStreakDays: number;
+  onOpenDailyTraining: () => void;
 }
 
 export const HomeOverlay: React.FC<HomeOverlayProps> = ({
@@ -70,6 +75,10 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
   onOpenOpeningTrainer,
   onOpenMasterTheater,
   onEnterTrophyWall,
+  dailyPack,
+  dailyCompletedCount,
+  dailyStreakDays,
+  onOpenDailyTraining,
 }) => {
   const isEn = locale === 'en';
   const t = UI_TEXT[locale];
@@ -351,6 +360,57 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Personalized Daily Training Strip (3-5 tailored puzzles & endgames) */}
+        <section
+          className={`home-daily-banner ${
+            dailyCompletedCount >= dailyPack.tasks.length && dailyPack.tasks.length > 0
+              ? 'is-complete'
+              : ''
+          }`}
+          aria-label={isEn ? 'Daily Training Pack' : '今日个性化训练'}
+        >
+          <div className="home-daily-left">
+            <div className="home-daily-title-row">
+              <span className="home-daily-emblem" aria-hidden="true">✦</span>
+              <span className="home-daily-title">
+                {isEn ? 'Daily Training' : '今日训练'}
+              </span>
+              <span className="home-daily-pill">
+                {dailyCompletedCount >= dailyPack.tasks.length && dailyPack.tasks.length > 0
+                  ? `✓ ${dailyCompletedCount}/${dailyPack.tasks.length}`
+                  : `${dailyCompletedCount}/${dailyPack.tasks.length}`}
+              </span>
+              <span className="home-daily-elo">ELO {dailyPack.effectiveElo}</span>
+              {dailyStreakDays > 0 && (
+                <span className="home-daily-streak">
+                  {isEn ? `${dailyStreakDays}d streak` : `连续 ${dailyStreakDays} 天`}
+                </span>
+              )}
+            </div>
+            <p className="home-daily-sub">
+              {isEn ? dailyPack.rationaleEn : dailyPack.rationaleZh}
+            </p>
+          </div>
+          <button
+            type="button"
+            id="btn-home-daily"
+            className="home-daily-cta"
+            onClick={onOpenDailyTraining}
+          >
+            {dailyCompletedCount >= dailyPack.tasks.length && dailyPack.tasks.length > 0
+              ? isEn
+                ? 'Review Pack'
+                : '查看复盘'
+              : dailyCompletedCount > 0
+              ? isEn
+                ? 'Continue'
+                : '继续训练'
+              : isEn
+              ? 'Start Today’s Pack'
+              : '开始今日训练'}
+          </button>
+        </section>
 
         <footer className="home-actions">
           <button

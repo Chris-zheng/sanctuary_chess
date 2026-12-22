@@ -18,12 +18,12 @@ test('all 7 compressed 3D assets decode and gunzip to valid glTF 2.0 binary mode
   ];
 
   for (const name of expectedModels) {
-    const b64Path = path.join(ROOT, 'public/assets/glb', `${name}.glb.gz.b64`);
-    assert.ok(fs.existsSync(b64Path), `Missing 3D asset ${b64Path}`);
-    const b64Text = fs.readFileSync(b64Path, 'utf-8').trim();
-    assert.ok(b64Text.length > 1000, `Asset ${name}.glb.gz.b64 is unexpectedly small`);
+    const gzPath = path.join(ROOT, 'public/assets/glb', `${name}.glb.gz`);
+    assert.ok(fs.existsSync(gzPath), `Missing 3D asset ${gzPath}`);
+    const gzBuf = fs.readFileSync(gzPath);
+    assert.ok(gzBuf.length > 1000, `Asset ${name}.glb.gz is unexpectedly small`);
 
-    const glbBuf = zlib.gunzipSync(Buffer.from(b64Text, 'base64'));
+    const glbBuf = zlib.gunzipSync(gzBuf);
 
     assert.equal(glbBuf.toString('ascii', 0, 4), 'glTF', `Invalid glTF magic header for ${name}`);
     assert.equal(glbBuf.readUInt32LE(4), 2, `Invalid glTF version for ${name}`);

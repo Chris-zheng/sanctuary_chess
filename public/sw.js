@@ -15,12 +15,12 @@
  * Bump CACHE_VERSION when the *shell* changes in a way the hashes do not capture
  * (this file, the manifest, icons). Old caches are deleted on activate.
  */
-const CACHE_VERSION = 'v3';
+const CACHE_VERSION = 'v4';
 const SHELL_CACHE = `wizard-shell-${CACHE_VERSION}`;
 const ASSET_CACHE = `wizard-assets-${CACHE_VERSION}`;
 
 // Replaced at build time with the shell plus every hashed JS/CSS asset (vite.config.ts).
-// The fallback keeps ite dev working, where no build has run.
+// The fallback keeps vite dev working, where no build has run.
 const PRECACHE = "__PRECACHE__";
 
 const SHELL_URLS = [
@@ -81,15 +81,22 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  const isHashedAsset = /\/assets\/.+-[A-Za-z0-9_-]{8}\.(js|css|woff2?)$/.test(url.pathname);
-  if (isHashedAsset) {
+  // Hashed Vite assets + large static 3D GLB & Stockfish binaries are cache-first
+  // so mobile/iPad repeat visits never re-download ~11 MB over cellular/Wi-Fi.
+  const isImmutableHeavyAsset =
+    /\/assets\/.+-[A-Za-z0-9_-]{8}\.(js|css|woff2?)$/.test(url.pathname) ||
+    url.pathname.startsWith('/assets/glb/') ||
+    url.pathname.startsWith('/stockfish/');
+  if (isImmutableHeavyAsset) {
     event.respondWith(
       caches.match(request, { ignoreVary: true }).then(
         (cached) =>
           cached ??
           fetch(request).then((response) => {
-            const copy = response.clone();
-            caches.open(ASSET_CACHE).then((cache) => cache.put(request, copy)).catch(() => {});
+            if (response.ok) {
+              const copy = response.clone();
+              caches.open(ASSET_CACHE).then((cache) => cache.put(request, copy)).catch(() => {});
+            }
             return response;
           }),
       ),

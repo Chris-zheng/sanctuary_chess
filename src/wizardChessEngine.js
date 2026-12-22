@@ -25,6 +25,8 @@ import {
   OPENING_LINES
 } from './ai/trainingData.ts';
 import { evaluateSparringMove, isOpeningBookExempt } from '../shared/sparringCoach.ts';
+import { analyzeOpponentLastMoveThreat } from '../shared/tacticalAnalyzer.ts';
+import { Chess } from 'chess.js';
 import { getOpeningCourseById } from '../shared/openingCourses.ts';
 import { recordOpeningCourseRun } from './data/openingMastery.ts';
 import {
@@ -118,16 +120,47 @@ export function initWizardChess() {
         return false;
       }
     })();
+    const isTouchMobileOrTablet = (() => {
+      try {
+        const ua = navigator.userAgent || '';
+        const isIpadOs = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+        const isMobileUa = /iPad|iPhone|iPod|Android|Mobile|Tablet/i.test(ua);
+        const coarseViewport =
+          Boolean(window.matchMedia?.('(pointer: coarse)')?.matches) &&
+          Math.min(window.innerWidth, window.innerHeight) <= 1024;
+        return Boolean(isIpadOs || isMobileUa || coarseViewport);
+      } catch {
+        return false;
+      }
+    })();
+
+    const GRAPHICS_QUALITY_KEY = 'wizard_chess_graphics_quality_v1';
+    let graphicsQuality = (() => {
+      try {
+        const saved = localStorage.getItem(GRAPHICS_QUALITY_KEY);
+        if (saved === 'balanced' || saved === 'ultra' || saved === 'auto') return saved;
+      } catch {}
+      return 'auto';
+    })();
+    function isLiteGraphicsActive() {
+      return graphicsQuality === 'balanced' || (graphicsQuality === 'auto' && isTouchMobileOrTablet);
+    }
+
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
-      powerPreference: 'high-performance',
+      powerPreference: isTouchMobileOrTablet ? 'default' : 'high-performance',
       preserveDrawingBuffer: isAutomatedTest
     });
     renderer.setSize(window.innerWidth, window.innerHeight);
-    // Cap pixelRatio at 1.5 on HiDPI GPUs (44% less fragment load vs 2.0 while staying crisp) and 1.0 on software GL
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    // Cap pixelRatio at 1.25 on mobile/iPad balanced profile (61% less fragment fill vs 2.0) and 1.5 on desktop GPUs
+    function getTargetPixelRatio() {
+      if (isSoftwareGl) return 1;
+      const cap = isLiteGraphicsActive() ? 1.25 : 1.5;
+      return Math.min(window.devicePixelRatio || 1, cap);
+    }
+    renderer.setPixelRatio(getTargetPixelRatio());
     renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = isLiteGraphicsActive() ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.needsUpdate = !isSoftwareGl;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -347,9 +380,10 @@ export function initWizardChess() {
     const keyLight = new THREE.DirectionalLight(0xfff0d6, 2.55);
     keyLight.position.set(3.8, 8.5, 4.2);
     keyLight.castShadow = !isSoftwareGl;
-    // 1024x1024 over tight +-3.2m frustum yields ~6mm texel precision at 4x lower GPU shadow cost
-    keyLight.shadow.mapSize.width = 1024;
-    keyLight.shadow.mapSize.height = 1024;
+    // 512x512 on mobile/iPad balanced mode (4x less VRAM & shadow cost), 1024x1024 on desktop ultra
+    const initShadowSize = isLiteGraphicsActive() ? 512 : 1024;
+    keyLight.shadow.mapSize.width = initShadowSize;
+    keyLight.shadow.mapSize.height = initShadowSize;
     keyLight.shadow.camera.near = 1.0;
     keyLight.shadow.camera.far = 22.0;
     const d = 3.2;
@@ -1844,50 +1878,181 @@ export function initWizardChess() {
       return setFloorStoneLook(0);
     }
 
-    async function loadAllAssets() {
-      const loaderBar = document.getElementById('loader-bar');
-      const loaderText = document.getElementById('loader-text');
-      const totalItems = PIECE_TYPES.length + 1;
+    // Grounding obsidian table stand-in shown immediately before the async cathedral GLB fades in
+    const instantAltarStandIn = (() => {
+      const grp = new THREE.Group();
+      const slabGeo = new THREE.BoxGeometry(5.8, 0.72, 5.8);
+      const slabMat = new THREE.MeshStandardMaterial({
+        color: 0x0b0e15,
+        roughness: 0.34,
+        metalness: 0.22,
+      });
+      const slab = new THREE.Mesh(slabGeo, slabMat);
+      slab.position.set(0, 0.355, 0);
+      slab.receiveShadow = true;
+      grp.add(slab);
 
-      async function loadGltfModel(baseName) {
-        let arrayBuffer = null;
-        try {
-          const resB64 = await fetch(`./assets/glb/${baseName}.glb.gz.b64`);
-          if (resB64.ok) {
-            const b64Text = (await resB64.text()).trim();
-            if (b64Text.length > 64) {
-              const binStr = atob(b64Text);
-              const gzBytes = new Uint8Array(binStr.length);
-              for (let i = 0; i < binStr.length; i++) {
-                gzBytes[i] = binStr.charCodeAt(i);
-              }
-              const ds = new DecompressionStream('gzip');
-              const stream = new Blob([gzBytes]).stream().pipeThrough(ds);
-              arrayBuffer = await new Response(stream).arrayBuffer();
-            }
+      const floorGeo = new THREE.CircleGeometry(14, 32);
+      const floorMat = new THREE.MeshStandardMaterial({
+        color: 0x10131b,
+        roughness: 0.92,
+        metalness: 0.04,
+      });
+      const floor = new THREE.Mesh(floorGeo, floorMat);
+      floor.rotation.x = -Math.PI / 2;
+      floor.position.y = 0.0;
+      floor.receiveShadow = true;
+      grp.add(floor);
+      return grp;
+    })();
+    scene.add(instantAltarStandIn);
+
+    let cathedralRootRef = null;
+    let cathedralLoaded = false;
+    let cathedralLoadPromise = null;
+    let statuesLoaded = false;
+    let statuesLoadPromise = null;
+    let pendingStatueHotSwap = false;
+    const cathedralFadeState = {
+      active: false,
+      elapsed: 0,
+      duration: 0.65,
+      entries: [],
+    };
+
+    async function loadGltfModel(baseName) {
+      let arrayBuffer = null;
+
+      // 1. Primary path: pure binary .glb.gz (25% smaller than Base64, zero main-thread atob/charCodeAt loop)
+      try {
+        const resGz = await fetch(`./assets/glb/${baseName}.glb.gz`);
+        if (resGz.ok) {
+          const rawBuf = await resGz.arrayBuffer();
+          const head = new Uint8Array(rawBuf, 0, Math.min(4, rawBuf.byteLength));
+          if (head.length >= 4 && head[0] === 0x67 && head[1] === 0x6c && head[2] === 0x54 && head[3] === 0x46) {
+            // Proxy/CDN already decoded Content-Encoding: gzip -> direct glTF binary
+            arrayBuffer = rawBuf;
+          } else if (head.length >= 2 && head[0] === 0x1f && head[1] === 0x8b) {
+            const ds = new DecompressionStream('gzip');
+            const stream = new Blob([rawBuf]).stream().pipeThrough(ds);
+            arrayBuffer = await new Response(stream).arrayBuffer();
           }
-        } catch (e) {}
-
-        if (!arrayBuffer) {
-          const resGlb = await fetch(`./assets/glb/${baseName}.glb`);
-          if (!resGlb.ok) throw new Error(`Failed to fetch ${baseName}`);
-          arrayBuffer = await resGlb.arrayBuffer();
         }
+      } catch (e) {}
 
-        return new Promise((resolve, reject) => {
-          gltfLoader.parse(arrayBuffer, './assets/glb/', (gltf) => resolve(gltf), (err) => reject(err));
-        });
-      }
-      let loadedCount = 0;
-
-      function bumpProgress(label) {
-        loadedCount++;
-        const pct = Math.min(100, Math.round((loadedCount / totalItems) * 100));
-        if (loaderBar) loaderBar.style.width = `${pct}%`;
-        if (loaderText) loaderText.textContent = label;
+      // 2. Fallback: raw .glb
+      if (!arrayBuffer) {
+        const resGlb = await fetch(`./assets/glb/${baseName}.glb`);
+        if (!resGlb.ok) throw new Error(`Failed to fetch ${baseName}`);
+        arrayBuffer = await resGlb.arrayBuffer();
       }
 
-      // Instantiate custom GLSL shaders for the 3 sculpted brazier flame layers & charred ember logs
+      return new Promise((resolve, reject) => {
+        gltfLoader.parse(arrayBuffer, './assets/glb/', (gltf) => resolve(gltf), (err) => reject(err));
+      });
+    }
+
+    function applyGraphicsQualityProfile(nextQuality) {
+      if (nextQuality === 'balanced' || nextQuality === 'ultra' || nextQuality === 'auto') {
+        graphicsQuality = nextQuality;
+        try {
+          localStorage.setItem(GRAPHICS_QUALITY_KEY, graphicsQuality);
+        } catch {}
+      }
+      const lite = isLiteGraphicsActive();
+      renderer.setPixelRatio(getTargetPixelRatio());
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      if (!isSoftwareGl) {
+        renderer.shadowMap.type = lite ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+        const targetShadow = lite ? 512 : 1024;
+        if (keyLight.shadow.mapSize.width !== targetShadow) {
+          keyLight.shadow.mapSize.width = targetShadow;
+          keyLight.shadow.mapSize.height = targetShadow;
+          if (keyLight.shadow.map) {
+            keyLight.shadow.map.dispose();
+            keyLight.shadow.map = null;
+          }
+        }
+        renderer.shadowMap.needsUpdate = true;
+      }
+      notifyConfigChange();
+    }
+
+    function hotSwapAllBoardPiecesInPlace() {
+      if (isAnimatingMove) {
+        pendingStatueHotSwap = true;
+        return;
+      }
+      pendingStatueHotSwap = false;
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const oldPiece = boardState[r][c];
+          if (!oldPiece) continue;
+          if (oldPiece.mesh) {
+            scene.remove(oldPiece.mesh);
+          }
+          if (oldPiece.mixer) {
+            const mIdx = activeMixers.indexOf(oldPiece.mixer);
+            if (mIdx >= 0) activeMixers.splice(mIdx, 1);
+          }
+          const rebuilt = instantiatePiece(oldPiece.type, oldPiece.color, r, c);
+          rebuilt.hasMoved = oldPiece.hasMoved;
+          boardState[r][c] = rebuilt;
+          if (hoveredPiece === oldPiece) {
+            hoveredPiece = rebuilt;
+          }
+        }
+      }
+      if (renderer.shadowMap.enabled) {
+        renderer.shadowMap.needsUpdate = true;
+      }
+    }
+
+    function ensureWizardStatuesLoaded() {
+      if (statuesLoaded) return Promise.resolve();
+      if (statuesLoadPromise) return statuesLoadPromise;
+
+      statuesLoadPromise = Promise.all(
+        PIECE_TYPES.map((type) =>
+          loadGltfModel(`${type}_white`)
+            .then((gltf) => {
+              const toRemove = [];
+              gltf.scene.traverse((child) => {
+                const nm = child.name || '';
+                if (nm.includes('Icosphere') || nm.includes('glTF_not_exported')) {
+                  child.visible = false;
+                  toRemove.push(child);
+                }
+              });
+              for (const rem of toRemove) {
+                if (rem.parent) rem.parent.remove(rem);
+              }
+              const tpl = {
+                scene: gltf.scene,
+                animations: gltf.animations || []
+              };
+              pieceTemplates[`${type}_w`] = tpl;
+              pieceTemplates[`${type}_b`] = tpl;
+            })
+            .catch((err) => {
+              console.warn(`Piece load warning (${type}):`, err);
+            })
+        )
+      ).then(() => {
+        statuesLoaded = true;
+        if (activePieceSetId === 'wizard_statue') {
+          hotSwapAllBoardPiecesInPlace();
+        }
+        notifyConfigChange();
+      });
+
+      return statuesLoadPromise;
+    }
+
+    function loadCathedralInBackground() {
+      if (cathedralLoaded) return Promise.resolve();
+      if (cathedralLoadPromise) return cathedralLoadPromise;
+
       const flameCoreShader = createSculptedFlameTongueShader({
         baseColor: [1.0, 0.96, 0.72],
         midColor: [1.0, 0.64, 0.12],
@@ -1919,203 +2084,210 @@ export function initWizardChess() {
         layerSeed: 4.4
       });
       const charredEmberLogsShader = createCharredEmberLogsShader();
-      applyPieceTheme(activeThemeId);
+      const maxAniso = isLiteGraphicsActive()
+        ? Math.min(renderer.capabilities.getMaxAnisotropy() || 2, 2)
+        : Math.min(renderer.capabilities.getMaxAnisotropy() || 8, 8);
 
-      // 1. Load Native Full-Height Cathedral Environment (shifted by z = -0.65 so the Obsidian Altar is centered at 0, 0.7215, 0)
-      const maxAniso = renderer.capabilities.getMaxAnisotropy() || 8;
-      await new Promise((resolve) => {
-        loadGltfModel('option8_cathedral').then(
-          (gltf) => {
-            const cathedralRoot = gltf.scene;
-            cathedralRoot.position.set(0, 0, -0.65);
+      cathedralLoadPromise = loadGltfModel('option8_cathedral')
+        .then((gltf) => {
+          const cathedralRoot = gltf.scene;
+          cathedralRoot.position.set(0, 0, -0.65);
+          const fadeMaterialSet = new Set();
 
-            cathedralRoot.traverse((child) => {
-              if (!child.isMesh) return;
-              child.receiveShadow = true;
-              const meshName = child.name || '';
-              const mNameFirst = (Array.isArray(child.material) ? child.material[0]?.name : child.material?.name) || '';
+          cathedralRoot.traverse((child) => {
+            if (!child.isMesh) return;
+            child.receiveShadow = true;
+            const meshName = child.name || '';
+            const mNameFirst = (Array.isArray(child.material) ? child.material[0]?.name : child.material?.name) || '';
 
-              if (meshName.includes('Brazier_Flame_Core') || mNameFirst.includes('Flame_Core')) {
-                child.material = flameCoreShader;
-                child.castShadow = false;
-                child.receiveShadow = false;
-                child.renderOrder = 12;
-                return;
-              }
-              if (meshName.includes('Brazier_Flame_Mid') || mNameFirst.includes('Flame_Mid')) {
-                stripIcosphereSparksFromFlameGeometry(child.geometry);
-                child.material = flameMidShader;
-                child.castShadow = false;
-                child.receiveShadow = false;
-                child.renderOrder = 11;
-                return;
-              }
-              if (meshName.includes('Brazier_Flame_Outer') || mNameFirst.includes('Flame_Outer')) {
-                child.material = flameOuterShader;
-                child.castShadow = false;
-                child.receiveShadow = false;
-                child.renderOrder = 10;
-                return;
-              }
-              if (meshName.includes('Embers_Logs') || mNameFirst.includes('Ember')) {
-                child.material = charredEmberLogsShader;
-                child.castShadow = false;
-                child.receiveShadow = false;
-                return;
-              }
-
-              // Only the central Obsidian Altar casts real-time directional shadows;
-              // cathedral columns/walls/ceiling and twin braziers use baked 3D Chiaroscuro & BVH ray-traced AO
-              // so they never project clipped or directional shadows across the floor.
-              const isShadowCasterProp =
-                meshName.includes('Obsidian_Altar') ||
-                meshName.includes('Altar_Golden_Runes');
-
-              const mats = Array.isArray(child.material) ? child.material : [child.material];
-              for (const mat of mats) {
-                if (!mat) continue;
-                const mName = mat.name || '';
-                const isAmberGlass =
-                  mName.includes('Amber') ||
-                  mName.includes('Narthex_Amber') ||
-                  meshName.includes('Narthex_Amber');
-                const isGlass =
-                  isAmberGlass ||
-                  mName.includes('Glass') ||
-                  mName.includes('Lancet') ||
-                  mName.includes('Rose') ||
-                  meshName.includes('Glass') ||
-                  meshName.includes('Window');
-                const isRay = mName.includes('GodRay') || meshName.includes('GodRay');
-
-                for (const texKey of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap']) {
-                  if (mat[texKey]) {
-                    mat[texKey].anisotropy = maxAniso;
-                    mat[texKey].needsUpdate = true;
-                  }
-                }
-
-                // Preserve native 1024x1024 GLB-baked textures before any look switching
-                if (!mat.userData.origCaptured) {
-                  mat.userData.origCaptured = true;
-                  mat.userData.origMap = mat.map || null;
-                  mat.userData.origNormalMap = mat.normalMap || null;
-                  mat.userData.origRoughnessMap = mat.roughnessMap || null;
-                  mat.userData.origEmissiveMap = mat.emissiveMap || null;
-                }
-
-                if (mat.normalMap && mat.normalScale) {
-                  const isDoorMat = mName.includes('Oak') || mName.includes('Door') || meshName.includes('Door');
-                  const nScale = isDoorMat ? 1.05 : 1.15;
-                  mat.normalScale.set(nScale, nScale);
-                }
-
-                if (isAmberGlass) {
-                  mat.vertexColors = false;
-                  mat.color = new THREE.Color(0xffe6b8);
-                  mat.emissive = new THREE.Color(0xffa033);
-                  mat.emissiveIntensity = 2.45;
-                  mat.roughness = 0.15;
-                  mat.metalness = 0.0;
-                  mat.side = THREE.DoubleSide;
-                  child.castShadow = false;
-                } else if (isGlass) {
-                  mat.vertexColors = false;
-                  mat.color = new THREE.Color(0xdbeeff);
-                  mat.emissive = new THREE.Color(0x68a8ff);
-                  mat.emissiveIntensity = 2.65;
-                  mat.roughness = 0.15;
-                  mat.metalness = 0.0;
-                  mat.side = THREE.DoubleSide;
-                  child.castShadow = false;
-                } else if (isRay) {
-                  child.visible = false;
-                  child.castShadow = false;
-                  child.receiveShadow = false;
-                } else {
-                  if (mat.map) {
-                    mat.vertexColors = true;
-                  }
-                  child.castShadow = isShadowCasterProp;
-
-                  // Register Wall, Column/Arch/Plinth, and Floor stone materials for live 6-look switching & Realism Shader
-                  if (mName.includes('Floor') || mName.includes('Flagstone') || meshName.includes('Floor')) {
-                    applyCathedralStoneRealismShader(mat, true);
-                    if (!cathedralFloorMats.includes(mat)) cathedralFloorMats.push(mat);
-                  } else if (
-                    mName.includes('Column_Stone') ||
-                    mName.includes('Tracery') ||
-                    meshName.includes('Plinth') ||
-                    meshName.includes('Tracery')
-                  ) {
-                    applyCathedralStoneRealismShader(mat, false);
-                    if (!cathedralColumnMats.includes(mat)) cathedralColumnMats.push(mat);
-                  } else if (
-                    mName.includes('Gothic_Ashlar') ||
-                    mName.includes('Ashlar') ||
-                    mName.includes('Vault') ||
-                    meshName.includes('Cathedral_Stone')
-                  ) {
-                    applyCathedralStoneRealismShader(mat, false);
-                    if (!cathedralWallMats.includes(mat)) cathedralWallMats.push(mat);
-                  }
-                }
-                mat.needsUpdate = true;
-              }
-            });
-
-            // Initialize default Look 1/6 (Original Ashlar & Abbey Flagstone) on Wall/Column Stone and Floor Stone
-            setWallStoneLook(0);
-            setFloorStoneLook(0);
-            scene.add(cathedralRoot);
-
-            bumpProgress('Cathedral Architecture Loaded...');
-            resolve();
-          },
-          (err) => {
-            console.warn('Cathedral GLB load warning:', err);
-            bumpProgress('Cathedral Loaded');
-            resolve();
-          }
-        );
-      });
-
-      // 2. Load 6 Sculpted & Rigged Chess Piece Models (shared between White & Black with PBR materials)
-      for (const type of PIECE_TYPES) {
-        await new Promise((resolve) => {
-          loadGltfModel(`${type}_white`).then(
-            (gltf) => {
-              const toRemove = [];
-              gltf.scene.traverse((child) => {
-                const nm = child.name || '';
-                if (nm.includes('Icosphere') || nm.includes('glTF_not_exported')) {
-                  child.visible = false;
-                  toRemove.push(child);
-                }
-              });
-              for (const rem of toRemove) {
-                if (rem.parent) rem.parent.remove(rem);
-              }
-
-              const tpl = {
-                scene: gltf.scene,
-                animations: gltf.animations || []
-              };
-              pieceTemplates[`${type}_w`] = tpl;
-              pieceTemplates[`${type}_b`] = tpl;
-              bumpProgress(`Summoned ${type.toUpperCase()} Statue...`);
-              resolve();
-            },
-            (err) => {
-              console.warn(`Piece load warning (${type}):`, err);
-              bumpProgress(`Loaded ${type}`);
-              resolve();
+            if (meshName.includes('Brazier_Flame_Core') || mNameFirst.includes('Flame_Core')) {
+              child.material = flameCoreShader;
+              child.castShadow = false;
+              child.receiveShadow = false;
+              child.renderOrder = 12;
+              return;
             }
-          );
+            if (meshName.includes('Brazier_Flame_Mid') || mNameFirst.includes('Flame_Mid')) {
+              stripIcosphereSparksFromFlameGeometry(child.geometry);
+              child.material = flameMidShader;
+              child.castShadow = false;
+              child.receiveShadow = false;
+              child.renderOrder = 11;
+              return;
+            }
+            if (meshName.includes('Brazier_Flame_Outer') || mNameFirst.includes('Flame_Outer')) {
+              child.material = flameOuterShader;
+              child.castShadow = false;
+              child.receiveShadow = false;
+              child.renderOrder = 10;
+              return;
+            }
+            if (meshName.includes('Embers_Logs') || mNameFirst.includes('Ember')) {
+              child.material = charredEmberLogsShader;
+              child.castShadow = false;
+              child.receiveShadow = false;
+              return;
+            }
+
+            const isShadowCasterProp =
+              meshName.includes('Obsidian_Altar') ||
+              meshName.includes('Altar_Golden_Runes');
+
+            const mats = Array.isArray(child.material) ? child.material : [child.material];
+            for (const mat of mats) {
+              if (!mat) continue;
+              const mName = mat.name || '';
+              const isAmberGlass =
+                mName.includes('Amber') ||
+                mName.includes('Narthex_Amber') ||
+                meshName.includes('Narthex_Amber');
+              const isGlass =
+                isAmberGlass ||
+                mName.includes('Glass') ||
+                mName.includes('Lancet') ||
+                mName.includes('Rose') ||
+                meshName.includes('Glass') ||
+                meshName.includes('Window');
+              const isRay = mName.includes('GodRay') || meshName.includes('GodRay');
+
+              for (const texKey of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap']) {
+                if (mat[texKey]) {
+                  mat[texKey].anisotropy = maxAniso;
+                  mat[texKey].needsUpdate = true;
+                }
+              }
+
+              if (!mat.userData.origCaptured) {
+                mat.userData.origCaptured = true;
+                mat.userData.origMap = mat.map || null;
+                mat.userData.origNormalMap = mat.normalMap || null;
+                mat.userData.origRoughnessMap = mat.roughnessMap || null;
+                mat.userData.origEmissiveMap = mat.emissiveMap || null;
+              }
+
+              if (mat.normalMap && mat.normalScale) {
+                const isDoorMat = mName.includes('Oak') || mName.includes('Door') || meshName.includes('Door');
+                const nScale = isDoorMat ? 1.05 : 1.15;
+                mat.normalScale.set(nScale, nScale);
+              }
+
+              if (isAmberGlass) {
+                mat.vertexColors = false;
+                mat.color = new THREE.Color(0xffe6b8);
+                mat.emissive = new THREE.Color(0xffa033);
+                mat.emissiveIntensity = 2.45;
+                mat.roughness = 0.15;
+                mat.metalness = 0.0;
+                mat.side = THREE.DoubleSide;
+                child.castShadow = false;
+              } else if (isGlass) {
+                mat.vertexColors = false;
+                mat.color = new THREE.Color(0xdbeeff);
+                mat.emissive = new THREE.Color(0x68a8ff);
+                mat.emissiveIntensity = 2.65;
+                mat.roughness = 0.15;
+                mat.metalness = 0.0;
+                mat.side = THREE.DoubleSide;
+                child.castShadow = false;
+              } else if (isRay) {
+                child.visible = false;
+                child.castShadow = false;
+                child.receiveShadow = false;
+              } else {
+                if (mat.map) {
+                  mat.vertexColors = true;
+                }
+                child.castShadow = isShadowCasterProp;
+
+                if (mName.includes('Floor') || mName.includes('Flagstone') || meshName.includes('Floor')) {
+                  applyCathedralStoneRealismShader(mat, true);
+                  if (!cathedralFloorMats.includes(mat)) cathedralFloorMats.push(mat);
+                } else if (
+                  mName.includes('Column_Stone') ||
+                  mName.includes('Tracery') ||
+                  meshName.includes('Plinth') ||
+                  meshName.includes('Tracery')
+                ) {
+                  applyCathedralStoneRealismShader(mat, false);
+                  if (!cathedralColumnMats.includes(mat)) cathedralColumnMats.push(mat);
+                } else if (
+                  mName.includes('Gothic_Ashlar') ||
+                  mName.includes('Ashlar') ||
+                  mName.includes('Vault') ||
+                  meshName.includes('Cathedral_Stone')
+                ) {
+                  applyCathedralStoneRealismShader(mat, false);
+                  if (!cathedralWallMats.includes(mat)) cathedralWallMats.push(mat);
+                }
+              }
+              if (!isRay && typeof mat.opacity === 'number') {
+                fadeMaterialSet.add(mat);
+              }
+              mat.needsUpdate = true;
+            }
+          });
+
+          setWallStoneLook(0);
+          setFloorStoneLook(0);
+          cathedralRootRef = cathedralRoot;
+          scene.add(cathedralRoot);
+          instantAltarStandIn.visible = false;
+          cathedralLoaded = true;
+
+          // Smooth 650ms async fade-in for real users (instant full opacity in automated webdriver tests)
+          if (!navigator.webdriver && fadeMaterialSet.size > 0) {
+            cathedralFadeState.entries = Array.from(fadeMaterialSet).map((mat) => {
+              const origTransparent = Boolean(mat.transparent);
+              const origOpacity = typeof mat.opacity === 'number' ? mat.opacity : 1;
+              mat.transparent = true;
+              mat.depthWrite = true;
+              mat.opacity = 0.01;
+              return { mat, origTransparent, origOpacity };
+            });
+            cathedralFadeState.elapsed = 0;
+            cathedralFadeState.active = true;
+          }
+
+          if (renderer.shadowMap.enabled) {
+            renderer.shadowMap.needsUpdate = true;
+          }
+          notifyConfigChange();
+        })
+        .catch((err) => {
+          console.warn('Cathedral GLB load warning:', err);
+          cathedralLoaded = true;
+          notifyConfigChange();
         });
+
+      return cathedralLoadPromise;
+    }
+
+    async function loadAllAssets() {
+      applyPieceTheme(activeThemeId);
+      const loaderBar = document.getElementById('loader-bar');
+      const loaderText = document.getElementById('loader-text');
+
+      // Automated visual tests await full asset hydration for deterministic screenshots.
+      if (navigator.webdriver) {
+        if (loaderBar) loaderBar.style.width = '35%';
+        if (loaderText) loaderText.textContent = 'Summoning Cathedral & Statues...';
+        await Promise.all([loadCathedralInBackground(), ensureWizardStatuesLoaded()]);
+        if (loaderBar) loaderBar.style.width = '100%';
+        document.getElementById('loading-overlay')?.classList.add('hidden');
+        return;
       }
 
+      // Real users (especially iPad & mobile): hide overlay immediately so the procedural board
+      // & Home screen become interactive in <1s; stream cathedral & statues concurrently in background.
+      if (loaderBar) loaderBar.style.width = '100%';
       document.getElementById('loading-overlay')?.classList.add('hidden');
+
+      window.setTimeout(() => {
+        void loadCathedralInBackground();
+        if (activePieceSetId === 'wizard_statue') {
+          void ensureWizardStatuesLoaded();
+        }
+      }, 60);
     }
 
     // Pre-allocated, pre-warmed capture fracture material so impacts never trigger mid-animation shader compiles
@@ -2230,14 +2402,39 @@ export function initWizardChess() {
       const savedStrict = localStorage.getItem('wizard_chess_sparring_strictness');
       if (savedStrict === 'strict' || savedStrict === 'gentle') sparringStrictness = savedStrict;
     } catch (e) {}
+    let sparringIntervention = 'quiet'; // 'quiet' | 'blunder_only' | 'active'
+    try {
+      const savedIntv = localStorage.getItem('wizard_chess_sparring_intervention');
+      if (savedIntv === 'quiet' || savedIntv === 'blunder_only' || savedIntv === 'active') {
+        sparringIntervention = savedIntv;
+      }
+    } catch (e) {}
+    let sparringThreatRadar = true;
+    try {
+      const savedRadar = localStorage.getItem('wizard_chess_sparring_threat_radar');
+      if (savedRadar === '0') sparringThreatRadar = false;
+    } catch (e) {}
     let sparringChecking = false;
-    let sparringPrompt = null; // { stage: 1 | 2, decision, fenBefore, fenAfter, ply, savedToVault }
+    let sparringPrompt = null; // { stage: 1 | 2, decision, fenBefore, fenAfter, ply, savedToVault, verifiedDeep }
     let sparringRetryHint = null; // persisted 3D cue while user tries again after Undo
     let sparringPraise = null; // { textZh, textEn, seq }
     let sparringPraiseSeq = 0;
+    let sparringOpponentThreat = null; // OpponentThreatAnalysis | null
+    let sparringShowThreatArrow = false;
+    let sparringLastOppMove = null; // { fenBefore, uci, fenAfter }
+    let sparringDemoActive = false;
+    let sparringDemoStepLabel = '';
+    let sparringDemoSnap = null;
+    let sparringDemoTimers = [];
+    let sparringTimeline = []; // per-ply entries: { ply, fenBefore, fenAfter, uci, san, moverColor, decision, verifiedDeep, savedToVault, opponentThreat }
+    let sparringReviewPly = null; // null = live play; 0..sparringTimeline.length = read-only review ply
+    let sparringReviewLiveSnap = null; // live board snapshot captured when entering read-only review
+    let sparringManualHintSq = null; // optional origin square lit when user pulls a hint in quiet mode
     const sparringStats = { prompts: 0, selfCorrected: 0, acceptedBest: 0, savedMistakes: 0 };
     let sparringPreEval = null; // { fen, candidates }
     let sparringCheckToken = 0;
+    let sparringQuietEvalInFlight = false;
+    let pendingLiveEvalAfterQuiet = false;
 
     // Phase 4A: Interactive Opening & Trap Course Trainer state
     const openingCourseState = {
@@ -2353,6 +2550,12 @@ export function initWizardChess() {
         blackScore: mat.blackScore
       };
 
+      if (sparringQuietEvalInFlight) {
+        pendingLiveEvalAfterQuiet = true;
+        notifyConfigChange();
+        return;
+      }
+
       const token = ++liveEvalRequestToken;
       if (gameOver && gameEndMeta) {
         if (gameEndMeta.winnerColor === 'w') {
@@ -2410,6 +2613,43 @@ export function initWizardChess() {
               winPctWhite
             };
             notifyConfigChange();
+
+            // P1 Opponent Threat Radar: run lightweight Null-Move probe right after MultiPV cache
+            // finishes so there is zero evalWorker contention.
+            if (
+              sparringThreatRadar &&
+              sparringLastOppMove &&
+              sparringLastOppMove.fenAfter === fen &&
+              !sparringPrompt &&
+              !isKingInCheck(playerColor)
+            ) {
+              const oppCtx = sparringLastOppMove;
+              stockfishAgent
+                .evaluateNullMoveThreat(fen, 7, 90)
+                .then((probe) => {
+                  if (token !== liveEvalRequestToken || !sparringMode || !sparringThreatRadar || sparringPrompt) {
+                    return;
+                  }
+                  const analysis = analyzeOpponentLastMoveThreat({
+                    fenBeforeOpp: oppCtx.fenBefore,
+                    oppMoveUci: oppCtx.uci,
+                    fenAfterOpp: oppCtx.fenAfter,
+                    nullMoveBestUci: probe?.bestMove ?? null,
+                    nullMovePv: probe?.pv ?? [],
+                    nullMoveCp: probe?.cp,
+                    nullMoveIsMate: probe?.isMate,
+                    nullMoveMateIn: probe?.mateIn
+                  });
+                  sparringOpponentThreat = analysis.hasThreat ? analysis : null;
+                  sparringShowThreatArrow = false;
+                  const lastTl = sparringTimeline[sparringTimeline.length - 1];
+                  if (lastTl && lastTl.fenAfter === oppCtx.fenAfter) {
+                    lastTl.opponentThreat = analysis.hasThreat ? analysis : null;
+                  }
+                  notifyConfigChange();
+                })
+                .catch(() => {});
+            }
           })
           .catch(() => {});
         return;
@@ -2654,9 +2894,38 @@ export function initWizardChess() {
         sparring: {
           enabled: sparringMode,
           strictness: sparringStrictness,
+          intervention: sparringIntervention,
+          threatRadar: sparringThreatRadar,
           checking: sparringChecking,
           prompt: sparringPrompt ? { ...sparringPrompt, decision: { ...sparringPrompt.decision } } : null,
           retrying: Boolean(sparringRetryHint),
+          demoActive: sparringDemoActive,
+          demoStepLabel: sparringDemoStepLabel,
+          opponentThreat: sparringOpponentThreat ? { ...sparringOpponentThreat } : null,
+          showingThreatArrow: sparringShowThreatArrow,
+          manualHintSq: sparringManualHintSq,
+          canPullHint: Boolean(sparringPreEval && sparringPreEval.candidates && sparringPreEval.candidates.length > 0),
+          reviewPly: sparringReviewPly,
+          totalPlies: sparringTimeline.length,
+          timeline: sparringTimeline.map((e) => ({
+            ply: e.ply,
+            san: e.san,
+            moverColor: e.moverColor,
+            severity: e.decision?.triggered ? e.decision.severity : 'none',
+            hasThreat: Boolean(e.opponentThreat?.hasThreat)
+          })),
+          reviewEntry:
+            sparringReviewPly !== null && sparringReviewPly >= 1 && sparringTimeline[sparringReviewPly - 1]
+              ? {
+                  ...sparringTimeline[sparringReviewPly - 1],
+                  decision: sparringTimeline[sparringReviewPly - 1].decision
+                    ? { ...sparringTimeline[sparringReviewPly - 1].decision }
+                    : null,
+                  opponentThreat: sparringTimeline[sparringReviewPly - 1].opponentThreat
+                    ? { ...sparringTimeline[sparringReviewPly - 1].opponentThreat }
+                    : null
+                }
+              : null,
           praise: sparringPraise ? { ...sparringPraise } : null,
           stats: { ...sparringStats }
         },
@@ -2679,6 +2948,10 @@ export function initWizardChess() {
         aiThinking,
         activePieceSetId,
         activeThemeId,
+        graphicsQuality,
+        isLiteGraphics: isLiteGraphicsActive(),
+        cathedralLoaded,
+        statuesLoaded,
         audioEnabled: wizardAudio.isEnabled(),
         audioAmbienceEnabled: wizardAudio.isAmbienceEnabled(),
         audioVolume: wizardAudio.getVolume(),
@@ -3165,8 +3438,8 @@ export function initWizardChess() {
 
     function instantiatePiece(type, color, r, c) {
       const pieceSet = getPieceSetById(activePieceSetId);
-      const useClassicStaunton = pieceSet.id === 'classic_staunton';
       const tpl = pieceTemplates[`${type}_${color}`];
+      const useClassicStaunton = pieceSet.id === 'classic_staunton' || !tpl || !tpl.scene;
       const primaryMat = color === 'w' ? whitePieceMat : blackPieceMat;
       const trimMat = goldTrimMat;
       const grooveMat = color === 'w' ? whiteGrooveMat : blackGrooveMat;
@@ -3261,7 +3534,7 @@ export function initWizardChess() {
         coreMat: color === 'w' ? wizardWhiteCoreMat : wizardBlackCoreMat,
         badgeMode: pieceBadgeMode,
         maxAnisotropy: renderer.capabilities.getMaxAnisotropy() || 4,
-        minimalClassic: !pieceSet.usesGothicReadabilityOverlays
+        minimalClassic: useClassicStaunton || !pieceSet.usesGothicReadabilityOverlays
       });
 
       const worldPos = boardToWorld(r, c);
@@ -3302,30 +3575,14 @@ export function initWizardChess() {
       activePieceSetId = nextSet.id;
       setStoredPieceSetId(nextSet.id);
 
-      // Hot-swap all currently alive pieces on the board in-place without disturbing match state
-      if (!isAnimatingMove) {
-        for (let r = 0; r < 8; r++) {
-          for (let c = 0; c < 8; c++) {
-            const oldPiece = boardState[r][c];
-            if (!oldPiece) continue;
-            if (oldPiece.mesh) {
-              scene.remove(oldPiece.mesh);
-            }
-            if (oldPiece.mixer) {
-              const mIdx = activeMixers.indexOf(oldPiece.mixer);
-              if (mIdx >= 0) activeMixers.splice(mIdx, 1);
-            }
-            const rebuilt = instantiatePiece(oldPiece.type, oldPiece.color, r, c);
-            rebuilt.hasMoved = oldPiece.hasMoved;
-            boardState[r][c] = rebuilt;
-            if (hoveredPiece === oldPiece) {
-              hoveredPiece = rebuilt;
-            }
-          }
-        }
-        syncFloatingBadgeVisibility();
-        renderer.shadowMap.needsUpdate = true;
+      // If switching to wizard_statue before the 6 GLBs are loaded, stream them concurrently now
+      if (nextSet.id === 'wizard_statue' && !statuesLoaded) {
+        void ensureWizardStatuesLoaded();
       }
+
+      // Hot-swap all currently alive pieces on the board in-place without disturbing match state
+      hotSwapAllBoardPiecesInPlace();
+      syncFloatingBadgeVisibility();
       notifyConfigChange();
     }
 
@@ -3534,7 +3791,17 @@ export function initWizardChess() {
       sparringChecking = false;
       sparringPrompt = null;
       sparringRetryHint = null;
+      cancelSparringDemo(false);
       sparringPreEval = null;
+      sparringOpponentThreat = null;
+      sparringShowThreatArrow = false;
+      sparringLastOppMove = null;
+      sparringTimeline = [];
+      sparringReviewPly = null;
+      sparringReviewLiveSnap = null;
+      sparringManualHintSq = null;
+      sparringQuietEvalInFlight = false;
+      pendingLiveEvalAfterQuiet = false;
       sparringCheckToken += 1;
       if (openingCourseState.opponentTimer) {
         clearTimeout(openingCourseState.opponentTimer);
@@ -3656,6 +3923,15 @@ export function initWizardChess() {
       moveHistory = [];
       uciMoveHistory = [];
       displayMoveHistory = [];
+      sparringTimeline = [];
+      sparringReviewPly = null;
+      sparringReviewLiveSnap = null;
+      sparringManualHintSq = null;
+      sparringOpponentThreat = null;
+      sparringShowThreatArrow = false;
+      sparringLastOppMove = null;
+      sparringQuietEvalInFlight = false;
+      pendingLiveEvalAfterQuiet = false;
       currentStartFen = fen.trim();
       detectedOpening = null;
       activeDrillId = drillId;
@@ -3754,6 +4030,15 @@ export function initWizardChess() {
       sparringChecking = false;
       sparringPrompt = null;
       sparringRetryHint = null;
+      cancelSparringDemo(false);
+      sparringTimeline = [];
+      sparringReviewPly = null;
+      sparringReviewLiveSnap = null;
+      sparringManualHintSq = null;
+      sparringOpponentThreat = null;
+      sparringShowThreatArrow = false;
+      sparringQuietEvalInFlight = false;
+      pendingLiveEvalAfterQuiet = false;
       sparringCheckToken += 1;
       aiSearchSeq++;
       aiThinking = false;
@@ -4210,24 +4495,118 @@ export function initWizardChess() {
       squareHighlightsGroup.add(group);
     }
 
+    function cancelSparringDemo(restore = true) {
+      for (const tid of sparringDemoTimers) {
+        clearTimeout(tid);
+      }
+      sparringDemoTimers = [];
+      if (!sparringDemoActive) return;
+      sparringDemoActive = false;
+      sparringDemoStepLabel = '';
+      const snap = sparringDemoSnap;
+      sparringDemoSnap = null;
+      if (restore) {
+        if (sparringReviewPly !== null) {
+          renderReviewBoardAtPly(sparringReviewPly);
+        } else if (snap) {
+          restoreBoardSnapshot(snap);
+          renderSparringHighlights();
+        }
+      }
+      notifyConfigChange();
+    }
+
     function renderSparringHighlights() {
       clearSquareHighlights();
+      if (sparringDemoActive) return;
+
+      if (sparringReviewPly !== null) {
+        const entry = sparringReviewPly >= 1 ? sparringTimeline[sparringReviewPly - 1] : null;
+        if (!entry) return;
+        if (entry.decision && entry.decision.triggered) {
+          const fromRc = algebraicToRc(entry.decision.bestFromSq);
+          const toRc = algebraicToRc(entry.decision.bestToSq);
+          const dangerRc = entry.decision.dangerSquare ? algebraicToRc(entry.decision.dangerSquare) : null;
+          if (fromRc) addOtbHighlightRing(fromRc.r, fromRc.c, 0x10b981, 0.013, 0.105, 0.155);
+          if (toRc) addOtbHighlightRing(toRc.r, toRc.c, 0x10b981, 0.014, 0.112, 0.168);
+          if (fromRc && toRc) addCoachArrow3D(fromRc.r, fromRc.c, toRc.r, toRc.c, 0x10b981, 0.019);
+          if (entry.decision.refutationFirstUci && entry.decision.refutationFirstUci.length >= 4) {
+            const refCoords = uciToCoords(entry.decision.refutationFirstUci);
+            if (refCoords) {
+              addOtbHighlightRing(refCoords.toR, refCoords.toC, 0xf43f5e, 0.015, 0.118, 0.176);
+              addCoachArrow3D(refCoords.fromR, refCoords.fromC, refCoords.toR, refCoords.toC, 0xf43f5e, 0.022);
+            }
+          } else if (dangerRc) {
+            addOtbHighlightRing(dangerRc.r, dangerRc.c, 0xf43f5e, 0.015, 0.118, 0.176);
+          }
+        } else if (entry.uci && entry.uci.length >= 4) {
+          const mvCoords = uciToCoords(entry.uci);
+          if (mvCoords) {
+            addOtbHighlightRing(mvCoords.fromR, mvCoords.fromC, 0xd4af37, 0.012, 0.102, 0.152);
+            addOtbHighlightRing(mvCoords.toR, mvCoords.toC, 0xd4af37, 0.014, 0.112, 0.168);
+          }
+        }
+        return;
+      }
+
+      if (sparringShowThreatArrow && sparringOpponentThreat && !sparringPrompt) {
+        const tUci = sparringOpponentThreat.threatUci;
+        if (tUci && tUci.length >= 4) {
+          const tCoords = uciToCoords(tUci);
+          if (tCoords) {
+            addOtbHighlightRing(tCoords.fromR, tCoords.fromC, 0xf43f5e, 0.013, 0.105, 0.155);
+            addOtbHighlightRing(tCoords.toR, tCoords.toC, 0xf43f5e, 0.015, 0.114, 0.172);
+            addCoachArrow3D(tCoords.fromR, tCoords.fromC, tCoords.toR, tCoords.toC, 0xf43f5e, 0.02);
+          }
+        }
+        if (sparringOpponentThreat.targetSquare) {
+          const dRc = algebraicToRc(sparringOpponentThreat.targetSquare);
+          if (dRc) addOtbHighlightRing(dRc.r, dRc.c, 0xef4444, 0.016, 0.12, 0.178);
+        }
+        return;
+      }
+
+      if (sparringManualHintSq && !sparringPrompt) {
+        const hRc = algebraicToRc(sparringManualHintSq);
+        if (hRc) addOtbHighlightRing(hRc.r, hRc.c, 0xf59e0b, 0.014, 0.112, 0.168);
+        return;
+      }
+
       const activeCue = sparringPrompt
         ? {
             stage: sparringPrompt.stage,
             fromSq: sparringPrompt.decision.bestFromSq,
-            toSq: sparringPrompt.decision.bestToSq
+            toSq: sparringPrompt.decision.bestToSq,
+            dangerSq: sparringPrompt.decision.dangerSquare,
+            refutationUci: sparringPrompt.decision.refutationFirstUci
           }
         : sparringRetryHint;
       if (!activeCue) return;
       const fromRc = algebraicToRc(activeCue.fromSq);
       const toRc = algebraicToRc(activeCue.toSq);
+      const dangerRc = activeCue.dangerSq ? algebraicToRc(activeCue.dangerSq) : null;
+
       if (activeCue.stage === 1) {
         if (fromRc) addOtbHighlightRing(fromRc.r, fromRc.c, 0xf59e0b, 0.014, 0.112, 0.168);
+        if (dangerRc && (!fromRc || dangerRc.r !== fromRc.r || dangerRc.c !== fromRc.c)) {
+          addOtbHighlightRing(dangerRc.r, dangerRc.c, 0xf43f5e, 0.015, 0.115, 0.172);
+        }
       } else if (activeCue.stage >= 2) {
+        // Green: recommended best move
         if (fromRc) addOtbHighlightRing(fromRc.r, fromRc.c, 0x10b981, 0.013, 0.105, 0.155);
         if (toRc) addOtbHighlightRing(toRc.r, toRc.c, 0x10b981, 0.014, 0.112, 0.168);
         if (fromRc && toRc) addCoachArrow3D(fromRc.r, fromRc.c, toRc.r, toRc.c, 0x10b981, 0.019);
+
+        // Red: opponent's punishment refutation move & danger square
+        if (activeCue.refutationUci && activeCue.refutationUci.length >= 4) {
+          const refCoords = uciToCoords(activeCue.refutationUci);
+          if (refCoords) {
+            addOtbHighlightRing(refCoords.toR, refCoords.toC, 0xf43f5e, 0.015, 0.118, 0.176);
+            addCoachArrow3D(refCoords.fromR, refCoords.fromC, refCoords.toR, refCoords.toC, 0xf43f5e, 0.022);
+          }
+        } else if (dangerRc) {
+          addOtbHighlightRing(dangerRc.r, dangerRc.c, 0xf43f5e, 0.015, 0.118, 0.176);
+        }
       }
     }
 
@@ -4245,10 +4624,45 @@ export function initWizardChess() {
       }
     }
 
+    function recordTimelineDecision(ply, decision, verifiedDeep = false) {
+      const idx = ply - 1;
+      const entry = sparringTimeline[idx];
+      if (!entry || entry.ply !== ply || entry.uci !== decision.playedUci) return;
+      entry.decision = decision;
+      entry.verifiedDeep = Boolean(verifiedDeep);
+    }
+
     function runSparringMoveCheck({ fenBefore, uciHistoryBefore, playedUci, fenAfter, ply }) {
       const myToken = ++sparringCheckToken;
-      sparringChecking = true;
-      notifyConfigChange();
+      const isQuietMode = sparringIntervention === 'quiet';
+      const isBlunderOnlyMode = sparringIntervention === 'blunder_only';
+      sparringOpponentThreat = null;
+      sparringShowThreatArrow = false;
+      sparringManualHintSq = null;
+
+      if (isQuietMode) {
+        // Quiet Pull-First mode: NEVER block AI reply or show a blocking spinner!
+        // Keep evalWorker reserved for this quick check so AI's reply doesn't cancel our blunder dot.
+        sparringChecking = false;
+        sparringQuietEvalInFlight = true;
+        pendingLiveEvalAfterQuiet = false;
+        notifyConfigChange();
+        maybeScheduleAIMove();
+      } else {
+        sparringChecking = true;
+        sparringQuietEvalInFlight = false;
+        notifyConfigChange();
+      }
+
+      const finishQuietEvalAndFlush = () => {
+        if (!isQuietMode) return;
+        sparringQuietEvalInFlight = false;
+        const shouldFlush = pendingLiveEvalAfterQuiet || currentTurn === playerColor;
+        pendingLiveEvalAfterQuiet = false;
+        if (shouldFlush && !gameOver) {
+          triggerLiveEvalUpdate();
+        }
+      };
 
       const bookExempt = isOpeningBookExempt(uciHistoryBefore, playedUci, OPENING_LINES);
       if (bookExempt) {
@@ -4263,42 +4677,56 @@ export function initWizardChess() {
             seq: sparringPraiseSeq
           };
         }
+        sparringQuietEvalInFlight = false;
+        pendingLiveEvalAfterQuiet = false;
         triggerLiveEvalUpdate();
         notifyConfigChange();
-        maybeScheduleAIMove();
+        if (!isQuietMode) maybeScheduleAIMove();
         return;
       }
 
       const candidatesPromise =
         sparringPreEval && sparringPreEval.fen === fenBefore && sparringPreEval.candidates.length > 0
           ? Promise.resolve(sparringPreEval.candidates)
-          : stockfishAgent.evaluatePositionMultiPv(fenBefore, 9, 180, 3);
+          : stockfishAgent.evaluatePositionMultiPv(fenBefore, 10, 210, 3);
 
       candidatesPromise
         .then(async (candidates) => {
           if (myToken !== sparringCheckToken || gameOver || !sparringMode || openingCourseState.active) {
             sparringChecking = false;
+            finishQuietEvalAndFlush();
             notifyConfigChange();
             return;
           }
           if (!candidates || candidates.length === 0) {
             sparringChecking = false;
-            triggerLiveEvalUpdate();
+            if (isQuietMode) {
+              finishQuietEvalAndFlush();
+            } else {
+              triggerLiveEvalUpdate();
+              maybeScheduleAIMove();
+            }
             notifyConfigChange();
-            maybeScheduleAIMove();
             return;
           }
 
           let playedEvalAfterMoverView = null;
           const inCandidates = candidates.find((c) => c.uci === playedUci);
-          if (!inCandidates && candidates[0].uci !== playedUci) {
-            const afterEval = await stockfishAgent.evaluatePositionLive(fenAfter, 8, 125);
-            if (myToken !== sparringCheckToken) return;
+          const hasCandidateRefutation = Boolean(inCandidates && inCandidates.pv && inCandidates.pv.length > 1);
+
+          if ((!inCandidates || !hasCandidateRefutation) && candidates[0].uci !== playedUci) {
+            const afterEval = await stockfishAgent.evaluatePositionLive(fenAfter, 9, 145);
+            if (myToken !== sparringCheckToken) {
+              finishQuietEvalAndFlush();
+              return;
+            }
             if (afterEval) {
               playedEvalAfterMoverView = {
                 cp: -afterEval.cp,
                 isMate: afterEval.isMate,
-                mateIn: typeof afterEval.mateIn === 'number' ? -afterEval.mateIn : undefined
+                mateIn: typeof afterEval.mateIn === 'number' ? -afterEval.mateIn : undefined,
+                bestMove: afterEval.bestMove,
+                pv: afterEval.pv || (afterEval.bestMove ? [afterEval.bestMove] : [])
               };
             }
           }
@@ -4309,24 +4737,82 @@ export function initWizardChess() {
             bestCandidates: candidates,
             playedEvalAfterMoverView,
             strictness: sparringStrictness,
-            bookExempt: false
+            bookExempt: false,
+            userElo: aiElo
           });
 
+          // Always record the evaluated decision onto the timeline so Prev/Next review has rich Grandmaster data!
+          recordTimelineDecision(ply, decision, false);
           sparringChecking = false;
-          if (decision.triggered) {
+
+          const shouldInterruptLive =
+            decision.triggered &&
+            ((sparringIntervention === 'active') ||
+              (isBlunderOnlyMode && decision.severity === 'blunder'));
+
+          if (shouldInterruptLive) {
             sparringPrompt = {
               stage: 1,
               decision,
               fenBefore,
               fenAfter,
               ply,
-              savedToVault: false
+              savedToVault: false,
+              verifiedDeep: false
             };
             sparringStats.prompts += 1;
             renderSparringHighlights();
             wizardAudio.playSelect('bishop', 0);
             notifyConfigChange();
-            // Intentionally pause AI reply until player retries, reveals/accepts best, or keeps move
+
+            // P0 Deep Verification (depth 12) in background: refines refutation PV & eliminates shallow false positives
+            (async () => {
+              try {
+                const deepBefore = await stockfishAgent.evaluatePositionMultiPv(fenBefore, 12, 320, 3);
+                if (myToken !== sparringCheckToken || !sparringPrompt || sparringDemoActive) return;
+                const deepAfter = await stockfishAgent.evaluatePositionLive(fenAfter, 11, 260);
+                if (myToken !== sparringCheckToken || !sparringPrompt || sparringDemoActive) return;
+                if (!deepBefore || deepBefore.length === 0 || !deepAfter) return;
+
+                const deepPlayedEval = {
+                  cp: -deepAfter.cp,
+                  isMate: deepAfter.isMate,
+                  mateIn: typeof deepAfter.mateIn === 'number' ? -deepAfter.mateIn : undefined,
+                  bestMove: deepAfter.bestMove,
+                  pv: deepAfter.pv || (deepAfter.bestMove ? [deepAfter.bestMove] : [])
+                };
+                const deepDecision = evaluateSparringMove({
+                  fenBefore,
+                  playedUci,
+                  bestCandidates: deepBefore,
+                  playedEvalAfterMoverView: deepPlayedEval,
+                  strictness: sparringStrictness,
+                  bookExempt: false,
+                  userElo: aiElo
+                });
+
+                recordTimelineDecision(ply, deepDecision, true);
+
+                if (!deepDecision.triggered || (isBlunderOnlyMode && deepDecision.severity !== 'blunder')) {
+                  sparringPrompt = null;
+                  clearSquareHighlights();
+                  triggerLiveEvalUpdate();
+                  notifyConfigChange();
+                  maybeScheduleAIMove();
+                  return;
+                }
+
+                sparringPrompt = {
+                  ...sparringPrompt,
+                  decision: deepDecision,
+                  verifiedDeep: true
+                };
+                renderSparringHighlights();
+                notifyConfigChange();
+              } catch {
+                // Keep initial depth-10 coaching decision cleanly
+              }
+            })();
             return;
           }
 
@@ -4340,7 +4826,7 @@ export function initWizardChess() {
               seq: sparringPraiseSeq
             };
             wizardAudio.playSelect('queen', 0);
-          } else if (candidates[0].uci === playedUci) {
+          } else if (!isQuietMode && candidates[0].uci === playedUci) {
             sparringPraiseSeq += 1;
             sparringPraise = {
               textZh: `最佳选择 · ${decision.playedSan}`,
@@ -4349,27 +4835,283 @@ export function initWizardChess() {
             };
           }
 
-          triggerLiveEvalUpdate();
+          if (sparringReviewPly === ply) {
+            renderSparringHighlights();
+          }
           notifyConfigChange();
-          maybeScheduleAIMove();
+          if (isQuietMode) {
+            finishQuietEvalAndFlush();
+          } else {
+            triggerLiveEvalUpdate();
+            maybeScheduleAIMove();
+          }
         })
         .catch(() => {
           if (myToken !== sparringCheckToken) return;
           sparringChecking = false;
-          triggerLiveEvalUpdate();
           notifyConfigChange();
-          maybeScheduleAIMove();
+          if (isQuietMode) {
+            finishQuietEvalAndFlush();
+          } else {
+            triggerLiveEvalUpdate();
+            maybeScheduleAIMove();
+          }
         });
+    }
+
+    function applyDemoFenTo3DBoard(fen, arrowUci, arrowColorHex) {
+      const sim = new Chess(fen);
+      clearAllPieces();
+      clearSquareHighlights();
+      const b = sim.board();
+      const mapType = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const cell = b[r][c];
+          if (cell) {
+            const inst = instantiatePiece(mapType[cell.type], cell.color, r, c);
+            inst.hasMoved = true;
+            boardState[r][c] = inst;
+          }
+        }
+      }
+      renderer.shadowMap.needsUpdate = true;
+      if (arrowUci && arrowUci.length >= 4) {
+        const coords = uciToCoords(arrowUci);
+        if (coords) {
+          addOtbHighlightRing(coords.fromR, coords.fromC, arrowColorHex, 0.013, 0.105, 0.155);
+          addOtbHighlightRing(coords.toR, coords.toC, arrowColorHex, 0.015, 0.118, 0.176);
+          addCoachArrow3D(coords.fromR, coords.fromC, coords.toR, coords.toC, arrowColorHex, 0.022);
+        }
+      }
+    }
+
+    function renderReviewBoardAtPly(targetPly) {
+      if (targetPly === 0) {
+        const startFen =
+          (sparringTimeline[0] && sparringTimeline[0].fenBefore) ||
+          currentStartFen ||
+          'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+        applyDemoFenTo3DBoard(startFen, null, 0xd4af37);
+        return;
+      }
+      const entry = sparringTimeline[targetPly - 1];
+      if (!entry) return;
+      applyDemoFenTo3DBoard(entry.fenAfter, null, 0xd4af37);
+      renderSparringHighlights();
+    }
+
+    function sparringStepToPly(targetPly) {
+      if (inHomeScreen || viewingTrophyWall || broadcastSpectateMode || openingCourseState.active) return false;
+      if (isAnimatingMove || sparringPrompt) return false;
+      const maxPly = sparringTimeline.length;
+      if (maxPly === 0) return false;
+      const clamped = Math.max(0, Math.min(maxPly, Math.trunc(targetPly)));
+
+      cancelSparringDemo(false);
+      if (sparringReviewPly === null) {
+        if (aiTimer) {
+          clearTimeout(aiTimer);
+          aiTimer = null;
+        }
+        sparringReviewLiveSnap = captureBoardSnapshot();
+      }
+      sparringReviewPly = clamped;
+      renderReviewBoardAtPly(clamped);
+      wizardAudio.playSelect('pawn', 0);
+      notifyConfigChange();
+      return true;
+    }
+
+    function sparringStepBack() {
+      const maxPly = sparringTimeline.length;
+      if (maxPly === 0 || isAnimatingMove || sparringPrompt) return false;
+      if (sparringReviewPly === null) {
+        // Smart entry: if latest ply is the player's own move with a flagged mistake, inspect it first;
+        // otherwise step back 1 ply from live to the previous move (typically the player's last move).
+        const lastEntry = sparringTimeline[maxPly - 1];
+        if (lastEntry && lastEntry.moverColor === playerColor && lastEntry.decision?.triggered) {
+          return sparringStepToPly(maxPly);
+        }
+        return sparringStepToPly(Math.max(0, maxPly - 1));
+      }
+      if (sparringReviewPly <= 0) return false;
+      return sparringStepToPly(sparringReviewPly - 1);
+    }
+
+    function sparringStepForward() {
+      const maxPly = sparringTimeline.length;
+      if (sparringReviewPly === null || isAnimatingMove || sparringPrompt) return false;
+      if (sparringReviewPly >= maxPly) {
+        return sparringExitReview();
+      }
+      const nextPly = sparringReviewPly + 1;
+      if (nextPly >= maxPly) {
+        const lastEntry = sparringTimeline[maxPly - 1];
+        if (!lastEntry?.decision?.triggered) {
+          return sparringExitReview();
+        }
+      }
+      return sparringStepToPly(nextPly);
+    }
+
+    function sparringExitReview() {
+      if (sparringReviewPly === null) return false;
+      cancelSparringDemo(false);
+      const snap = sparringReviewLiveSnap;
+      sparringReviewPly = null;
+      sparringReviewLiveSnap = null;
+      if (snap) {
+        restoreBoardSnapshot(snap);
+      }
+      renderSparringHighlights();
+      notifyConfigChange();
+      maybeScheduleAIMove();
+      return true;
+    }
+
+    function sparringRetryFromReview() {
+      if (sparringReviewPly === null || sparringReviewPly < 1 || isAnimatingMove) return false;
+      const targetPly = sparringReviewPly;
+      const histEntry = moveHistory[targetPly - 1];
+      const tlEntry = sparringTimeline[targetPly - 1];
+      if (!histEntry || !histEntry.snapshot) return false;
+
+      cancelSparringDemo(false);
+      const retryCue =
+        tlEntry && tlEntry.decision && tlEntry.decision.triggered
+          ? {
+              stage: 1,
+              fromSq: tlEntry.decision.bestFromSq,
+              toSq: tlEntry.decision.bestToSq,
+              dangerSq: tlEntry.decision.dangerSquare,
+              refutationUci: tlEntry.decision.refutationFirstUci
+            }
+          : null;
+
+      // Truncate history cleanly back to BEFORE targetPly
+      moveHistory.length = targetPly - 1;
+      sparringTimeline.length = targetPly - 1;
+      sparringReviewPly = null;
+      sparringReviewLiveSnap = null;
+      sparringPrompt = null;
+      sparringOpponentThreat = null;
+      sparringShowThreatArrow = false;
+      sparringLastOppMove = null;
+      sparringManualHintSq = null;
+      sparringCheckToken += 1;
+
+      restoreBoardSnapshot(histEntry.snapshot);
+      sparringRetryHint = retryCue;
+      renderSparringHighlights();
+      wizardAudio.playSelect('knight', 0);
+      triggerLiveEvalUpdate();
+      notifyConfigChange();
+      maybeScheduleAIMove();
+      return true;
+    }
+
+    function sparringRevealLiveHint() {
+      if (sparringPrompt || sparringReviewPly !== null || isAnimatingMove) return false;
+      if (!sparringPreEval || !sparringPreEval.candidates || sparringPreEval.candidates.length === 0) {
+        return false;
+      }
+      const bestUci = sparringPreEval.candidates[0].uci;
+      if (!bestUci || bestUci.length < 4) return false;
+      const fromSq = bestUci.slice(0, 2);
+      sparringManualHintSq = sparringManualHintSq === fromSq ? null : fromSq;
+      sparringShowThreatArrow = false;
+      renderSparringHighlights();
+      wizardAudio.playSelect('bishop', 0);
+      notifyConfigChange();
+      return Boolean(sparringManualHintSq);
+    }
+
+    function sparringDemoRefutation() {
+      if (isAnimatingMove) return false;
+      const activeReviewEntry =
+        sparringReviewPly !== null && sparringReviewPly >= 1
+          ? sparringTimeline[sparringReviewPly - 1]
+          : null;
+      const source = sparringPrompt
+        ? { fenAfter: sparringPrompt.fenAfter, decision: sparringPrompt.decision }
+        : activeReviewEntry && activeReviewEntry.decision
+        ? { fenAfter: activeReviewEntry.fenAfter, decision: activeReviewEntry.decision }
+        : null;
+      if (!source || !source.decision) return false;
+      const pv = source.decision.refutationPvUci || [];
+      if (pv.length === 0) return false;
+      if (sparringDemoActive) {
+        cancelSparringDemo(true);
+        return true;
+      }
+
+      const snap = sparringReviewPly === null ? captureBoardSnapshot() : null;
+      sparringDemoSnap = snap;
+      sparringDemoActive = true;
+      if (sparringPrompt) {
+        sparringPrompt = { ...sparringPrompt, stage: 2 };
+      }
+
+      const sim = new Chess(source.fenAfter);
+      const steps = [];
+      for (let i = 0; i < Math.min(3, pv.length); i++) {
+        const uci = pv[i];
+        try {
+          const mv = sim.move({
+            from: uci.slice(0, 2),
+            to: uci.slice(2, 4),
+            promotion: uci.length >= 5 ? uci[4] : undefined
+          });
+          if (!mv) break;
+          steps.push({
+            uci,
+            san: mv.san,
+            fen: sim.fen(),
+            isOpp: mv.color !== playerColor
+          });
+        } catch {
+          break;
+        }
+      }
+
+      if (steps.length === 0) {
+        sparringDemoActive = false;
+        sparringDemoSnap = null;
+        return false;
+      }
+
+      notifyConfigChange();
+      steps.forEach((step, idx) => {
+        const tid = setTimeout(() => {
+          if (!sparringDemoActive) return;
+          sparringDemoStepLabel = `${idx + 1}/${steps.length} · ${step.isOpp ? (uiLocale === 'en' ? 'Opponent' : '对手') : (uiLocale === 'en' ? 'Forced reply' : '被动应对')} ${step.san}`;
+          applyDemoFenTo3DBoard(step.fen, step.uci, step.isOpp ? 0xf43f5e : 0xf59e0b);
+          wizardAudio.playSelect(step.isOpp ? 'rook' : 'pawn', 0);
+          notifyConfigChange();
+        }, idx * 950 + 80);
+        sparringDemoTimers.push(tid);
+      });
+
+      const restoreTid = setTimeout(() => {
+        cancelSparringDemo(true);
+      }, steps.length * 950 + 1350);
+      sparringDemoTimers.push(restoreTid);
+      return true;
     }
 
     function sparringRetryMove() {
       if (!sparringPrompt || isAnimatingMove) return false;
+      cancelSparringDemo(true);
       const cue = {
         stage: sparringPrompt.stage,
         fromSq: sparringPrompt.decision.bestFromSq,
-        toSq: sparringPrompt.decision.bestToSq
+        toSq: sparringPrompt.decision.bestToSq,
+        dangerSq: sparringPrompt.decision.dangerSquare,
+        refutationUci: sparringPrompt.decision.refutationFirstUci
       };
       const lastEntry = moveHistory.pop();
+      sparringTimeline.pop();
       sparringPrompt = null;
       if (lastEntry && lastEntry.snapshot) {
         restoreBoardSnapshot(lastEntry.snapshot);
@@ -4392,10 +5134,12 @@ export function initWizardChess() {
 
     function sparringAcceptBest() {
       if (!sparringPrompt || isAnimatingMove) return false;
+      cancelSparringDemo(true);
       const bestUci = sparringPrompt.decision.bestUci;
       const coords = uciToCoords(bestUci);
       if (!coords) return false;
       const lastEntry = moveHistory.pop();
+      sparringTimeline.pop();
       sparringPrompt = null;
       sparringRetryHint = null;
       sparringStats.acceptedBest += 1;
@@ -4412,6 +5156,7 @@ export function initWizardChess() {
 
     function sparringKeepMove() {
       if (!sparringPrompt) return false;
+      cancelSparringDemo(true);
       sparringPrompt = null;
       sparringRetryHint = null;
       clearSquareHighlights();
@@ -4421,10 +5166,36 @@ export function initWizardChess() {
       return true;
     }
 
-    function sparringMarkSavedToVault() {
-      if (!sparringPrompt || sparringPrompt.savedToVault) return false;
-      sparringPrompt = { ...sparringPrompt, savedToVault: true };
-      sparringStats.savedMistakes += 1;
+    function sparringMarkSavedToVault(plyOpt = null) {
+      if (typeof plyOpt === 'number' && plyOpt >= 1 && sparringTimeline[plyOpt - 1]) {
+        const entry = sparringTimeline[plyOpt - 1];
+        if (!entry.savedToVault) {
+          entry.savedToVault = true;
+          sparringStats.savedMistakes += 1;
+        }
+      }
+      if (sparringPrompt && !sparringPrompt.savedToVault && (plyOpt === null || sparringPrompt.ply === plyOpt)) {
+        sparringPrompt = { ...sparringPrompt, savedToVault: true };
+        if (typeof plyOpt !== 'number') sparringStats.savedMistakes += 1;
+      }
+      notifyConfigChange();
+      return true;
+    }
+
+    function sparringToggleThreatArrow() {
+      if (!sparringOpponentThreat || sparringPrompt || sparringReviewPly !== null) return false;
+      sparringShowThreatArrow = !sparringShowThreatArrow;
+      sparringManualHintSq = null;
+      renderSparringHighlights();
+      notifyConfigChange();
+      return sparringShowThreatArrow;
+    }
+
+    function sparringDismissThreat() {
+      if (!sparringOpponentThreat) return false;
+      sparringOpponentThreat = null;
+      sparringShowThreatArrow = false;
+      clearSquareHighlights();
       notifyConfigChange();
       return true;
     }
@@ -5517,7 +6288,52 @@ export function initWizardChess() {
           }
         }
 
-        // Phase 4A: Live Guided Sparring post-move Socratic check
+        // Record every regular game move into sparringTimeline for instant Prev/Next in-game review
+        if (
+          !openingCourseState.active &&
+          !scriptedGameActive &&
+          !visionDrillState.active &&
+          !broadcastSpectateMode
+        ) {
+          const fenAfterAny = boardToFen(boardState, currentTurn, Math.floor(uciMoveHistory.length / 2) + 1);
+          const timelinePly = uciMoveHistory.length;
+          if (timelinePly >= 1) {
+            sparringTimeline[timelinePly - 1] = {
+              ply: timelinePly,
+              fenBefore: fenBeforeMove,
+              fenAfter: fenAfterAny,
+              uci: playedUciMove,
+              san: displayMoveHistory[displayMoveHistory.length - 1] || playedUciMove,
+              moverColor: piece.color,
+              decision: null,
+              verifiedDeep: false,
+              savedToVault: false,
+              opponentThreat: null
+            };
+            sparringTimeline.length = timelinePly;
+          }
+          sparringManualHintSq = null;
+        }
+
+        // Phase 4A: Live Guided Sparring post-move Socratic check & P1 Opponent Threat capture
+        if (
+          sparringMode &&
+          piece.color !== playerColor &&
+          !openingCourseState.active &&
+          !gameOver &&
+          !scriptedGameActive &&
+          !visionDrillState.active
+        ) {
+          const fenAfterOpp = boardToFen(boardState, currentTurn, Math.floor(uciMoveHistory.length / 2) + 1);
+          sparringLastOppMove = {
+            fenBefore: fenBeforeMove,
+            uci: playedUciMove,
+            fenAfter: fenAfterOpp
+          };
+          sparringOpponentThreat = null;
+          sparringShowThreatArrow = false;
+        }
+
         if (
           sparringMode &&
           piece.color === playerColor &&
@@ -5537,6 +6353,11 @@ export function initWizardChess() {
             ply: uciMoveHistory.length
           });
           return landedPiece;
+        }
+
+        if (piece.color === playerColor) {
+          sparringOpponentThreat = null;
+          sparringShowThreatArrow = false;
         }
 
         triggerLiveEvalUpdate();
@@ -6638,6 +7459,28 @@ export function initWizardChess() {
         return;
       }
 
+      if (e.code === 'BracketLeft' && !inHomeScreen && !viewingTrophyWall && !document.querySelector('.modal-backdrop.open')) {
+        if (sparringTimeline.length > 0 && !sparringPrompt && !openingCourseState.active) {
+          e.preventDefault();
+          sparringStepBack();
+          return;
+        }
+      }
+
+      if (e.code === 'BracketRight' && !inHomeScreen && !viewingTrophyWall && !document.querySelector('.modal-backdrop.open')) {
+        if (sparringReviewPly !== null && !sparringPrompt && !openingCourseState.active) {
+          e.preventDefault();
+          sparringStepForward();
+          return;
+        }
+      }
+
+      if (e.code === 'Escape' && sparringReviewPly !== null && !document.querySelector('.modal-backdrop.open')) {
+        e.preventDefault();
+        sparringExitReview();
+        return;
+      }
+
       if (e.code === 'KeyR' && !inHomeScreen && !viewingTrophyWall && !document.querySelector('.modal-backdrop.open')) {
         e.preventDefault();
         resetCurrentCameraView();
@@ -7199,7 +8042,7 @@ export function initWizardChess() {
         return handleVisionDrillSquareClick(clickedR, clickedC);
       }
       if (isAnimatingMove || gameOver || aiThinking || sparringChecking) return false;
-      if (sparringPrompt) return false;
+      if (sparringPrompt || sparringReviewPly !== null) return false;
       if (openingCourseState.active && openingCourseState.completed) return false;
       if (!scriptedGameActive && currentTurn !== playerColor && (aiTimer !== null || aiThinking)) {
         return false;
@@ -7597,6 +8440,7 @@ export function initWizardChess() {
       },
       setPieceSet: (pieceSetId) => applyPieceSet(pieceSetId),
       setPieceTheme: (themeId) => applyPieceTheme(themeId),
+      setGraphicsQuality: (mode) => applyGraphicsQualityProfile(mode),
       setAiElo: (elo) => {
         const nextElo = getEloPreset(Number(elo) || 1200).elo;
         const changed = nextElo !== aiElo;
@@ -7713,8 +8557,11 @@ export function initWizardChess() {
           localStorage.setItem('wizard_chess_sparring_mode', sparringMode ? '1' : '0');
         } catch (e) {}
         if (!sparringMode) {
+          cancelSparringDemo(true);
           sparringChecking = false;
           sparringRetryHint = null;
+          sparringOpponentThreat = null;
+          sparringShowThreatArrow = false;
           if (sparringPrompt) {
             sparringPrompt = null;
             clearSquareHighlights();
@@ -7732,11 +8579,41 @@ export function initWizardChess() {
         } catch (e) {}
         notifyConfigChange();
       },
+      setSparringIntervention: (mode) => {
+        sparringIntervention =
+          mode === 'active' || mode === 'blunder_only' || mode === 'quiet' ? mode : 'quiet';
+        try {
+          localStorage.setItem('wizard_chess_sparring_intervention', sparringIntervention);
+        } catch (e) {}
+        notifyConfigChange();
+        return sparringIntervention;
+      },
+      setSparringThreatRadar: (val) => {
+        sparringThreatRadar = Boolean(val);
+        try {
+          localStorage.setItem('wizard_chess_sparring_threat_radar', sparringThreatRadar ? '1' : '0');
+        } catch (e) {}
+        if (!sparringThreatRadar) {
+          sparringOpponentThreat = null;
+          sparringShowThreatArrow = false;
+          if (!sparringPrompt) clearSquareHighlights();
+        }
+        notifyConfigChange();
+      },
       sparringRetryMove: () => sparringRetryMove(),
       sparringRevealBest: () => sparringRevealBest(),
       sparringAcceptBest: () => sparringAcceptBest(),
       sparringKeepMove: () => sparringKeepMove(),
-      sparringMarkSavedToVault: () => sparringMarkSavedToVault(),
+      sparringDemoRefutation: () => sparringDemoRefutation(),
+      sparringToggleThreatArrow: () => sparringToggleThreatArrow(),
+      sparringDismissThreat: () => sparringDismissThreat(),
+      sparringMarkSavedToVault: (plyOpt = null) => sparringMarkSavedToVault(plyOpt),
+      sparringStepBack: () => sparringStepBack(),
+      sparringStepForward: () => sparringStepForward(),
+      sparringStepToPly: (ply) => sparringStepToPly(ply),
+      sparringExitReview: () => sparringExitReview(),
+      sparringRetryFromReview: () => sparringRetryFromReview(),
+      sparringRevealLiveHint: () => sparringRevealLiveHint(),
       startOpeningCourse: (courseId, blindOrOpts = false) => startOpeningCourse(courseId, blindOrOpts),
       stopOpeningCourse: () => stopOpeningCourse(),
       revealOpeningHint: () => revealOpeningHint(),
@@ -8266,6 +9143,31 @@ export function initWizardChess() {
           baseInt +
           Math.sin(elapsedTotal * 5.6 + i * 1.7) * 0.28 +
           Math.cos(elapsedTotal * 9.1 + i) * 0.16;
+      }
+
+      // Smooth async fade-in for the Gothic cathedral once streamed in
+      if (cathedralFadeState.active) {
+        cathedralFadeState.elapsed += dt;
+        const tFade = Math.min(1, cathedralFadeState.elapsed / cathedralFadeState.duration);
+        const eased = 1 - Math.pow(1 - tFade, 3);
+        for (let i = 0; i < cathedralFadeState.entries.length; i++) {
+          const item = cathedralFadeState.entries[i];
+          if (tFade >= 1) {
+            item.mat.opacity = item.origOpacity;
+            item.mat.transparent = item.origTransparent;
+            item.mat.needsUpdate = true;
+          } else {
+            item.mat.opacity = Math.max(0.01, item.origOpacity * eased);
+          }
+        }
+        if (tFade >= 1) {
+          cathedralFadeState.active = false;
+          cathedralFadeState.entries = [];
+        }
+      }
+
+      if (pendingStatueHotSwap && !isAnimatingMove && statuesLoaded && activePieceSetId === 'wizard_statue') {
+        hotSwapAllBoardPiecesInPlace();
       }
 
       magicVfx.update(simDt > 0 ? simDt : dt * 0.25, elapsedTotal);

@@ -13,8 +13,22 @@ import {
 } from './components/SparringCoachOverlay';
 import { OpeningTrainerModal } from './components/OpeningTrainerModal';
 import { MasterTheaterOverlay } from './components/MasterTheaterOverlay';
+import { DailyTrainingModal } from './components/DailyTrainingModal';
+import {
+  buildDailyTrainingPack,
+  getLocalDateKey,
+  type DailyTrainingTask,
+} from '../shared/dailyTraining';
+import {
+  computeDailyStreak,
+  getRecentSolvedTaskIds,
+  loadDailyTrainingState,
+  markDailyTaskCompleted,
+  setDailyTargetCount,
+  type DailyTrainingStorageState,
+} from './data/dailyTrainingStore';
 import type { VisionDrillCategory } from '../shared/otbVisionDrill';
-import type { SparringStrictness } from '../shared/sparringCoach';
+import type { SparringInterventionMode, SparringStrictness } from '../shared/sparringCoach';
 import {
   type TrainingScheduleDay,
   clearChessComSessionCache,
@@ -59,6 +73,7 @@ import {
 import {
   addMistakeCards,
   extractMistakeCardsFromMatch,
+  gradeMistakeCard,
   hydrateMistakeVaultFromCloud,
   loadMistakeVault,
 } from './data/mistakeVault';
@@ -87,6 +102,7 @@ interface WizardChessApi {
   triggerAIMoveNow?: () => Promise<boolean>;
   setPieceSet?: (pieceSetId: PieceSetId) => void;
   setPieceTheme?: (themeId: string) => void;
+  setGraphicsQuality?: (mode: 'auto' | 'balanced' | 'ultra') => void;
   setAiElo?: (elo: number) => void;
   setTrainingMode?: (modeId: TrainingModeId) => void;
   setTrainingGoal?: (goalId: TrainingGoalId) => void;
@@ -128,11 +144,22 @@ interface WizardChessApi {
   stopOtbVisionDrill?: () => boolean;
   setSparringMode?: (enabled: boolean) => boolean;
   setSparringStrictness?: (level: SparringStrictness) => SparringStrictness;
+  setSparringIntervention?: (mode: SparringInterventionMode) => SparringInterventionMode;
+  setSparringThreatRadar?: (enabled: boolean) => boolean;
   sparringRetryMove?: () => boolean;
   sparringRevealBest?: () => boolean;
   sparringAcceptBest?: () => boolean;
   sparringKeepMove?: () => boolean;
-  sparringMarkSavedToVault?: () => boolean;
+  sparringDemoRefutation?: () => boolean;
+  sparringToggleThreatArrow?: () => boolean;
+  sparringDismissThreat?: () => boolean;
+  sparringMarkSavedToVault?: (plyOpt?: number | null) => boolean;
+  sparringStepBack?: () => boolean;
+  sparringStepForward?: () => boolean;
+  sparringStepToPly?: (ply: number) => boolean;
+  sparringExitReview?: () => boolean;
+  sparringRetryFromReview?: () => boolean;
+  sparringRevealLiveHint?: () => boolean;
   startOpeningCourse?: (courseId: string, opts?: { blindMode?: boolean }) => boolean;
   stopOpeningCourse?: () => boolean;
   revealOpeningHint?: () => boolean;
@@ -322,6 +349,14 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [openingModalOpen, setOpeningModalOpen] = useState(false);
   const [masterTheaterOpen, setMasterTheaterOpen] = useState(false);
+  const [dailyModalOpen, setDailyModalOpen] = useState(false);
+  const [dailyStoreState, setDailyStoreState] = useState<DailyTrainingStorageState>(() =>
+    loadDailyTrainingState()
+  );
+  const [activeDailyEndgame, setActiveDailyEndgame] = useState<{
+    task: DailyTrainingTask;
+    dateKey: string;
+  } | null>(null);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [historySelectedId, setHistorySelectedId] = useState<string | null>(null);
   const [historyAutoAnalyze, setHistoryAutoAnalyze] = useState(false);
@@ -900,6 +935,7 @@ export default function App() {
     const api = getEngineApi();
     setHistoryModalOpen(false);
     setHistoryAutoAnalyze(false);
+    setDailyModalOpen(false);
     setWallCameFromHome(false);
     if (!api) return;
     if (aiElo) {
@@ -907,6 +943,99 @@ export default function App() {
     }
     api.loadFenPosition?.(fen, playerColor, null);
   };
+
+  // Keep daily training store synced when switching account / logging out
+  useEffect(() => {
+    setDailyStoreState(loadDailyTrainingState());
+  }, [account.user?.id]);
+
+  const todayDateKey = getLocalDateKey();
+
+  const dailyPack = useMemo(() => {
+    const coachReport = loadSavedCoachReport();
+    const externalRating =
+      coachReport && typeof coachReport.stats?.latestRating === 'number'
+        ? coachReport.stats.latestRating
+        : null;
+    const recentSolvedIds = getRecentSolvedTaskIds(dailyStoreState, todayDateKey);
+    return buildDailyTrainingPack({
+      dateKey: todayDateKey,
+      targetCount: dailyStoreState.targetCount,
+      currentAiElo: config.aiElo,
+      matches,
+      mistakes: mistakeCards,
+      externalRating,
+      recentSolvedIds,
+    });
+  }, [
+    todayDateKey,
+    dailyStoreState,
+    config.aiElo,
+    matches,
+    mistakeCards,
+    coachSyncVersion,
+  ]);
+
+  const dailyCompletedIds = dailyStoreState.byDate[todayDateKey]?.completedIds || [];
+  const dailyCompletedCount = useMemo(() => {
+    const set = new Set(dailyCompletedIds);
+    return dailyPack.tasks.filter((task) => set.has(task.id)).length;
+  }, [dailyCompletedIds, dailyPack.tasks]);
+
+  const dailyStreakStats = useMemo(
+    () => computeDailyStreak(dailyStoreState, todayDateKey),
+    [dailyStoreState, todayDateKey]
+  );
+
+  const handleDailyTargetCountChange = useCallback((count: 3 | 4 | 5) => {
+    setDailyStoreState(setDailyTargetCount(count));
+  }, []);
+
+  const handleDailyTaskCompleted = useCallback(
+    (task: DailyTrainingTask, usedHint: boolean) => {
+      setDailyStoreState(
+        markDailyTaskCompleted(task.id, { dateKey: todayDateKey, usedHint })
+      );
+      if (task.kind === 'mistake' && task.mistakeCardId) {
+        void gradeMistakeCard(task.mistakeCardId, usedHint ? 'hard' : 'good')
+          .then((res) => setMistakeCards(res.cards))
+          .catch(() => {});
+      }
+    },
+    [todayDateKey]
+  );
+
+  const handleLaunchDailyEndgameIn3D = useCallback(
+    (task: DailyTrainingTask) => {
+      const api = getEngineApi();
+      setDailyModalOpen(false);
+      setDrawerOpen(false);
+      setWallCameFromHome(false);
+      setActiveDailyEndgame({ task, dateKey: todayDateKey });
+      if (!api) return;
+      api.setAiElo?.(task.rating);
+      api.setTrainingMode?.('endgame');
+      api.loadFenPosition?.(task.fen, task.playerSide, task.drillId || null);
+    },
+    [todayDateKey]
+  );
+
+  // Auto-complete a launched daily endgame drill when the player achieves the target outcome
+  useEffect(() => {
+    if (!activeDailyEndgame || !config.gameOver || !config.gameEndMeta) return;
+    const res = config.gameEndMeta.result;
+    const goal = activeDailyEndgame.task.endgameGoal || 'win';
+    const achieved = goal === 'draw' ? res === 'win' || res === 'draw' : res === 'win';
+    if (achieved) {
+      setDailyStoreState(
+        markDailyTaskCompleted(activeDailyEndgame.task.id, {
+          dateKey: activeDailyEndgame.dateKey,
+          usedHint: false,
+        })
+      );
+    }
+    setActiveDailyEndgame(null);
+  }, [activeDailyEndgame, config.gameOver, config.gameEndMeta]);
 
   const handleSaveSparringMistake = useCallback(
     (prompt: SparringPromptState) => {
@@ -937,7 +1066,7 @@ export default function App() {
       ])
         .then((res) => {
           setMistakeCards(res.cards);
-          getEngineApi()?.sparringMarkSavedToVault?.();
+          getEngineApi()?.sparringMarkSavedToVault?.(prompt.ply);
         })
         .catch(() => {});
     },
@@ -1211,6 +1340,10 @@ export default function App() {
             setWallCameFromHome(true);
             getEngineApi()?.enterTrophyWallView?.();
           }}
+          dailyPack={dailyPack}
+          dailyCompletedCount={dailyCompletedCount}
+          dailyStreakDays={dailyStreakStats.streakDays}
+          onOpenDailyTraining={() => setDailyModalOpen(true)}
         />
       )}
 
@@ -1676,6 +1809,20 @@ export default function App() {
                     className="hud-dropdown-item"
                     onClick={() => {
                       setOpenMenu(null);
+                      setDailyModalOpen(true);
+                    }}
+                  >
+                    <span>{isEn ? 'Daily Training' : '今日训练'}</span>
+                    <span className="hud-item-meta">
+                      {dailyCompletedCount}/{dailyPack.tasks.length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="hud-dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
                       openHistoryModal(null, false, 'history');
                     }}
                   >
@@ -1883,6 +2030,18 @@ export default function App() {
             className="hud-btn mobile-only-sheet-btn"
             onClick={() => {
               setMobileSheetOpen(false);
+              setDailyModalOpen(true);
+            }}
+          >
+            {isEn
+              ? `Daily Training (${dailyCompletedCount}/${dailyPack.tasks.length})`
+              : `今日训练 (${dailyCompletedCount}/${dailyPack.tasks.length})`}
+          </button>
+          <button
+            type="button"
+            className="hud-btn mobile-only-sheet-btn"
+            onClick={() => {
+              setMobileSheetOpen(false);
               setOpeningModalOpen(true);
             }}
           >
@@ -2032,6 +2191,7 @@ export default function App() {
         onResetStandard={() => getEngineApi()?.resetChessBoard?.(true, false)}
         onSelectPieceSet={(pieceSetId) => getEngineApi()?.setPieceSet?.(pieceSetId)}
         onSelectTheme={(themeId) => getEngineApi()?.setPieceTheme?.(themeId)}
+        onSelectGraphicsQuality={(mode) => getEngineApi()?.setGraphicsQuality?.(mode)}
         onToggleAudio={(enabled) => getEngineApi()?.setAudioEnabled?.(enabled)}
         onToggleAmbience={(enabled) => getEngineApi()?.setAudioAmbienceEnabled?.(enabled)}
         onChangeVolume={(vol) => getEngineApi()?.setAudioVolume?.(vol)}
@@ -2043,6 +2203,8 @@ export default function App() {
         onStartVisionDrill={() => getEngineApi()?.startOtbVisionDrill?.('mixed')}
         onToggleSparringMode={(enabled) => getEngineApi()?.setSparringMode?.(enabled)}
         onSelectSparringStrictness={(level) => getEngineApi()?.setSparringStrictness?.(level)}
+        onSelectSparringIntervention={(mode) => getEngineApi()?.setSparringIntervention?.(mode)}
+        onToggleSparringThreatRadar={(enabled) => getEngineApi()?.setSparringThreatRadar?.(enabled)}
         onOpenOpeningTrainer={() => {
           setDrawerOpen(false);
           setOpeningModalOpen(true);
@@ -2140,6 +2302,19 @@ export default function App() {
         onPracticePosition={handlePracticeBroadcastPosition}
       />
 
+      <DailyTrainingModal
+        open={dailyModalOpen}
+        locale={locale}
+        pack={dailyPack}
+        completedIds={dailyCompletedIds}
+        streakDays={dailyStreakStats.streakDays}
+        onClose={() => setDailyModalOpen(false)}
+        onChangeTargetCount={handleDailyTargetCountChange}
+        onTaskCompleted={handleDailyTaskCompleted}
+        onLaunchEndgameIn3D={handleLaunchDailyEndgameIn3D}
+        onPlayOutIn3D={handlePracticeFenIn3D}
+      />
+
       {/* Mid-Game Resign / Abandon-to-Home Confirmation Modal */}
       {exitModalOpen && (
         <div className="modal-backdrop open" onClick={() => setExitModalOpen(false)}>
@@ -2222,12 +2397,23 @@ export default function App() {
       {!hideInGameHud && (
         <SparringCoachOverlay
           locale={locale}
+          userElo={config.aiElo}
+          playerColor={config.playerColor}
           sparring={config.sparring}
           openingCourse={config.openingCourse}
           onRetryMove={() => getEngineApi()?.sparringRetryMove?.()}
           onRevealBest={() => getEngineApi()?.sparringRevealBest?.()}
           onAcceptBest={() => getEngineApi()?.sparringAcceptBest?.()}
           onKeepMove={() => getEngineApi()?.sparringKeepMove?.()}
+          onDemoRefutation={() => getEngineApi()?.sparringDemoRefutation?.()}
+          onToggleThreatArrow={() => getEngineApi()?.sparringToggleThreatArrow?.()}
+          onDismissThreat={() => getEngineApi()?.sparringDismissThreat?.()}
+          onStepBack={() => getEngineApi()?.sparringStepBack?.()}
+          onStepForward={() => getEngineApi()?.sparringStepForward?.()}
+          onStepToPly={(ply) => getEngineApi()?.sparringStepToPly?.(ply)}
+          onExitReview={() => getEngineApi()?.sparringExitReview?.()}
+          onRetryFromReview={() => getEngineApi()?.sparringRetryFromReview?.()}
+          onRevealLiveHint={() => getEngineApi()?.sparringRevealLiveHint?.()}
           onSaveToMistakeVault={handleSaveSparringMistake}
           onRevealOpeningHint={() => getEngineApi()?.revealOpeningHint?.()}
           onToggleOpeningBlind={() => getEngineApi()?.toggleOpeningBlindMode?.()}

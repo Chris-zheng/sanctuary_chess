@@ -5,6 +5,7 @@
 import { uciToCoords } from './stockfishAgent.ts';
 import { formatEvalWhite, formatUciReadable } from './postGameAnalyzer.ts';
 import { isSquareAttacked, type ReplayCell, type ReplayFrame, type ReplayPieceType } from './gameReplay.ts';
+import { analyzeMoveTactics } from '../../shared/tacticalAnalyzer.ts';
 import type { AnalyzedMoveItem, MoveQuality } from '../data/matchRecords';
 import type { Locale } from '../i18n/locale';
 
@@ -276,102 +277,115 @@ export function buildMoveRationale(params: {
       explanation = isEn
         ? `A solid practical move (only -${lossStr} win probability). Keeps your structure sound${bestAlt ? `; Stockfish slightly preferred ${bestAlt}` : ''}.`
         : `这步棋本身不错但不够锐利（胜率仅微降 ${lossStr}），局面保持平衡${bestAlt ? `；引擎略偏爱 ${bestAlt}` : ''}。`;
-    } else if (q === 'inaccuracy') {
-      const benefit =
-        bestAlt && prevFrame && analyzedMove.bestUci
-          ? describeBenefit(prevFrame.board, analyzedMove.bestUci, locale)
-          : null;
-      const loose = landedHanging
-        ? isEn
-          ? ` It also leaves the ${pieceWord} on an attacked, undefended square.`
-          : ` 另外，这步让${pieceWord}停在受攻又没有保护的格子上。`
-        : '';
-      const fix = bestAlt
-        ? isEn
-          ? ` ${bestAlt} was more precise${benefit ? ` — it can ${benefit}` : ''}.`
-          : ` 改走 ${bestAlt} 更精确${benefit ? `：可以${benefit}` : ''}。`
-        : '';
-      explanation = isEn
-        ? `Not a mistake, but it gives up accuracy: win chance -${lossStr} (${evalDeltaText}).${loose}${fix}`
-        : `这步不算错，但不够精确：胜率下降 ${lossStr}（评分 ${evalDeltaText}）。${loose}${fix}`;
     } else if (q === 'book') {
       explanation = isEn
         ? 'Opening theory — this move is part of a known line, so it is not graded on engine deltas. Judging it by the evaluation alone would mark normal developing moves as mistakes.'
         : '开局定式内的着法：这一路是公认的开局走法，不按引擎分数评级——否则正常的出子着法都会被判成失误。';
-    } else if (q === 'miss') {
-      // Not "your move was bad" but "the position handed you something and you did
-      // not take it" — the distinction is the whole point of this badge.
-      const benefit =
-        bestAlt && prevFrame && analyzedMove.bestUci
-          ? describeBenefit(prevFrame.board, analyzedMove.bestUci, locale)
-          : null;
-      const opportunity = bestAlt
-        ? isEn
-          ? `${bestAlt} was there${benefit ? ` — it could ${benefit}` : ''}.`
-          : `局面本来有 ${bestAlt}${benefit ? `：可以${benefit}` : ''}。`
-        : isEn
-          ? 'A concrete chance was available and was not taken.'
-          : '本来有具体的机会，但没有走。';
-      explanation = isEn
-        ? `Missed chance (-${lossStr} win chance). ${opportunity} What you played is not losing by itself, but you left the gain on the board.`
-        : `错失良机（胜率 -${lossStr}）。${opportunity}这步本身不算送死，但把到手的收益留在了棋盘上。`;
-    } else if (q === 'mistake') {
-      const worst = hangingPieces(frame.board, moverSide)[0] ?? null;
-      const reason = worst
-        ? isEn
-          ? `After this move your ${pNames[worst.type]} on ${worst.square} is attacked and undefended; losing it costs ${worst.value} points.`
-          : `走完后 ${worst.square} 上的${pNames[worst.type]}无人保护且正被攻击，丢掉就是 ${worst.value} 分。`
-        : threatInfo?.captured && threatUci
-          ? isEn
-            ? `The opponent can now answer ${threatInfo.readable}, winning your ${pNames[threatInfo.captured.type]}.`
-            : `对手现在可以直接 ${threatInfo.readable}，吃掉你的${pNames[threatInfo.captured.type]}。`
-          : isEn
-            ? `Control passes to the opponent; the evaluation shifts ${evalDeltaText}.`
-            : `主动权交回对手，评分变成 ${evalDeltaText}。`;
-      const benefit =
-        bestAlt && prevFrame && analyzedMove.bestUci
-          ? describeBenefit(prevFrame.board, analyzedMove.bestUci, locale)
-          : null;
-      const fix = bestAlt
-        ? isEn
-          ? ` ${bestAlt} avoided all of this${benefit ? ` and could ${benefit}` : ''}.`
-          : ` 改走 ${bestAlt} 能避开这些问题${benefit ? `，还能${benefit}` : ''}。`
-        : '';
-      explanation = isEn
-        ? `Mistake, -${lossStr} win chance. ${reason}${fix}`
-        : `失误，胜率下降 ${lossStr}。${reason}${fix}`;
-    } else {
-      // Blunder
-      const mateSwing =
-        analyzedMove.mateAfterWhite !== undefined && analyzedMove.mateAfterWhite !== 0;
-      const worst = hangingPieces(frame.board, moverSide)[0] ?? null;
-      const reason = mateSwing
-        ? isEn
-          ? 'This walks into a forced mate, or throws away one you had — the score no longer describes the position.'
-          : '这步直接走进强制将死（或错失已有的将死机会），已经不是分数层面的问题了。'
-        : worst
-          ? isEn
-            ? `It drops the ${pNames[worst.type]} on ${worst.square}: ${worst.value} points gone with nothing in return.`
-            : `直接丢子：${worst.square} 的${pNames[worst.type]}没有保护，白亏 ${worst.value} 分且没有补偿。`
-          : threatInfo?.captured && threatUci
+    } else if (q === 'inaccuracy' || q === 'miss' || q === 'mistake' || q === 'blunder') {
+      // Try deep chess.js tactical fact analysis first so review matches the Grandmaster Sparring Coach
+      let tacticalLine: string | null = null;
+      if (prevFrame?.fen && analyzedMove.bestUci && frame.uci) {
+        try {
+          const refPv =
+            liveHint?.pv && liveHint.pv.length > 0
+              ? liveHint.pv
+              : liveHint?.bestMove
+              ? [liveHint.bestMove]
+              : [];
+          const sign = moverSide === 'w' ? 1 : -1;
+          const facts = analyzeMoveTactics({
+            fenBefore: prevFrame.fen,
+            playedUci: frame.uci,
+            bestUci: analyzedMove.bestUci,
+            refutationPvUci: refPv,
+            bestCp: beforeCp * sign,
+            playedCp: afterCp * sign,
+            winLossPct: analyzedMove.winLossPct,
+            missedForcedMate:
+              Boolean(prevAnalyzedMove?.mateAfterWhite && prevAnalyzedMove.mateAfterWhite * sign > 0) &&
+              !(analyzedMove.mateAfterWhite && analyzedMove.mateAfterWhite * sign > 0),
+            blunderedIntoMate:
+              Boolean(analyzedMove.mateAfterWhite && analyzedMove.mateAfterWhite * sign < 0),
+            mateInForBest: prevAnalyzedMove?.mateAfterWhite ? prevAnalyzedMove.mateAfterWhite * sign : undefined,
+            mateInForOpponent: analyzedMove.mateAfterWhite ? analyzedMove.mateAfterWhite * sign : undefined,
+          });
+
+          const prefix =
+            q === 'blunder'
+              ? isEn
+                ? `Blunder (-${lossStr}, ${evalDeltaText}). `
+                : `漏着（胜率 -${lossStr}，${evalDeltaText}）：`
+              : q === 'mistake'
+              ? isEn
+                ? `Mistake (-${lossStr}, ${evalDeltaText}). `
+                : `失误（胜率 -${lossStr}，${evalDeltaText}）：`
+              : q === 'miss'
+              ? isEn
+                ? `Missed chance (-${lossStr}, ${evalDeltaText}). `
+                : `错失良机（胜率 -${lossStr}，${evalDeltaText}）：`
+              : isEn
+              ? `Inaccuracy (-${lossStr}, ${evalDeltaText}). `
+              : `不够精确（胜率 -${lossStr}，${evalDeltaText}）：`;
+
+          const motifTagStr =
+            (isEn ? facts.motifLabelsEn : facts.motifLabelsZh).length > 0
+              ? isEn
+                ? `[${facts.motifLabelsEn.join(' · ')}] `
+                : `【${facts.motifLabelsZh.join(' · ')}】`
+              : '';
+
+          const benefit =
+            bestAlt && prevFrame && analyzedMove.bestUci
+              ? describeBenefit(prevFrame.board, analyzedMove.bestUci, locale)
+              : null;
+          const altCoordSuffix = bestAlt
             ? isEn
-              ? `The reply ${threatInfo.readable} wins your ${pNames[threatInfo.captured.type]} outright.`
-              : `对手用 ${threatInfo.readable} 就能直接赢走你的${pNames[threatInfo.captured.type]}。`
-            : isEn
-              ? `The evaluation collapses (${evalDeltaText}); the position is no longer balanced.`
-              : `局势直接崩了（${evalDeltaText}），已经不再是均势。`;
-      const benefit =
-        bestAlt && prevFrame && analyzedMove.bestUci
-          ? describeBenefit(prevFrame.board, analyzedMove.bestUci, locale)
-          : null;
-      const fix = bestAlt
-        ? isEn
-          ? ` ${bestAlt} was the move${benefit ? ` — it could ${benefit}` : ''}.`
-          : ` 正着是 ${bestAlt}${benefit ? `：可以${benefit}` : ''}。`
-        : '';
-      explanation = isEn
-        ? `Blunder, -${lossStr} win chance. ${reason}${fix}`
-        : `漏着，胜率暴跌 ${lossStr}。${reason}${fix}`;
+              ? ` Recommended: ${bestAlt}${benefit ? ` (${benefit})` : ''}.`
+              : ` 推荐 ${bestAlt}${benefit ? `（${benefit}）` : ''}。`
+            : '';
+
+          if (q === 'miss' || q === 'inaccuracy') {
+            tacticalLine = isEn
+              ? `${prefix}${motifTagStr}${facts.whyBadEn} ${facts.whyBestEn}${altCoordSuffix}`
+              : `${prefix}${motifTagStr}${facts.whyBadZh}${facts.whyBestZh}${altCoordSuffix}`;
+          } else {
+            tacticalLine = isEn
+              ? `${prefix}${motifTagStr}${facts.whyBadEn} ${facts.opponentPlanEn} ${facts.whyBestEn}${altCoordSuffix}`
+              : `${prefix}${motifTagStr}${facts.whyBadZh}${facts.opponentPlanZh}${facts.whyBestZh}${altCoordSuffix}`;
+          }
+        } catch {
+          tacticalLine = null;
+        }
+      }
+
+      if (tacticalLine) {
+        explanation = tacticalLine;
+      } else {
+        const worst = hangingPieces(frame.board, moverSide)[0] ?? null;
+        const benefit =
+          bestAlt && prevFrame && analyzedMove.bestUci
+            ? describeBenefit(prevFrame.board, analyzedMove.bestUci, locale)
+            : null;
+        const reason = worst
+          ? isEn
+            ? `Your ${pNames[worst.type]} on ${worst.square} is undefended (-${worst.value}).`
+            : `${worst.square} 的${pNames[worst.type]}无人保护（亏 ${worst.value} 分）。`
+          : threatInfo?.captured && threatUci
+          ? isEn
+            ? `The reply ${threatInfo.readable} wins your ${pNames[threatInfo.captured.type]}.`
+            : `对手用 ${threatInfo.readable} 可吃掉你的${pNames[threatInfo.captured.type]}。`
+          : isEn
+          ? `Evaluation shifts ${evalDeltaText}.`
+          : `评分变化为 ${evalDeltaText}。`;
+        const fix = bestAlt
+          ? isEn
+            ? ` ${bestAlt} was stronger${benefit ? ` (${benefit})` : ''}.`
+            : ` 推荐改走 ${bestAlt}${benefit ? `（${benefit}）` : ''}。`
+          : '';
+        explanation = isEn
+          ? `${badgeMap[q]}, -${lossStr} win chance. ${reason}${fix}`
+          : `${badgeMap[q]}，胜率下降 ${lossStr}。${reason}${fix}`;
+      }
     }
 
     return {

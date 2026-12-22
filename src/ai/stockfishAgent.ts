@@ -324,7 +324,7 @@ export class StockfishAgent {
           const mateMatch = line.match(/\bscore\s+mate\s+(-?\d+)/);
           const cpMatch = line.match(/\bscore\s+cp\s+(-?\d+)/);
           const pvMatch = line.match(/\bpv\s+([a-h][1-8][a-h][1-8][qrbn]?(?:\s+[a-h][1-8][a-h][1-8][qrbn]?)*)/);
-          const pvMoves = pvMatch ? pvMatch[1].trim().split(/\s+/).slice(0, 4) : undefined;
+          const pvMoves = pvMatch ? pvMatch[1].trim().split(/\s+/).slice(0, 6) : undefined;
           const pvFirst = pvMoves?.[0];
 
           if (mateMatch) {
@@ -432,7 +432,7 @@ export class StockfishAgent {
           const mateMatch = line.match(/\bscore\s+mate\s+(-?\d+)/);
           const cpMatch = line.match(/\bscore\s+cp\s+(-?\d+)/);
           const pvMatch = line.match(/\bpv\s+([a-h][1-8][a-h][1-8][qrbn]?(?:\s+[a-h][1-8][a-h][1-8][qrbn]?)*)/);
-          const pvMoves = pvMatch ? pvMatch[1].trim().split(/\s+/).slice(0, 5) : [];
+          const pvMoves = pvMatch ? pvMatch[1].trim().split(/\s+/).slice(0, 6) : [];
           const uci = pvMoves[0];
           if (!uci) return;
 
@@ -469,6 +469,24 @@ export class StockfishAgent {
       w.postMessage(`position fen ${fen}`);
       w.postMessage(`go depth ${depth} movetime ${movetimeMs}`);
     });
+  }
+
+  /**
+   * P1 Opponent Threat Radar (Null-Move Probe):
+   * Flips side-to-move in the given FEN (clearing en-passant) to see what the
+   * opponent threatens if they were allowed an immediate second turn.
+   * Caller must ensure the side-to-move in `fen` is NOT currently in check.
+   */
+  public async evaluateNullMoveThreat(
+    fen: string,
+    depth = 7,
+    movetimeMs = 95
+  ): Promise<{ cp: number; isMate: boolean; mateIn?: number; bestMove?: string; pv?: string[] } | null> {
+    const parts = fen.trim().split(/\s+/);
+    if (parts.length < 4) return null;
+    const flippedTurn = parts[1] === 'w' ? 'b' : 'w';
+    const nullFen = `${parts[0]} ${flippedTurn} ${parts[2]} - ${parts[4] || '0'} ${parts[5] || '1'}`;
+    return this.evaluatePositionLive(nullFen, depth, movetimeMs);
   }
 
 

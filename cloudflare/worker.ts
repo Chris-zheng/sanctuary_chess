@@ -58,6 +58,13 @@ import {
   parseMasterCommentaryBody,
   type MasterMoveCommentary,
 } from '../shared/masterCommentary.ts';
+import {
+  buildCoachExplainCacheKey,
+  generateAiCoachExplanation,
+  generateLocalCoachExplanation,
+  parseCoachExplainBody,
+  type CoachDeepExplanation,
+} from '../shared/coachExplain.ts';
 
 let workerMasterEventsCache: {
   expiresAt: number;
@@ -860,7 +867,9 @@ export default {
           }
         }
       } else if (
-        (url.pathname.startsWith('/api/user/') || url.pathname.startsWith('/api/masters/')) &&
+        (url.pathname.startsWith('/api/user/') ||
+          url.pathname.startsWith('/api/masters/') ||
+          url.pathname.startsWith('/api/coach/')) &&
         (await rateLimitExceeded(env.API_RATE_LIMITER, `ip:${clientIp}`))
       ) {
         return rateLimitedResponse();
@@ -2354,6 +2363,103 @@ export default {
 
       return jsonResp({
         commentary: generateLocalMasterCommentary(parsed),
+        cached: false,
+        llmConfigured,
+        fallback: true,
+      });
+    }
+
+    if (url.pathname === '/api/coach/explain' && method === 'POST') {
+      const body = await request.json().catch(() => null);
+      const parsed = parseCoachExplainBody(body);
+      if (!parsed) {
+        return jsonResp({ error: 'INVALID_COACH_EXPLAIN_PAYLOAD' }, 400);
+      }
+
+      const cacheKey = buildCoachExplainCacheKey(parsed);
+      const providers = llmProviderChain(
+        llmEnv(env),
+        parsed.locale,
+        parsed.locale === 'zh' ? 'en' : 'zh',
+      );
+      const llmConfigured = providers.length > 0;
+
+      // 1. Check D1 cache first (reuses master_commentary_cache with coach:v1: key prefix)
+      try {
+        const cachedRow = await env.DB.prepare(
+          `SELECT payload_json, model FROM master_commentary_cache WHERE cache_key = ?`,
+        )
+          .bind(cacheKey)
+          .first<{ payload_json?: string; model?: string | null }>();
+        if (cachedRow?.payload_json) {
+          const stored = JSON.parse(String(cachedRow.payload_json)) as CoachDeepExplanation;
+          return jsonResp({
+            explanation: { ...stored, source: 'cache', model: cachedRow.model ?? stored.model ?? null },
+            cached: true,
+            llmConfigured,
+          });
+        }
+      } catch {
+        // Ignore transient cache lookup errors.
+      }
+
+      // 2. Per-IP rate limit on cache misses that invoke paid LLM providers
+      if (llmConfigured) {
+        const coachIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+        if (await dbRateLimited(env, `coach-explain:ip:${coachIp}`, 25, 60_000)) {
+          return jsonResp({
+            explanation: generateLocalCoachExplanation(parsed),
+            cached: false,
+            llmConfigured,
+            rateLimited: true,
+            fallback: true,
+          });
+        }
+      }
+
+      // 3. Call LLM with chess.js-verified tactical facts; persist to D1 cache
+      if (llmConfigured) {
+        try {
+          const result = await generateAiCoachExplanation({
+            fetchImpl: fetch,
+            providers,
+            req: parsed,
+          });
+          try {
+            await env.DB.prepare(
+              `INSERT INTO master_commentary_cache
+                 (cache_key, game_key, ply, locale, payload_json, model, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(cache_key) DO UPDATE SET
+                 payload_json = excluded.payload_json,
+                 model = excluded.model,
+                 created_at = excluded.created_at`,
+            )
+              .bind(
+                cacheKey,
+                'coach_explain',
+                0,
+                parsed.locale,
+                JSON.stringify(result.explanation),
+                result.model,
+                Date.now(),
+              )
+              .run();
+          } catch {
+            // Ignore non-fatal cache write failure.
+          }
+          return jsonResp({
+            explanation: result.explanation,
+            cached: false,
+            llmConfigured: true,
+          });
+        } catch {
+          // Fall through cleanly to local tactical explanation.
+        }
+      }
+
+      return jsonResp({
+        explanation: generateLocalCoachExplanation(parsed),
         cached: false,
         llmConfigured,
         fallback: true,
