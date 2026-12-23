@@ -6,6 +6,7 @@ import { wizardAudio } from './audio/wizardAudio.ts';
 import { WizardMagicVFX } from './vfx/magicEffects.ts';
 import { StoneDestructionSystem } from './vfx/stoneDestruction.ts';
 import { CathedralTrophyWall } from './vfx/trophyWall.ts';
+import { CathedralAtmosphereSystem } from './vfx/cathedralAtmosphere.ts';
 import { OpponentFigure } from './vfx/opponentFigure.ts';
 import { getPieceThemeById } from './themes/pieceThemes.ts';
 import {
@@ -24,7 +25,12 @@ import {
   getTrainingMode,
   OPENING_LINES
 } from './ai/trainingData.ts';
-import { evaluateSparringMove, isOpeningBookExempt } from '../shared/sparringCoach.ts';
+import {
+  evaluateSparringMove,
+  isOpeningBookExempt,
+  normalizeSparringThreatTiming,
+  shouldInterruptAfterMove,
+} from '../shared/sparringCoach.ts';
 import { analyzeOpponentLastMoveThreat } from '../shared/tacticalAnalyzer.ts';
 import { Chess } from 'chess.js';
 import { getOpeningCourseById } from '../shared/openingCourses.ts';
@@ -414,6 +420,8 @@ export function initWizardChess() {
       const pLight = new THREE.PointLight(0xff8e32, cfg.baseIntensity, cfg.dist, 1.40);
       pLight.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
       pLight.userData.baseIntensity = cfg.baseIntensity;
+      pLight.userData.basePos = [cfg.pos[0], cfg.pos[1], cfg.pos[2]];
+      pLight.userData.baseColor = new THREE.Color(0xff8e32);
       scene.add(pLight);
       brazierLights.push(pLight);
     }
@@ -973,6 +981,10 @@ export function initWizardChess() {
     }
 
     createBrazierWarmGlowHalos();
+
+    // Dynamic Volumetric God-Rays, Sunbeam Dust Motes & Flickering Gothic Column Torch Sconces
+    const cathedralAtmosphere = new CathedralAtmosphereSystem(scene);
+    cathedralAtmosphere.setFadeOpacity(0);
 
     // Consolidated Window Point Lights (4 side-aisle + 2 end-wall lights instead of 22 separate PointLights;
     // fine local window & column raking relief is evaluated analytically in applyCathedralStoneRealismShader)
@@ -1727,13 +1739,21 @@ export function initWizardChess() {
     function applyCathedralStoneRealismShader(mat, isFloor = false) {
       if (!mat || mat.userData.hasRealismStoneShader) return;
       mat.userData.hasRealismStoneShader = true;
-      mat.customProgramCacheKey = () => (isFloor ? 'cathedral-floor-realism-v3' : 'cathedral-stone-realism-v3');
+      mat.customProgramCacheKey = () => (isFloor ? 'cathedral-floor-realism-v4' : 'cathedral-stone-realism-v4');
 
       mat.onBeforeCompile = (shader) => {
         shader.uniforms.uCavityStrength = { value: isFloor ? 0.58 : 0.72 };
         shader.uniforms.uMicroDetailStrength = { value: isFloor ? 0.14 : 0.18 };
-        shader.uniforms.uFireBounceStrength = { value: isFloor ? 0.16 : 0.24 };
+        shader.uniforms.uFireBounceStrength = { value: isFloor ? 0.19 : 0.28 };
         shader.uniforms.uMicroGrainMap = { value: stoneMicroGrainTex };
+        // Share live dynamic torchlight & volumetric ray uniforms directly from CathedralAtmosphereSystem
+        shader.uniforms.uAtmosTime = cathedralAtmosphere.sharedStoneUniforms.uTime;
+        shader.uniforms.uBrazierFlicker = cathedralAtmosphere.sharedStoneUniforms.uBrazierFlicker;
+        shader.uniforms.uTorchFlicker = cathedralAtmosphere.sharedStoneUniforms.uTorchFlicker;
+        shader.uniforms.uTorchColor = cathedralAtmosphere.sharedStoneUniforms.uTorchColor;
+        shader.uniforms.uRayNorthColor = cathedralAtmosphere.sharedStoneUniforms.uRayNorthColor;
+        shader.uniforms.uRaySouthColor = cathedralAtmosphere.sharedStoneUniforms.uRaySouthColor;
+        shader.uniforms.uAtmosOpacity = cathedralAtmosphere.sharedStoneUniforms.uAtmosOpacity;
 
         shader.vertexShader = shader.vertexShader.replace(
           '#include <common>',
@@ -1753,7 +1773,14 @@ export function initWizardChess() {
           uniform float uCavityStrength;
           uniform float uMicroDetailStrength;
           uniform float uFireBounceStrength;
-          uniform sampler2D uMicroGrainMap;`
+          uniform sampler2D uMicroGrainMap;
+          uniform float uAtmosTime;
+          uniform vec2 uBrazierFlicker;
+          uniform vec4 uTorchFlicker;
+          uniform vec3 uTorchColor;
+          uniform vec3 uRayNorthColor;
+          uniform vec3 uRaySouthColor;
+          uniform float uAtmosOpacity;`
         );
 
         // Extract normal-map slope magnitude for Mortar/Crevice Cavity AO & Specular Micro-Occlusion,
@@ -1778,8 +1805,7 @@ export function initWizardChess() {
           roughnessFactor = clamp(roughnessFactor + (1.0 - stoneCavityAO) * 0.34 - mG1 * 0.06, 0.14, 0.99);`
         );
 
-        // Add Horizon-Based Indirect Bounce (HBIL) from the twin fire cauldrons & upper lancet windows,
-        // and apply Specular Micro-Occlusion in mortar crevices so grooves never have plastic shine.
+        // Dynamic Flickering Torchlight GI + Volumetric Window Shaft Spill + Cavity Specular Occlusion
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <lights_fragment_end>',
           `#include <lights_fragment_end>
@@ -1788,21 +1814,44 @@ export function initWizardChess() {
           reflectedLight.directSpecular *= stoneCavityAO * stoneCavityAO;
           reflectedLight.indirectSpecular *= stoneCavityAO * stoneCavityAO;
 
-          // Physical multi-bounce warm firelight GI from the twin atrium braziers & flanking columns
-          vec3 toBrazierL = vec3(-3.65, 1.35, 0.0) - vStoneWorldPos;
-          vec3 toBrazierR = vec3(3.65, 1.35, 0.0) - vStoneWorldPos;
-          float distSqL = dot(toBrazierL, toBrazierL) + 2.6;
-          float distSqR = dot(toBrazierR, toBrazierR) + 2.6;
           vec3 wNormal = inverseTransformDirection(normal, viewMatrix);
-          float bounceL = max(0.0, dot(wNormal, normalize(toBrazierL)) * 0.65 + 0.35) / distSqL;
-          float bounceR = max(0.0, dot(wNormal, normalize(toBrazierR)) * 0.65 + 0.35) / distSqR;
-          vec3 fireBounceGI = vec3(1.0, 0.54, 0.20) * (bounceL + bounceR) * 5.2 * uFireBounceStrength * stoneCavityAO;
 
-          // Analytic raking window-sill & end-wall grazing light (replaces 14 static PointLights at zero BRDF cost)
+          // 1. Dynamic flickering firelight GI from the twin atrium braziers with subtle heat-wave ripple
+          float heatWaveL = 0.90 + 0.10 * sin(vStoneWorldPos.y * 2.1 - uAtmosTime * 4.9 + vStoneWorldPos.z * 1.1);
+          float heatWaveR = 0.90 + 0.10 * cos(vStoneWorldPos.y * 2.3 - uAtmosTime * 5.4 - vStoneWorldPos.z * 1.2);
+          vec3 toBrazierL = vec3(-3.65, 1.38, 0.0) - vStoneWorldPos;
+          vec3 toBrazierR = vec3(3.65, 1.38, 0.0) - vStoneWorldPos;
+          float distSqL = dot(toBrazierL, toBrazierL) + 2.4;
+          float distSqR = dot(toBrazierR, toBrazierR) + 2.4;
+          float bounceL = max(0.0, dot(wNormal, normalize(toBrazierL)) * 0.68 + 0.32) / distSqL * uBrazierFlicker.x * heatWaveL;
+          float bounceR = max(0.0, dot(wNormal, normalize(toBrazierR)) * 0.68 + 0.32) / distSqR * uBrazierFlicker.y * heatWaveR;
+
+          // 2. Analytical flickering torchlight from all 6 Gothic column sconces (zero extra PointLights!)
+          float sideSignT = vStoneWorldPos.x >= 0.0 ? 1.0 : -1.0;
+          vec3 toTorchMidN = vec3(sideSignT * 3.80, 3.04, -6.85) - vStoneWorldPos;
+          vec3 toTorchFarN = vec3(sideSignT * 3.41, 3.18, -11.85) - vStoneWorldPos;
+          vec3 toTorchMidS = vec3(sideSignT * 3.80, 3.04, 6.85) - vStoneWorldPos;
+          float fMidN = sideSignT < 0.0 ? uTorchFlicker.x : uTorchFlicker.y;
+          float fFarN = uTorchFlicker.z;
+          float fMidS = uTorchFlicker.w;
+          float torchRipple = 0.86 + 0.14 * sin(vStoneWorldPos.y * 3.8 - uAtmosTime * 7.2 + sideSignT * 1.7);
+          float sconceGI = (
+            max(0.0, dot(wNormal, normalize(toTorchMidN)) * 0.65 + 0.35) / (dot(toTorchMidN, toTorchMidN) + 0.62) * fMidN +
+            max(0.0, dot(wNormal, normalize(toTorchFarN)) * 0.65 + 0.35) / (dot(toTorchFarN, toTorchFarN) + 0.68) * fFarN +
+            max(0.0, dot(wNormal, normalize(toTorchMidS)) * 0.65 + 0.35) / (dot(toTorchMidS, toTorchMidS) + 0.62) * fMidS
+          ) * 4.4 * torchRipple * uAtmosOpacity;
+
+          vec3 fireTint = mix(vec3(1.0, 0.54, 0.20), uTorchColor, 0.72);
+          vec3 fireBounceGI = fireTint * ((bounceL + bounceR) * 5.6 + sconceGI) * uFireBounceStrength * stoneCavityAO;
+
+          // 3. Analytic raking stained-glass window grazing & drifting cloud-modulated ray spill
           vec3 toSideWin = vec3(sign(vStoneWorldPos.x) * 6.8, 3.8, vStoneWorldPos.z) - vStoneWorldPos;
           float sideWinDistSq = dot(toSideWin, toSideWin) + 3.2;
           float sideWinGraze = max(0.0, dot(wNormal, normalize(toSideWin)) * 0.75 + 0.25) / sideWinDistSq;
-          vec3 windowGrazeGI = vec3(0.84, 0.89, 0.96) * sideWinGraze * 0.95 * stoneCavityAO;
+          float rayCloud = 0.86 + 0.14 * sin(uAtmosTime * 0.38 + vStoneWorldPos.z * 0.22);
+          vec3 rayTint = mix(uRayNorthColor, uRaySouthColor, smoothstep(1.5, 9.0, vStoneWorldPos.z));
+          vec3 windowGrazeGI = mix(vec3(0.84, 0.89, 0.96), rayTint, 0.55) * sideWinGraze * 1.05 * rayCloud * stoneCavityAO;
+
           reflectedLight.indirectDiffuse += (fireBounceGI + windowGrazeGI) * diffuseColor.rgb;`
         );
       };
@@ -2246,6 +2295,9 @@ export function initWizardChess() {
             });
             cathedralFadeState.elapsed = 0;
             cathedralFadeState.active = true;
+            cathedralAtmosphere.setFadeOpacity(0.01);
+          } else {
+            cathedralAtmosphere.setFadeOpacity(1.0);
           }
 
           if (renderer.shadowMap.enabled) {
@@ -2413,6 +2465,24 @@ export function initWizardChess() {
     try {
       const savedRadar = localStorage.getItem('wizard_chess_sparring_threat_radar');
       if (savedRadar === '0') sparringThreatRadar = false;
+    } catch (e) {}
+    let sparringThreatTiming = normalizeSparringThreatTiming(
+      (() => {
+        try {
+          return localStorage.getItem('wizard_chess_sparring_threat_timing');
+        } catch (e) {
+          return null;
+        }
+      })(),
+      sparringThreatRadar,
+      sparringIntervention
+    );
+    sparringThreatRadar = sparringThreatTiming !== 'off';
+    let sparringShowLiveDots = true;
+    try {
+      if (localStorage.getItem('wizard_chess_sparring_live_dots') === '0') {
+        sparringShowLiveDots = false;
+      }
     } catch (e) {}
     let sparringChecking = false;
     let sparringPrompt = null; // { stage: 1 | 2, decision, fenBefore, fenAfter, ply, savedToVault, verifiedDeep }
@@ -2896,6 +2966,8 @@ export function initWizardChess() {
           strictness: sparringStrictness,
           intervention: sparringIntervention,
           threatRadar: sparringThreatRadar,
+          threatTiming: sparringThreatTiming,
+          showLiveDots: sparringShowLiveDots,
           checking: sparringChecking,
           prompt: sparringPrompt ? { ...sparringPrompt, decision: { ...sparringPrompt.decision } } : null,
           retrying: Boolean(sparringRetryHint),
@@ -3284,6 +3356,9 @@ export function initWizardChess() {
 
         for (let i = 0; i < brazierLights.length; i++) {
           brazierLights[i].color.setHex(atm.brazierLight);
+          if (brazierLights[i].userData.baseColor) {
+            brazierLights[i].userData.baseColor.setHex(atm.brazierLight);
+          }
         }
         for (let i = 0; i < brazierGlowSprites.length; i++) {
           const sp = brazierGlowSprites[i];
@@ -3304,6 +3379,7 @@ export function initWizardChess() {
         southWinLight.color.setHex(atm.southWin);
         boardFaceLightSouth.color.setHex(atm.faceLightSouth);
         boardFaceLightNorth.color.setHex(atm.faceLightNorth);
+        cathedralAtmosphere.applyTheme(atm);
       }
 
       opponentFigure.applyTheme(theme);
@@ -4745,10 +4821,7 @@ export function initWizardChess() {
           recordTimelineDecision(ply, decision, false);
           sparringChecking = false;
 
-          const shouldInterruptLive =
-            decision.triggered &&
-            ((sparringIntervention === 'active') ||
-              (isBlunderOnlyMode && decision.severity === 'blunder'));
+          const shouldInterruptLive = shouldInterruptAfterMove(sparringIntervention, decision);
 
           if (shouldInterruptLive) {
             sparringPrompt = {
@@ -8589,9 +8662,12 @@ export function initWizardChess() {
         return sparringIntervention;
       },
       setSparringThreatRadar: (val) => {
-        sparringThreatRadar = Boolean(val);
+        const nextTiming = val ? (sparringThreatTiming === 'off' ? 'on_demand' : sparringThreatTiming) : 'off';
+        sparringThreatTiming = nextTiming;
+        sparringThreatRadar = nextTiming !== 'off';
         try {
           localStorage.setItem('wizard_chess_sparring_threat_radar', sparringThreatRadar ? '1' : '0');
+          localStorage.setItem('wizard_chess_sparring_threat_timing', sparringThreatTiming);
         } catch (e) {}
         if (!sparringThreatRadar) {
           sparringOpponentThreat = null;
@@ -8599,6 +8675,38 @@ export function initWizardChess() {
           if (!sparringPrompt) clearSquareHighlights();
         }
         notifyConfigChange();
+        return sparringThreatRadar;
+      },
+      setSparringThreatTiming: (timing) => {
+        sparringThreatTiming = normalizeSparringThreatTiming(timing, true, sparringIntervention);
+        sparringThreatRadar = sparringThreatTiming !== 'off';
+        try {
+          localStorage.setItem('wizard_chess_sparring_threat_timing', sparringThreatTiming);
+          localStorage.setItem('wizard_chess_sparring_threat_radar', sparringThreatRadar ? '1' : '0');
+        } catch (e) {}
+        if (!sparringThreatRadar) {
+          sparringOpponentThreat = null;
+          sparringShowThreatArrow = false;
+          if (!sparringPrompt) clearSquareHighlights();
+        } else if (
+          sparringMode &&
+          !sparringOpponentThreat &&
+          !inHomeScreen &&
+          !gameOver &&
+          currentTurn === playerColor
+        ) {
+          triggerLiveEvalUpdate();
+        }
+        notifyConfigChange();
+        return sparringThreatTiming;
+      },
+      setSparringShowLiveDots: (val) => {
+        sparringShowLiveDots = Boolean(val);
+        try {
+          localStorage.setItem('wizard_chess_sparring_live_dots', sparringShowLiveDots ? '1' : '0');
+        } catch (e) {}
+        notifyConfigChange();
+        return sparringShowLiveDots;
       },
       sparringRetryMove: () => sparringRetryMove(),
       sparringRevealBest: () => sparringRevealBest(),
@@ -8863,6 +8971,7 @@ export function initWizardChess() {
         sideCamSide,
         cathedralWideSide,
         cameraKeySpeedPct,
+        atmosphere: cathedralAtmosphere.getDiagnostics(),
         cameraRotSpeedPct,
         wallStoneLookIndex: currentWallStoneLookIdx,
         wallStoneLookName: WALL_STONE_LOOKS[currentWallStoneLookIdx]?.name || '',
@@ -9124,32 +9233,49 @@ export function initWizardChess() {
         }
       }
 
-      // Advance volumetric GLSL brazier flames & active warm firelight flicker
+      // Advance volumetric GLSL god-rays, Gothic column torches, dust motes & synchronized brazier firelight
+      const { brazierFlickerL, brazierFlickerR } = cathedralAtmosphere.update(elapsedTotal);
       for (let i = 0; i < brazierFireUniforms.length; i++) {
         brazierFireUniforms[i].uTime.value = elapsedTotal;
       }
       for (let i = 0; i < brazierGlowSprites.length; i++) {
         const sp = brazierGlowSprites[i];
         const baseOp = sp.userData.baseOpacity || 0.4;
-        const seed = sp.userData.seed || 0;
-        sp.material.opacity =
-          baseOp +
-          Math.sin(elapsedTotal * 5.2 + seed) * 0.045 +
-          Math.cos(elapsedTotal * 8.4 + seed * 1.3) * 0.025;
+        const fl = i < 2 ? brazierFlickerL : brazierFlickerR;
+        sp.material.opacity = baseOp * (0.78 + 0.30 * fl);
       }
       for (let i = 0; i < brazierLights.length; i++) {
-        const baseInt = brazierLights[i].userData.baseIntensity || 3.2;
-        brazierLights[i].intensity =
-          baseInt +
-          Math.sin(elapsedTotal * 5.6 + i * 1.7) * 0.28 +
-          Math.cos(elapsedTotal * 9.1 + i) * 0.16;
+        const pLight = brazierLights[i];
+        const baseInt = pLight.userData.baseIntensity || 3.2;
+        const fl = i === 0 ? brazierFlickerL : brazierFlickerR;
+        pLight.intensity = baseInt * fl;
+        // Subtle organic flame-center position sway so stone shadows softly breathe
+        const bp = pLight.userData.basePos;
+        if (bp) {
+          pLight.position.set(
+            bp[0] + Math.sin(elapsedTotal * 6.3 + i * 2.1) * 0.032,
+            bp[1] + (fl - 1.0) * 0.085,
+            bp[2] + Math.cos(elapsedTotal * 5.7 + i * 1.4) * 0.032
+          );
+        }
+        // Subtle blackbody color-temperature shift: brighter gusts shift slightly warmer gold
+        const bc = pLight.userData.baseColor;
+        if (bc) {
+          const tempShift = Math.max(-0.08, Math.min(0.10, (fl - 1.0) * 0.45));
+          pLight.color.setRGB(
+            Math.min(1.0, bc.r + tempShift * 0.25),
+            Math.max(0.05, Math.min(1.0, bc.g + tempShift * 0.48)),
+            Math.max(0.02, Math.min(1.0, bc.b + tempShift * 0.35))
+          );
+        }
       }
 
-      // Smooth async fade-in for the Gothic cathedral once streamed in
+      // Smooth async fade-in for the Gothic cathedral & atmospheric god-rays once streamed in
       if (cathedralFadeState.active) {
         cathedralFadeState.elapsed += dt;
         const tFade = Math.min(1, cathedralFadeState.elapsed / cathedralFadeState.duration);
         const eased = 1 - Math.pow(1 - tFade, 3);
+        cathedralAtmosphere.setFadeOpacity(eased);
         for (let i = 0; i < cathedralFadeState.entries.length; i++) {
           const item = cathedralFadeState.entries[i];
           if (tFade >= 1) {

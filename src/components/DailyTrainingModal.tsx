@@ -1,6 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Square } from 'chess.js';
-import type { DailyTrainingPack, DailyTrainingTask } from '../../shared/dailyTraining';
+import {
+  TRAINER_THEME_OPTIONS,
+  buildThemePracticeTasks,
+  getTrainerThemeCounts,
+  type DailyTrainingPack,
+  type DailyTrainingTask,
+  type TrainerThemeFilter,
+} from '../../shared/dailyTraining';
 import { ChessPieceSvg } from './GameReviewBoard';
 import { uciToCoords } from '../ai/stockfishAgent';
 import type { Locale } from '../i18n/locale';
@@ -10,6 +17,7 @@ interface DailyTrainingModalProps {
   locale: Locale;
   pack: DailyTrainingPack;
   completedIds: string[];
+  allSolvedIds?: string[];
   streakDays: number;
   onClose: () => void;
   onChangeTargetCount: (count: 3 | 4 | 5) => void;
@@ -64,6 +72,7 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
   locale,
   pack,
   completedIds,
+  allSolvedIds,
   streakDays,
   onClose,
   onChangeTargetCount,
@@ -72,6 +81,7 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
   onPlayOutIn3D,
 }) => {
   const isEn = locale === 'en';
+  const [activeTheme, setActiveTheme] = useState<TrainerThemeFilter>('daily');
   const [selectedTaskId, setSelectedTaskId] = useState<string>('');
   const [boardFen, setBoardFen] = useState<string>('');
   const [selectedSq, setSelectedSq] = useState<Square | null>(null);
@@ -83,14 +93,34 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
   const [wrongMsg, setWrongMsg] = useState<string>('');
   const replyTimerRef = useRef<number | null>(null);
 
-  const completedSet = useMemo(() => new Set(completedIds), [completedIds]);
+  const themeCounts = useMemo(() => getTrainerThemeCounts(), []);
+  const dailyCompletedSet = useMemo(() => new Set(completedIds), [completedIds]);
+  const allCompletedSet = useMemo(() => {
+    const merged = new Set(completedIds);
+    if (allSolvedIds) {
+      for (const id of allSolvedIds) merged.add(id);
+    }
+    return merged;
+  }, [completedIds, allSolvedIds]);
+
+  const completedSet = activeTheme === 'daily' ? dailyCompletedSet : allCompletedSet;
+
+  const visibleTasks = useMemo(() => {
+    if (activeTheme === 'daily') return pack.tasks;
+    return buildThemePracticeTasks(activeTheme, pack.effectiveElo);
+  }, [activeTheme, pack.tasks, pack.effectiveElo]);
+
+  const activeThemeMeta = useMemo(
+    () => TRAINER_THEME_OPTIONS.find((opt) => opt.id === activeTheme) || TRAINER_THEME_OPTIONS[0],
+    [activeTheme],
+  );
 
   const activeTask = useMemo(() => {
-    if (pack.tasks.length === 0) return null;
-    const found = pack.tasks.find((t) => t.id === selectedTaskId);
+    if (visibleTasks.length === 0) return null;
+    const found = visibleTasks.find((t) => t.id === selectedTaskId);
     if (found) return found;
-    return pack.tasks.find((t) => !completedSet.has(t.id)) || pack.tasks[0];
-  }, [pack.tasks, selectedTaskId, completedSet]);
+    return visibleTasks.find((t) => !completedSet.has(t.id)) || visibleTasks[0];
+  }, [visibleTasks, selectedTaskId, completedSet]);
 
   useEffect(() => {
     if (!open) return;
@@ -144,8 +174,8 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
 
   if (!open) return null;
 
-  const doneCount = pack.tasks.filter((t) => completedSet.has(t.id)).length;
-  const totalCount = pack.tasks.length;
+  const doneCount = visibleTasks.filter((t) => completedSet.has(t.id)).length;
+  const totalCount = visibleTasks.length;
   const allDone = totalCount > 0 && doneCount >= totalCount;
   const flipped = activeTask?.playerSide === 'b';
   const expectedUci = activeTask?.solutionUci?.[solutionPly] || '';
@@ -157,6 +187,11 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
     if (!coords) return null;
     return buildArrowGeometry(coords.fromR, coords.fromC, coords.toR, coords.toC, flipped);
   })();
+
+  const handleSelectTheme = (nextTheme: TrainerThemeFilter) => {
+    setActiveTheme(nextTheme);
+    setSelectedTaskId('');
+  };
 
   const handleResetTask = () => {
     if (!activeTask) return;
@@ -174,13 +209,13 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
   };
 
   const handleNextTask = () => {
-    if (!activeTask || pack.tasks.length <= 1) return;
-    const idx = pack.tasks.findIndex((t) => t.id === activeTask.id);
-    const nextUnsolved = pack.tasks.find((t, i) => i !== idx && !completedSet.has(t.id));
+    if (!activeTask || visibleTasks.length <= 1) return;
+    const idx = visibleTasks.findIndex((t) => t.id === activeTask.id);
+    const nextUnsolved = visibleTasks.find((t, i) => i !== idx && !completedSet.has(t.id));
     if (nextUnsolved) {
       setSelectedTaskId(nextUnsolved.id);
     } else {
-      setSelectedTaskId(pack.tasks[(idx + 1) % pack.tasks.length].id);
+      setSelectedTaskId(visibleTasks[(idx + 1) % visibleTasks.length].id);
     }
   };
 
@@ -307,36 +342,50 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
           <div className="daily-head-main">
             <div className="daily-head-title-row">
               <h2 className="modal-title">
-                {isEn ? 'Daily Training Pack' : '今日个性化训练'}
+                {isEn ? 'Puzzle & Endgame Trainer' : '战术题与残局训练营'}
               </h2>
-              <span className="daily-elo-chip">ELO {pack.effectiveElo}</span>
-              <span className="daily-progress-chip">
-                {doneCount}/{totalCount}
-              </span>
-              {streakDays > 0 && (
-                <span className="daily-streak-chip">
-                  {isEn ? `${streakDays}d streak` : `连续 ${streakDays} 天`}
+              <span className="daily-meta-inline">
+                <span>ELO {pack.effectiveElo}</span>
+                <span aria-hidden="true">·</span>
+                <span className="daily-meta-accent">
+                  {doneCount}/{totalCount}
                 </span>
-              )}
+                {streakDays > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="daily-meta-streak">
+                      {isEn ? `${streakDays}d streak` : `连续 ${streakDays} 天`}
+                    </span>
+                  </>
+                )}
+              </span>
             </div>
             <p className="daily-rationale">
-              {isEn ? pack.rationaleEn : pack.rationaleZh}
+              {activeTheme === 'daily'
+                ? isEn
+                  ? pack.rationaleEn
+                  : pack.rationaleZh
+                : isEn
+                ? activeThemeMeta.descEn
+                : activeThemeMeta.descZh}
             </p>
           </div>
 
           <div className="daily-head-actions">
-            <div className="daily-count-picker" role="group" aria-label={isEn ? 'Daily Count' : '每日题量'}>
-              {([3, 4, 5] as const).map((cnt) => (
-                <button
-                  key={cnt}
-                  type="button"
-                  className={`daily-count-btn ${pack.targetCount === cnt ? 'active' : ''}`}
-                  onClick={() => onChangeTargetCount(cnt)}
-                >
-                  {isEn ? `${cnt}` : `${cnt}题`}
-                </button>
-              ))}
-            </div>
+            {activeTheme === 'daily' && (
+              <div className="daily-count-picker" role="group" aria-label={isEn ? 'Daily Count' : '每日题量'}>
+                {([3, 4, 5] as const).map((cnt) => (
+                  <button
+                    key={cnt}
+                    type="button"
+                    className={`daily-count-btn ${pack.targetCount === cnt ? 'active' : ''}`}
+                    onClick={() => onChangeTargetCount(cnt)}
+                  >
+                    {isEn ? `${cnt}` : `${cnt}题`}
+                  </button>
+                ))}
+              </div>
+            )}
             <button
               type="button"
               className="daily-close-btn"
@@ -348,10 +397,36 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
           </div>
         </div>
 
+        {/* Dedicated Tactical Theme Filter Bar */}
+        <div
+          className="daily-theme-bar"
+          role="tablist"
+          aria-label={isEn ? 'Tactical theme filter' : '战术主题筛选'}
+        >
+          {TRAINER_THEME_OPTIONS.map((opt) => {
+            const count = opt.id === 'daily' ? pack.tasks.length : themeCounts[opt.id];
+            const isSelected = activeTheme === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                id={`btn-daily-theme-${opt.id}`}
+                role="tab"
+                aria-selected={isSelected}
+                className={`daily-theme-tab ${isSelected ? 'active' : ''}`}
+                onClick={() => handleSelectTheme(opt.id)}
+              >
+                <span>{isEn ? opt.labelEn : opt.labelZh}</span>
+                <span className="daily-theme-count">{count}</span>
+              </button>
+            );
+          })}
+        </div>
+
         <div className="daily-modal-body">
-          {/* Left rail: Today's 3-5 personalized tasks */}
-          <aside className="daily-task-list" aria-label={isEn ? 'Today Tasks' : '今日题单'}>
-            {pack.tasks.map((task, index) => {
+          {/* Left rail: Filtered tasks */}
+          <aside className="daily-task-list" aria-label={isEn ? 'Training tasks' : '训练题单'}>
+            {visibleTasks.map((task, index) => {
               const isDone = completedSet.has(task.id);
               const isSelected = activeTask?.id === task.id;
               return (
@@ -362,9 +437,10 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
                   onClick={() => setSelectedTaskId(task.id)}
                 >
                   <div className="daily-task-item-top">
-                    <span className={`daily-kind-tag kind-${task.kind}`}>
+                    <span className={`daily-kind-label kind-${task.kind}`}>
                       {isEn ? task.badgeEn : task.badgeZh}
                     </span>
+                    <span className="daily-task-sep" aria-hidden="true">·</span>
                     <span className="daily-task-rating">ELO {task.rating}</span>
                     <span className="daily-task-check" aria-hidden="true">
                       {isDone ? '✓' : `${index + 1}`}
@@ -383,12 +459,22 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
             {allDone && (
               <div className="daily-all-done-card">
                 <div className="daily-all-done-title">
-                  {isEn ? 'Today’s pack complete!' : '今日训练全部打卡完成！'}
+                  {activeTheme === 'daily'
+                    ? isEn
+                      ? 'Today’s pack complete!'
+                      : '今日训练全部打卡完成！'
+                    : isEn
+                    ? `All ${activeThemeMeta.labelEn} drills complete!`
+                    : `「${activeThemeMeta.labelZh}」专训已全部通关！`}
                 </div>
                 <div className="daily-all-done-sub">
-                  {isEn
-                    ? 'Tomorrow a fresh set will adapt to your latest games.'
-                    : '明天将根据你的最新对局记录自动生成全新题组。'}
+                  {activeTheme === 'daily'
+                    ? isEn
+                      ? 'Switch a tactical theme above to keep drilling forks, pins, or endgames.'
+                      : '可点击上方战术主题筛选，继续加练捉双、牵制、闪击或残局。'
+                    : isEn
+                    ? 'Pick another tactical theme above or replay any position to sharpen speed.'
+                    : '可切换其他战术主题继续训练，或点击题目重练巩固反应速度。'}
                 </div>
               </div>
             )}
@@ -482,9 +568,10 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
 
               <div className="daily-detail-col">
                 <div className="daily-detail-head">
-                  <span className={`daily-kind-tag kind-${activeTask.kind}`}>
+                  <span className={`daily-kind-label kind-${activeTask.kind}`}>
                     {isEn ? activeTask.badgeEn : activeTask.badgeZh}
                   </span>
+                  <span className="daily-task-sep" aria-hidden="true">·</span>
                   <span className="daily-detail-elo">ELO {activeTask.rating}</span>
                 </div>
 

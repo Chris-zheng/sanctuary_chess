@@ -4,8 +4,11 @@ import { Chess } from 'chess.js';
 import {
   DAILY_ENDGAME_BANK,
   DAILY_PUZZLE_BANK,
+  TRAINER_THEME_OPTIONS,
   buildDailyTrainingPack,
+  buildThemePracticeTasks,
   estimateUserEffectiveElo,
+  getTrainerThemeCounts,
 } from '../shared/dailyTraining.ts';
 
 test('Every curated daily puzzle has a valid FEN, matching side, and legal UCI solution', () => {
@@ -112,3 +115,34 @@ test('buildDailyTrainingPack generates deterministic 3/4/5 packs calibrated to E
   });
   assert.ok(elo >= 1500 && elo <= 1750, `expected calibrated ELO near 1600, got ${elo}`);
 });
+
+test('Tactical theme filter provides rich fork, pin, discovered attack, and endgame drill sets', () => {
+  const counts = getTrainerThemeCounts();
+  assert.ok(counts.fork >= 5, `expected >= 5 fork puzzles, got ${counts.fork}`);
+  assert.ok(counts.pin >= 5, `expected >= 5 pin puzzles, got ${counts.pin}`);
+  assert.ok(counts.discovery >= 5, `expected >= 5 discovery puzzles, got ${counts.discovery}`);
+  assert.equal(counts.endgame, DAILY_ENDGAME_BANK.length);
+
+  // Every dedicated motif filter returns strictly matching tasks sorted ascending by ELO
+  for (const motif of ['fork', 'pin', 'discovery']) {
+    const tasks = buildThemePracticeTasks(motif, 1200);
+    assert.equal(tasks.length, counts[motif]);
+    for (let i = 0; i < tasks.length; i++) {
+      assert.equal(tasks[i].kind, 'puzzle');
+      assert.equal(tasks[i].motif, motif);
+      if (i > 0) {
+        assert.ok(tasks[i].rating >= tasks[i - 1].rating, `${motif} tasks should sort ascending by rating`);
+      }
+    }
+  }
+
+  const endgames = buildThemePracticeTasks('endgame', 1200);
+  assert.equal(endgames.length, DAILY_ENDGAME_BANK.length);
+  assert.ok(endgames.every((t) => t.kind === 'endgame'));
+
+  // All theme filter options have bilingual labels & descriptions
+  for (const opt of TRAINER_THEME_OPTIONS) {
+    assert.ok(opt.labelZh && opt.labelEn && opt.descZh && opt.descEn);
+  }
+});
+

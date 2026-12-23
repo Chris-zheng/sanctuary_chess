@@ -26,7 +26,11 @@ import type { PieceBadgeMode } from '../vfx/pieceReadability';
 import type { ChronicleMode } from '../ai/moveChronicle';
 import type { DeliberateCandidateState, VisionDrillUiState } from './OtbVisionOverlay';
 import type { OpeningCourseUiState, SparringUiState } from './SparringCoachOverlay';
-import type { SparringInterventionMode, SparringStrictness } from '../../shared/sparringCoach';
+import type {
+  SparringInterventionMode,
+  SparringStrictness,
+  SparringThreatTiming,
+} from '../../shared/sparringCoach';
 
 export interface LiveEvalState {
   cpWhite: number;
@@ -123,6 +127,8 @@ interface SanctumDrawerProps {
   onToggleSparringMode: (enabled: boolean) => void;
   onSelectSparringStrictness: (level: SparringStrictness) => void;
   onSelectSparringIntervention?: (mode: SparringInterventionMode) => void;
+  onSelectSparringThreatTiming?: (timing: SparringThreatTiming) => void;
+  onToggleSparringShowLiveDots?: (enabled: boolean) => void;
   onToggleSparringThreatRadar?: (enabled: boolean) => void;
   onOpenOpeningTrainer: () => void;
   onOpenMasterTheater: () => void;
@@ -154,6 +160,8 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
   onToggleSparringMode,
   onSelectSparringStrictness,
   onSelectSparringIntervention,
+  onSelectSparringThreatTiming,
+  onToggleSparringShowLiveDots,
   onToggleSparringThreatRadar,
   onOpenOpeningTrainer,
   onOpenMasterTheater,
@@ -466,71 +474,143 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
             </div>
             <span className="sanctum-select-hint">{t.sparringModeHint}</span>
 
-            {config.sparring?.enabled && (
-              <>
-                {onSelectSparringIntervention && (
-                  <div className="sanctum-seg-block">
-                    <span className="sanctum-toggle-name">{t.sparringInterventionLabel}</span>
-                    <div className="sanctum-seg-group" role="group" aria-label={t.sparringInterventionLabel}>
-                      {(['quiet', 'blunder_only', 'active'] as SparringInterventionMode[]).map((mode) => (
+            {config.sparring?.enabled && (() => {
+              const activeIntervention: SparringInterventionMode =
+                config.sparring?.intervention || 'quiet';
+              const activeThreatTiming: SparringThreatTiming =
+                config.sparring?.threatTiming ||
+                (config.sparring?.threatRadar === false ? 'off' : 'on_demand');
+              const showLiveDots = config.sparring?.showLiveDots !== false;
+
+              const interventionDesc =
+                activeIntervention === 'quiet'
+                  ? t.sparringInterventionHintQuiet
+                  : activeIntervention === 'blunder_only'
+                  ? t.sparringInterventionHintBlunder
+                  : t.sparringInterventionHintActive;
+
+              const threatTimingDesc =
+                activeThreatTiming === 'off'
+                  ? t.sparringThreatTimingHintOff
+                  : activeThreatTiming === 'on_demand'
+                  ? t.sparringThreatTimingHintOnDemand
+                  : activeThreatTiming === 'after_think'
+                  ? t.sparringThreatTimingHintAfterThink
+                  : t.sparringThreatTimingHintImmediate;
+
+              return (
+                <div className="sanctum-sparring-card">
+                  {onSelectSparringIntervention && (
+                    <div className="sanctum-seg-block">
+                      <span className="sanctum-toggle-name">{t.sparringInterventionLabel}</span>
+                      <div className="sanctum-seg-group" role="group" aria-label={t.sparringInterventionLabel}>
+                        {(['quiet', 'blunder_only', 'active'] as SparringInterventionMode[]).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            id={`btn-drawer-sparring-intv-${mode}`}
+                            className={`sanctum-seg-btn ${activeIntervention === mode ? 'active' : ''}`}
+                            onClick={() => onSelectSparringIntervention(mode)}
+                          >
+                            {mode === 'quiet'
+                              ? t.sparringInterventionQuiet
+                              : mode === 'blunder_only'
+                              ? t.sparringInterventionBlunder
+                              : t.sparringInterventionActive}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="sanctum-select-hint">{interventionDesc}</span>
+                    </div>
+                  )}
+
+                  {onSelectSparringThreatTiming ? (
+                    <div className="sanctum-seg-block">
+                      <span className="sanctum-toggle-name">{t.sparringThreatTimingLabel}</span>
+                      <div
+                        className="sanctum-seg-group sanctum-seg-4"
+                        role="group"
+                        aria-label={t.sparringThreatTimingLabel}
+                      >
+                        {(['off', 'on_demand', 'after_think', 'immediate'] as SparringThreatTiming[]).map((timing) => (
+                          <button
+                            key={timing}
+                            type="button"
+                            id={`btn-drawer-sparring-threat-${timing}`}
+                            className={`sanctum-seg-btn ${activeThreatTiming === timing ? 'active' : ''}`}
+                            onClick={() => onSelectSparringThreatTiming(timing)}
+                          >
+                            {timing === 'off'
+                              ? t.sparringThreatTimingOff
+                              : timing === 'on_demand'
+                              ? t.sparringThreatTimingOnDemand
+                              : timing === 'after_think'
+                              ? t.sparringThreatTimingAfterThink
+                              : t.sparringThreatTimingImmediate}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="sanctum-select-hint">{threatTimingDesc}</span>
+                    </div>
+                  ) : (
+                    onToggleSparringThreatRadar && (
+                      <>
+                        <div className="sanctum-toggle-row">
+                          <span className="sanctum-toggle-name">{t.sparringThreatRadarLabel}</span>
+                          <button
+                            type="button"
+                            id="btn-drawer-sparring-threat-radar"
+                            className={`sanctum-switch ${config.sparring?.threatRadar !== false ? 'on' : ''}`}
+                            onClick={() => onToggleSparringThreatRadar(config.sparring?.threatRadar === false)}
+                            aria-pressed={config.sparring?.threatRadar !== false}
+                          >
+                            {config.sparring?.threatRadar !== false ? t.stateOn : t.stateOff}
+                          </button>
+                        </div>
+                        <span className="sanctum-select-hint">{t.sparringThreatRadarHint}</span>
+                      </>
+                    )
+                  )}
+
+                  {onToggleSparringShowLiveDots && (
+                    <div className="sanctum-seg-block">
+                      <div className="sanctum-toggle-row">
+                        <span className="sanctum-toggle-name">{t.sparringLiveDotsLabel}</span>
                         <button
-                          key={mode}
                           type="button"
-                          id={`btn-drawer-sparring-intv-${mode}`}
-                          className={`sanctum-seg-btn ${
-                            (config.sparring?.intervention || 'quiet') === mode ? 'active' : ''
-                          }`}
-                          onClick={() => onSelectSparringIntervention(mode)}
+                          id="btn-drawer-sparring-live-dots"
+                          className={`sanctum-switch ${showLiveDots ? 'on' : ''}`}
+                          onClick={() => onToggleSparringShowLiveDots(!showLiveDots)}
+                          aria-pressed={showLiveDots}
                         >
-                          {mode === 'quiet'
-                            ? t.sparringInterventionQuiet
-                            : mode === 'blunder_only'
-                            ? t.sparringInterventionBlunder
-                            : t.sparringInterventionActive}
+                          {showLiveDots ? t.stateOn : t.stateOff}
+                        </button>
+                      </div>
+                      <span className="sanctum-select-hint">{t.sparringLiveDotsHint}</span>
+                    </div>
+                  )}
+
+                  <div className="sanctum-seg-block">
+                    <span className="sanctum-toggle-name">{t.sparringStrictnessLabel}</span>
+                    <div className="sanctum-seg-group" role="group" aria-label={t.sparringStrictnessLabel}>
+                      {(['gentle', 'strict'] as SparringStrictness[]).map((level) => (
+                        <button
+                          key={level}
+                          type="button"
+                          id={`btn-drawer-sparring-strict-${level}`}
+                          className={`sanctum-seg-btn ${
+                            (config.sparring?.strictness || 'gentle') === level ? 'active' : ''
+                          }`}
+                          onClick={() => onSelectSparringStrictness(level)}
+                        >
+                          {level === 'gentle' ? t.sparringGentle : t.sparringStrict}
                         </button>
                       ))}
                     </div>
-                    <span className="sanctum-select-hint">{t.sparringInterventionHint}</span>
-                  </div>
-                )}
-
-                <div className="sanctum-seg-block">
-                  <span className="sanctum-toggle-name">{t.sparringStrictnessLabel}</span>
-                  <div className="sanctum-seg-group" role="group" aria-label={t.sparringStrictnessLabel}>
-                    {(['gentle', 'strict'] as SparringStrictness[]).map((level) => (
-                      <button
-                        key={level}
-                        type="button"
-                        className={`sanctum-seg-btn ${
-                          (config.sparring?.strictness || 'gentle') === level ? 'active' : ''
-                        }`}
-                        onClick={() => onSelectSparringStrictness(level)}
-                      >
-                        {level === 'gentle' ? t.sparringGentle : t.sparringStrict}
-                      </button>
-                    ))}
                   </div>
                 </div>
-
-                {onToggleSparringThreatRadar && (
-                  <>
-                    <div className="sanctum-toggle-row">
-                      <span className="sanctum-toggle-name">{t.sparringThreatRadarLabel}</span>
-                      <button
-                        type="button"
-                        id="btn-drawer-sparring-threat-radar"
-                        className={`sanctum-switch ${config.sparring?.threatRadar !== false ? 'on' : ''}`}
-                        onClick={() => onToggleSparringThreatRadar(config.sparring?.threatRadar === false)}
-                        aria-pressed={config.sparring?.threatRadar !== false}
-                      >
-                        {config.sparring?.threatRadar !== false ? t.stateOn : t.stateOff}
-                      </button>
-                    </div>
-                    <span className="sanctum-select-hint">{t.sparringThreatRadarHint}</span>
-                  </>
-                )}
-              </>
-            )}
+              );
+            })()}
 
             <button
               type="button"

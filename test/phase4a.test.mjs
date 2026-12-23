@@ -9,9 +9,13 @@ import {
   isOpeningCourseDue,
 } from '../shared/openingCourses.ts';
 import {
+  SPARRING_THINK_GRACE_MS,
   cpToWinPct,
   isOpeningBookExempt,
   evaluateSparringMove,
+  normalizeSparringThreatTiming,
+  shouldInterruptAfterMove,
+  resolveSparringHintVisibility,
 } from '../shared/sparringCoach.ts';
 import { OPENING_LINES } from '../src/ai/trainingData.ts';
 
@@ -245,4 +249,87 @@ describe('Phase 4A: Live Guided Sparring Coach', () => {
     });
     assert.equal(quietWon.triggered, false);
   });
+
+  it('governs threat hint timing without preemptive banners in on_demand or during the 6s grace window', () => {
+    // Legacy radar migration & defaults
+    assert.equal(normalizeSparringThreatTiming(null, false, 'active'), 'off');
+    assert.equal(normalizeSparringThreatTiming(null, true, 'quiet'), 'on_demand');
+    assert.equal(normalizeSparringThreatTiming(null, true, 'blunder_only'), 'on_demand');
+    assert.equal(normalizeSparringThreatTiming(null, true, 'active'), 'after_think');
+    assert.equal(normalizeSparringThreatTiming('immediate', true, 'quiet'), 'immediate');
+
+    // On Demand: never auto-shows threat banner, even with threat present, while allowing manual Ask Coach pull
+    const onDemand = resolveSparringHintVisibility({
+      enabled: true,
+      threatTiming: 'on_demand',
+      showLiveDots: true,
+      hasThreat: true,
+      thinkElapsedMs: 30_000,
+    });
+    assert.equal(onDemand.showAutoThreatBanner, false);
+    assert.equal(onDemand.isAfterThinkReady, false);
+    assert.equal(onDemand.canRevealThreatOnPull, true);
+    assert.equal(onDemand.showLiveDotSeverity, true);
+
+    // After 6s Think: silent before grace period completes, surfaces cleanly after 6s
+    const beforeGrace = resolveSparringHintVisibility({
+      enabled: true,
+      threatTiming: 'after_think',
+      showLiveDots: false,
+      hasThreat: true,
+      thinkElapsedMs: SPARRING_THINK_GRACE_MS - 500,
+    });
+    assert.equal(beforeGrace.showAutoThreatBanner, false);
+    assert.equal(beforeGrace.isAfterThinkReady, false);
+    assert.equal(beforeGrace.canRevealThreatOnPull, true);
+    assert.equal(beforeGrace.showLiveDotSeverity, false);
+
+    const afterGrace = resolveSparringHintVisibility({
+      enabled: true,
+      threatTiming: 'after_think',
+      showLiveDots: false,
+      hasThreat: true,
+      thinkElapsedMs: SPARRING_THINK_GRACE_MS,
+    });
+    assert.equal(afterGrace.showAutoThreatBanner, true);
+    assert.equal(afterGrace.isAfterThinkReady, true);
+
+    // Off: never shows auto-banner and never pulls threat info
+    const offVis = resolveSparringHintVisibility({
+      enabled: true,
+      threatTiming: 'off',
+      showLiveDots: true,
+      hasThreat: true,
+      thinkElapsedMs: 30_000,
+    });
+    assert.equal(offVis.showAutoThreatBanner, false);
+    assert.equal(offVis.canRevealThreatOnPull, false);
+
+    // Immediate: shows right away unless suppressed by review/retrying/checking
+    const immediateLive = resolveSparringHintVisibility({
+      enabled: true,
+      threatTiming: 'immediate',
+      showLiveDots: true,
+      hasThreat: true,
+      thinkElapsedMs: 0,
+    });
+    assert.equal(immediateLive.showAutoThreatBanner, true);
+
+    const immediateInReview = resolveSparringHintVisibility({
+      enabled: true,
+      threatTiming: 'immediate',
+      showLiveDots: true,
+      hasThreat: true,
+      thinkElapsedMs: 0,
+      inReview: true,
+    });
+    assert.equal(immediateInReview.showAutoThreatBanner, false);
+
+    // Post-move interruption tiers
+    assert.equal(shouldInterruptAfterMove('quiet', { triggered: true, severity: 'blunder' }), false);
+    assert.equal(shouldInterruptAfterMove('blunder_only', { triggered: true, severity: 'mistake' }), false);
+    assert.equal(shouldInterruptAfterMove('blunder_only', { triggered: true, severity: 'blunder' }), true);
+    assert.equal(shouldInterruptAfterMove('active', { triggered: true, severity: 'mistake' }), true);
+  });
 });
+

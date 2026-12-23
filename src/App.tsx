@@ -21,6 +21,7 @@ import {
 } from '../shared/dailyTraining';
 import {
   computeDailyStreak,
+  getAllSolvedTaskIds,
   getRecentSolvedTaskIds,
   loadDailyTrainingState,
   markDailyTaskCompleted,
@@ -28,7 +29,11 @@ import {
   type DailyTrainingStorageState,
 } from './data/dailyTrainingStore';
 import type { VisionDrillCategory } from '../shared/otbVisionDrill';
-import type { SparringInterventionMode, SparringStrictness } from '../shared/sparringCoach';
+import type {
+  SparringInterventionMode,
+  SparringStrictness,
+  SparringThreatTiming,
+} from '../shared/sparringCoach';
 import {
   type TrainingScheduleDay,
   clearChessComSessionCache,
@@ -146,6 +151,8 @@ interface WizardChessApi {
   setSparringStrictness?: (level: SparringStrictness) => SparringStrictness;
   setSparringIntervention?: (mode: SparringInterventionMode) => SparringInterventionMode;
   setSparringThreatRadar?: (enabled: boolean) => boolean;
+  setSparringThreatTiming?: (timing: SparringThreatTiming) => SparringThreatTiming;
+  setSparringShowLiveDots?: (enabled: boolean) => boolean;
   sparringRetryMove?: () => boolean;
   sparringRevealBest?: () => boolean;
   sparringAcceptBest?: () => boolean;
@@ -977,6 +984,10 @@ export default function App() {
   ]);
 
   const dailyCompletedIds = dailyStoreState.byDate[todayDateKey]?.completedIds || [];
+  const dailyAllSolvedIds = useMemo(
+    () => getAllSolvedTaskIds(dailyStoreState),
+    [dailyStoreState]
+  );
   const dailyCompletedCount = useMemo(() => {
     const set = new Set(dailyCompletedIds);
     return dailyPack.tasks.filter((task) => set.has(task.id)).length;
@@ -2204,6 +2215,8 @@ export default function App() {
         onToggleSparringMode={(enabled) => getEngineApi()?.setSparringMode?.(enabled)}
         onSelectSparringStrictness={(level) => getEngineApi()?.setSparringStrictness?.(level)}
         onSelectSparringIntervention={(mode) => getEngineApi()?.setSparringIntervention?.(mode)}
+        onSelectSparringThreatTiming={(timing) => getEngineApi()?.setSparringThreatTiming?.(timing)}
+        onToggleSparringShowLiveDots={(enabled) => getEngineApi()?.setSparringShowLiveDots?.(enabled)}
         onToggleSparringThreatRadar={(enabled) => getEngineApi()?.setSparringThreatRadar?.(enabled)}
         onOpenOpeningTrainer={() => {
           setDrawerOpen(false);
@@ -2307,6 +2320,7 @@ export default function App() {
         locale={locale}
         pack={dailyPack}
         completedIds={dailyCompletedIds}
+        allSolvedIds={dailyAllSolvedIds}
         streakDays={dailyStreakStats.streakDays}
         onClose={() => setDailyModalOpen(false)}
         onChangeTargetCount={handleDailyTargetCountChange}
@@ -2414,6 +2428,10 @@ export default function App() {
           onExitReview={() => getEngineApi()?.sparringExitReview?.()}
           onRetryFromReview={() => getEngineApi()?.sparringRetryFromReview?.()}
           onRevealLiveHint={() => getEngineApi()?.sparringRevealLiveHint?.()}
+          onSelectIntervention={(mode) => getEngineApi()?.setSparringIntervention?.(mode)}
+          onSelectThreatTiming={(timing) => getEngineApi()?.setSparringThreatTiming?.(timing)}
+          onToggleShowLiveDots={(enabled) => getEngineApi()?.setSparringShowLiveDots?.(enabled)}
+          onSelectStrictness={(level) => getEngineApi()?.setSparringStrictness?.(level)}
           onSaveToMistakeVault={handleSaveSparringMistake}
           onRevealOpeningHint={() => getEngineApi()?.revealOpeningHint?.()}
           onToggleOpeningBlind={() => getEngineApi()?.toggleOpeningBlindMode?.()}

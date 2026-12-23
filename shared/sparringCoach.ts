@@ -16,7 +16,11 @@ import {
 
 export type SparringStrictness = 'gentle' | 'strict';
 export type SparringInterventionMode = 'quiet' | 'blunder_only' | 'active';
+export type SparringThreatTiming = 'off' | 'on_demand' | 'after_think' | 'immediate';
 export type SparringSeverity = 'none' | 'inaccuracy' | 'mistake' | 'blunder';
+
+/** Independent thinking window (ms) before 'after_think' threat cues appear. */
+export const SPARRING_THINK_GRACE_MS = 6000;
 export type SparringConceptTag =
   | 'missed_mate'
   | 'hanging'
@@ -363,3 +367,81 @@ export function evaluateSparringMove(params: {
     };
   }
 }
+
+export function getDefaultThreatTimingForIntervention(
+  mode: SparringInterventionMode,
+): SparringThreatTiming {
+  if (mode === 'active') return 'after_think';
+  return 'on_demand';
+}
+
+export function normalizeSparringThreatTiming(
+  raw: string | null | undefined,
+  legacyRadarEnabled?: boolean,
+  intervention: SparringInterventionMode = 'quiet',
+): SparringThreatTiming {
+  if (raw === 'off' || raw === 'on_demand' || raw === 'after_think' || raw === 'immediate') {
+    return raw;
+  }
+  if (legacyRadarEnabled === false) return 'off';
+  return getDefaultThreatTimingForIntervention(intervention);
+}
+
+export function shouldInterruptAfterMove(
+  intervention: SparringInterventionMode,
+  decision: Pick<SparringDecision, 'triggered' | 'severity'> | null | undefined,
+): boolean {
+  if (!decision?.triggered) return false;
+  if (intervention === 'active') return true;
+  if (intervention === 'blunder_only') return decision.severity === 'blunder';
+  return false;
+}
+
+export interface SparringHintVisibilityInput {
+  enabled: boolean;
+  threatTiming: SparringThreatTiming;
+  showLiveDots: boolean;
+  hasThreat: boolean;
+  thinkElapsedMs: number;
+  retrying?: boolean;
+  checking?: boolean;
+  inReview?: boolean;
+}
+
+export interface SparringHintVisibility {
+  /** Whether the non-blocking threat banner should automatically surface now. */
+  showAutoThreatBanner: boolean;
+  /** Whether a subtle post-grace cue is active (never shown in 'off' or 'on_demand'). */
+  isAfterThinkReady: boolean;
+  /** Whether Ask Coach may reveal threat info when the user explicitly clicks it. */
+  canRevealThreatOnPull: boolean;
+  /** Whether move dots on the stepper should color-code inaccuracies/mistakes/blunders during live play. */
+  showLiveDotSeverity: boolean;
+}
+
+export function resolveSparringHintVisibility(
+  input: SparringHintVisibilityInput,
+): SparringHintVisibility {
+  const activePlay =
+    input.enabled && !input.retrying && !input.checking && !input.inReview;
+  const threatReady = activePlay && input.hasThreat;
+  const graceMet = input.thinkElapsedMs >= SPARRING_THINK_GRACE_MS;
+
+  const isAfterThinkReady =
+    threatReady && input.threatTiming === 'after_think' && graceMet;
+
+  const showAutoThreatBanner =
+    threatReady &&
+    (input.threatTiming === 'immediate' || isAfterThinkReady);
+
+  const canRevealThreatOnPull =
+    activePlay && input.hasThreat && input.threatTiming !== 'off';
+
+  return {
+    showAutoThreatBanner,
+    isAfterThinkReady,
+    canRevealThreatOnPull,
+    showLiveDotSeverity: Boolean(input.showLiveDots),
+  };
+}
+

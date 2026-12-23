@@ -126,6 +126,16 @@ export function getRecentSolvedTaskIds(
   return Array.from(ids);
 }
 
+export function getAllSolvedTaskIds(state: DailyTrainingStorageState): string[] {
+  const ids = new Set<string>();
+  for (const v of Object.values(state.byDate)) {
+    for (const id of v.completedIds) {
+      ids.add(id);
+    }
+  }
+  return Array.from(ids);
+}
+
 export function computeDailyStreak(
   state: DailyTrainingStorageState,
   todayKey: string = getLocalDateKey()

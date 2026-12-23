@@ -52,6 +52,7 @@ export type DailyTaskKind = 'mistake' | 'puzzle' | 'endgame';
 export interface DailyTrainingTask {
   id: string;
   kind: DailyTaskKind;
+  motif?: TacticalMotif;
   rating: number;
   phase: MistakePhase;
   fen: string;
@@ -457,6 +458,208 @@ export const DAILY_PUZZLE_BANK: CuratedPuzzle[] = [
     hintEn: 'Capture the black queen while promoting with check.',
     explanationZh: 'fxg8=Q+ 吃掉黑后并升后带将，瞬间逆转锁定胜局。',
     explanationEn: 'fxg8=Q+ captures the queen and promotes with check to win on the spot.',
+  },
+
+  // ======================== Dedicated Tactical Motif Drills (Fork, Pin, Discovery) ========================
+  // --- Forks ---
+  {
+    id: 'pz_fork_queen_kn',
+    rating: 940,
+    motif: 'fork',
+    phase: 'middlegame',
+    fen: '6k1/6pp/8/n7/8/1Q6/5PPP/6K1 w - - 0 1',
+    playerSide: 'w',
+    solutionUci: ['b3d5', 'g8f8', 'd5a5'],
+    titleZh: '皇后斜线将军捉双白吃马',
+    titleEn: 'Queen Fork Wins the Loose Knight',
+    hintZh: '寻找既能沿斜线照将黑王、又能横向瞄准 a5 孤马的皇后落点。',
+    hintEn: 'Find the square where your queen checks the king on g8 and attacks the knight on a5.',
+    explanationZh: '1.Qd5+ 同时照将 g8 黑王并瞄准无根的 a5 黑马，2.Qxa5 轻松白吃一子。',
+    explanationEn: '1.Qd5+ checks the king while attacking the undefended a5 knight, winning a full piece.',
+  },
+  {
+    id: 'pz_fork_pawn_nb',
+    rating: 1080,
+    motif: 'fork',
+    phase: 'middlegame',
+    fen: '4k3/ppp2ppp/8/2b1n3/8/2PP1N2/PP3PPP/4K3 w - - 0 1',
+    playerSide: 'w',
+    solutionUci: ['d3d4', 'c5d6', 'd4e5'],
+    titleZh: '中心小兵一箭双雕捉马象',
+    titleEn: 'Classic Center Pawn Fork',
+    hintZh: '小兵是最致命的捉双武器——挺进中心格同时顶住黑方的象和马！',
+    hintEn: 'Advance a central pawn to attack both Black’s bishop and knight at once.',
+    explanationZh: '1.d4! 在 c3 兵与 f3 马掩护下同时攻击 c5 象与 e5 马，黑方顾此失彼必丢轻子。',
+    explanationEn: '1.d4! is well protected and forks both the c5 bishop and e5 knight, winning a piece.',
+  },
+  {
+    id: 'pz_fork_black_knight_royal',
+    rating: 1460,
+    motif: 'fork',
+    phase: 'endgame',
+    fen: '6k1/5ppp/8/3n4/8/8/2Q3KP/8 b - - 0 1',
+    playerSide: 'b',
+    solutionUci: ['d5e3', 'g2f3', 'e3c2'],
+    titleZh: '执黑骑士反击捉王后双',
+    titleEn: 'Black Royal Knight Fork',
+    hintZh: '白王在 g2、白后在 c2——寻找黑马一步同时够到王和后的黄金落点！',
+    hintEn: 'White’s king on g2 and queen on c2 share a knight-forking square.',
+    explanationZh: '1...Ne3+! 精准捉双白王与白后，迫使白王躲开后 2...Nxc2 净吃白后翻盘。',
+    explanationEn: '1...Ne3+! forks the king and queen, winning White’s queen cleanly.',
+  },
+
+  // --- Pins ---
+  {
+    id: 'pz_pin_rook_queen_king',
+    rating: 760,
+    motif: 'pin',
+    phase: 'endgame',
+    fen: '4k3/4q3/8/8/8/8/8/R4K2 w - - 0 1',
+    playerSide: 'w',
+    solutionUci: ['a1e1', 'e7e1', 'f1e1'],
+    titleZh: '直线绝对牵制锁死黑后',
+    titleEn: 'Absolute File Pin Wins the Queen',
+    hintZh: '黑王和黑后排在 e 线上——用车占领 e1，白王正好保护着它！',
+    hintEn: 'Black’s king and queen line up on the e-file—pin them with your rook.',
+    explanationZh: '1.Re1! 借助 f1 白王保护将黑后绝对牵制在 e 线，黑后无处可逃只得换车。',
+    explanationEn: '1.Re1! pins the black queen directly to the king, forcing Qxe1+ Kxe1.',
+  },
+  {
+    id: 'pz_pin_bishop_rook_king',
+    rating: 980,
+    motif: 'pin',
+    phase: 'endgame',
+    fen: '6k1/8/4r3/8/8/3B4/5PPP/6K1 w - - 0 1',
+    playerSide: 'w',
+    solutionUci: ['d3c4', 'g8f7', 'c4e6'],
+    titleZh: '长斜线牵制白吃黑车',
+    titleEn: 'Diagonal Bishop Pin on Rook',
+    hintZh: '观察 e6 黑车与 g8 黑王所在的斜线，把白象调到这条线上！',
+    hintEn: 'Line your bishop up on the a2–g8 diagonal to pin the rook to the king.',
+    explanationZh: '1.Bc4! 将 e6 黑车死死钉在黑王身前，黑车动弹不得，2.Bxe6+ 净赢一整车。',
+    explanationEn: '1.Bc4! pins the undefended e6 rook to the g8 king, winning the rook cleanly.',
+  },
+  {
+    id: 'pz_pin_pile_up_knight',
+    rating: 1150,
+    motif: 'pin',
+    phase: 'middlegame',
+    fen: '4k3/pp4pp/4n3/8/3P4/8/5PPP/4R1K1 w - - 0 1',
+    playerSide: 'w',
+    solutionUci: ['d4d5', 'e8d7', 'd5e6'],
+    titleZh: '趁势加压吃掉被牵制之马',
+    titleEn: 'Pile Up on the Pinned Knight',
+    hintZh: 'e6 黑马已经被 e1 白车绝对牵制——用最小价值的小兵冲上去打击它！',
+    hintEn: 'The e6 knight is already pinned to its king—attack it with a pawn.',
+    explanationZh: '“牵制之后再加压”：1.d5! 用小兵攻击动弹不得的 e6 马，2.dxe6+ 稳收一马。',
+    explanationEn: 'Put pressure on the pinned piece: 1.d5! attacks the immobilized knight and wins it.',
+  },
+  {
+    id: 'pz_pin_black_bishop_queen',
+    rating: 1340,
+    motif: 'pin',
+    phase: 'middlegame',
+    fen: 'r1b3k1/5ppp/8/8/8/3Q4/5PPP/5K2 b - - 0 1',
+    playerSide: 'b',
+    solutionUci: ['c8a6', 'd3a6', 'a8a6'],
+    titleZh: '执黑象车配合斜线钉死白后',
+    titleEn: 'Black Bishop Pin Wins the Queen',
+    hintZh: '白后在 d3、白王在 f1 同处一条斜线——把黑象送到有车保护的 a6 格！',
+    hintEn: 'White’s queen and king sit on the a6–f1 diagonal; your a8 rook backs up a6.',
+    explanationZh: '1...Ba6! 在 a8 车掩护下把白后绝对牵制在王前，白方只得 2.Qxa6 Rxa6 丢后。',
+    explanationEn: '1...Ba6! supported by the a8 rook pins the queen to the king, winning the queen.',
+  },
+  {
+    id: 'pz_pin_protected_queen_pin',
+    rating: 1640,
+    motif: 'pin',
+    phase: 'middlegame',
+    fen: '4kr2/pp3ppp/2q5/8/P1B5/8/1P3PPP/3R2K1 w - - 0 1',
+    playerSide: 'w',
+    solutionUci: ['c4b5', 'c6b5', 'a4b5'],
+    titleZh: '兵护白象精准钉死黑后',
+    titleEn: 'Protected Diagonal Pin on the Queen',
+    hintZh: '黑王尚未易位留在 e8，c6 黑后暴露在斜线上——用 a4 兵保护白象钉死它！',
+    hintEn: 'Black’s uncastled king on e8 exposes the c6 queen—pin it using your a4 pawn as support.',
+    explanationZh: '1.Bb5! 在 a4 兵保护下将 c6 黑后绝对牵制在 e8 王前，2.axb5 净得皇后。',
+    explanationEn: '1.Bb5! defended by the a4 pawn pins the queen to the uncastled king, winning the queen.',
+  },
+
+  // --- Discovered Attacks & Discovered Checks ---
+  {
+    id: 'pz_discovery_knight_double_check',
+    rating: 880,
+    motif: 'discovery',
+    phase: 'middlegame',
+    fen: '4k3/8/8/3q4/4N3/8/4R3/6K1 w - - 0 1',
+    playerSide: 'w',
+    solutionUci: ['e4f6', 'e8f8', 'f6d5'],
+    titleZh: '骑士闪击双将顺手吃后',
+    titleEn: 'Discovered Double-Check Wins the Queen',
+    hintZh: '白马一跃腾开 e 线，让 e2 白车与白马形成“双将”，同时瞄准 d5 黑后！',
+    hintEn: 'Leap the knight to unleash a discovered double check while attacking the d5 queen.',
+    explanationZh: '1.Nf6++! 马车双将让黑后无法吃马，黑王被迫避让后 2.Nxd5 轻松吃后。',
+    explanationEn: '1.Nf6++! is a double check so the queen cannot capture the knight; 2.Nxd5 wins the queen.',
+  },
+  {
+    id: 'pz_discovery_bishop_takes_rook',
+    rating: 1040,
+    motif: 'discovery',
+    phase: 'middlegame',
+    fen: 'r3k3/5ppp/8/8/4B3/8/5PPP/4R1K1 w - - 0 1',
+    playerSide: 'w',
+    solutionUci: ['e4a8'],
+    titleZh: '白象顺手牵羊带闪将吃车',
+    titleEn: 'Discovered Check Captures the Rook',
+    hintZh: '移开 e4 白象就会露出背后 e1 白车的将军——趁机把白象送到收益最大的格子！',
+    hintEn: 'Moving your e4 bishop reveals check from the e1 rook—grab the undefended rook on a8.',
+    explanationZh: '1.Bxa8+! 利用闪击将军赢得先手，白白吃掉底角黑车且黑方无暇反击。',
+    explanationEn: '1.Bxa8+! wins the a8 rook with discovered check from the e1 rook.',
+  },
+  {
+    id: 'pz_discovery_windmill_queen',
+    rating: 1260,
+    motif: 'discovery',
+    phase: 'middlegame',
+    fen: 'r6k/2q3Rp/5B2/8/8/8/5PPP/6K1 w - - 0 1',
+    playerSide: 'w',
+    solutionUci: ['g7c7'],
+    titleZh: '象车连携闪击斩杀黑后',
+    titleEn: 'Battery Discovered Check Wins the Queen',
+    hintZh: 'g7 白车挡住了 f6 白象对 h8 黑王的斜线将军——把白车横扫出去！',
+    hintEn: 'Your g7 rook masks the f6 bishop’s check on h8—swing the rook across to grab the queen.',
+    explanationZh: '1.Rxc7+! 借助 f6 白象的闪击将军，白车直接横向吃掉 c7 黑后锁定胜局。',
+    explanationEn: '1.Rxc7+! captures the queen while uncovering check from the f6 bishop.',
+  },
+  {
+    id: 'pz_discovery_black_bishop_queen',
+    rating: 1420,
+    motif: 'discovery',
+    phase: 'middlegame',
+    fen: '4r1k1/5ppp/8/4b3/8/8/1Q3PPP/4K3 b - - 0 1',
+    playerSide: 'b',
+    solutionUci: ['e5b2'],
+    titleZh: '执黑象车配合闪将吃白后',
+    titleEn: 'Black Discovered Check Captures the Queen',
+    hintZh: '移开 e5 黑象即可暴露 e8 黑车对 e1 白王的将军，斜线上正摆着白后！',
+    hintEn: 'Moving the e5 bishop unleashes check from the e8 rook—strike the b2 queen.',
+    explanationZh: '1...Bxb2+! 借 e8 车闪将之势直接吞掉白后，白方被迫应将无法回吃。',
+    explanationEn: '1...Bxb2+! captures the white queen with discovered check from the e8 rook.',
+  },
+  {
+    id: 'pz_discovery_bishop_f7_wins_queen',
+    rating: 1660,
+    motif: 'discovery',
+    phase: 'middlegame',
+    fen: '3q2k1/5ppp/8/3B4/8/8/5PPP/3R2K1 w - - 0 1',
+    playerSide: 'w',
+    solutionUci: ['d5f7', 'g8f7', 'd1d8'],
+    titleZh: '弃象闪击露车直取黑后',
+    titleEn: 'Discovered Attack Unmasks the d-File',
+    hintZh: 'd1 白车正隔着 d5 白象瞄准 d8 黑后——用白象带将劈开 f7，赢得关键一先！',
+    hintEn: 'Your d1 rook eyes the d8 queen through the d5 bishop—move the bishop with check!',
+    explanationZh: '1.Bxf7+! 弃象照将逼迫黑王应将，同时彻底暴露 d 线白车，2.Rxd8 净赢皇后。',
+    explanationEn: '1.Bxf7+! moves the bishop with check, unmasking the d1 rook to capture the d8 queen.',
   },
 ];
 
@@ -926,6 +1129,7 @@ export function buildDailyTrainingPack(params: {
     tasks.push({
       id: taskId,
       kind: 'puzzle',
+      motif: pz.motif,
       rating: pz.rating,
       phase: pz.phase,
       fen: pz.fen,
@@ -979,3 +1183,155 @@ export function buildDailyTrainingPack(params: {
     tasks,
   };
 }
+
+export type TrainerThemeFilter =
+  | 'daily'
+  | 'fork'
+  | 'pin'
+  | 'discovery'
+  | 'mate'
+  | 'sacrifice'
+  | 'endgame';
+
+export interface TrainerThemeOption {
+  id: TrainerThemeFilter;
+  labelZh: string;
+  labelEn: string;
+  descZh: string;
+  descEn: string;
+}
+
+export const TRAINER_THEME_OPTIONS: readonly TrainerThemeOption[] = [
+  {
+    id: 'daily',
+    labelZh: '今日推荐',
+    labelEn: 'Daily Pack',
+    descZh: '按你的实战记录与水平每日定制的综合题组',
+    descEn: 'Personalized daily mix calibrated to your rating and games',
+  },
+  {
+    id: 'fork',
+    labelZh: '捉双',
+    labelEn: 'Fork',
+    descZh: '捉双专训：一步同时打击两个目标，迫使对手顾此失彼',
+    descEn: 'Fork drills: attack two targets at once to win material cleanly',
+  },
+  {
+    id: 'pin',
+    labelZh: '牵制',
+    labelEn: 'Pin',
+    descZh: '牵制专训：沿直线或斜线钉死敌子，再施压或直接得子',
+    descEn: 'Pin drills: immobilize pieces against the king and pile up pressure',
+  },
+  {
+    id: 'discovery',
+    labelZh: '闪击',
+    labelEn: 'Discovered Attack',
+    descZh: '闪击专训：移开掩护子暴露背后火力，借先手赢得大子',
+    descEn: 'Discovered attack drills: unmask a hidden battery to win material with tempo',
+  },
+  {
+    id: 'mate',
+    labelZh: '杀王与底线',
+    labelEn: 'Checkmate',
+    descZh: '杀王专训：识别底线弱点与经典绝杀棋型',
+    descEn: 'Checkmate drills: back-rank raids and classic mating patterns',
+  },
+  {
+    id: 'sacrifice',
+    labelZh: '弃子与穿刺',
+    labelEn: 'Sacrifice & Combo',
+    descZh: '组合专训：弃子引离、穿刺串杀与通路兵升变',
+    descEn: 'Tactical combos: deflection sacrifices, skewers, and promotion strikes',
+  },
+  {
+    id: 'endgame',
+    labelZh: '残局专训',
+    labelEn: 'Endgames',
+    descZh: '残局专训：13 套分级残局，可直接进入 3D 棋盘与 AI 实战演练',
+    descEn: 'Endgame studies: 13 graded positions playable directly against AI in 3D',
+  },
+] as const;
+
+function matchesPuzzleTheme(
+  motif: TacticalMotif,
+  theme: Exclude<TrainerThemeFilter, 'daily' | 'endgame'>,
+): boolean {
+  if (theme === 'fork') return motif === 'fork';
+  if (theme === 'pin') return motif === 'pin';
+  if (theme === 'discovery') return motif === 'discovery';
+  if (theme === 'mate') return motif === 'mate' || motif === 'back_rank';
+  return motif === 'sacrifice' || motif === 'skewer' || motif === 'promotion' || motif === 'defense';
+}
+
+export function getTrainerThemeCounts(): Record<Exclude<TrainerThemeFilter, 'daily'>, number> {
+  return {
+    fork: DAILY_PUZZLE_BANK.filter((p) => matchesPuzzleTheme(p.motif, 'fork')).length,
+    pin: DAILY_PUZZLE_BANK.filter((p) => matchesPuzzleTheme(p.motif, 'pin')).length,
+    discovery: DAILY_PUZZLE_BANK.filter((p) => matchesPuzzleTheme(p.motif, 'discovery')).length,
+    mate: DAILY_PUZZLE_BANK.filter((p) => matchesPuzzleTheme(p.motif, 'mate')).length,
+    sacrifice: DAILY_PUZZLE_BANK.filter((p) => matchesPuzzleTheme(p.motif, 'sacrifice')).length,
+    endgame: DAILY_ENDGAME_BANK.length,
+  };
+}
+
+export function buildThemePracticeTasks(
+  theme: Exclude<TrainerThemeFilter, 'daily'>,
+  effectiveElo: number = 1200,
+): DailyTrainingTask[] {
+  if (theme === 'endgame') {
+    return [...DAILY_ENDGAME_BANK]
+      .sort((a, b) => a.rating - b.rating)
+      .map((eg) => ({
+        id: `endgame:${eg.id}`,
+        kind: 'endgame' as const,
+        rating: eg.rating,
+        phase: 'endgame' as const,
+        fen: eg.fen,
+        playerSide: eg.playerSide,
+        titleZh: eg.titleZh,
+        titleEn: eg.titleEn,
+        badgeZh: eg.goal === 'draw' ? '残局守和' : '残局实战',
+        badgeEn: eg.goal === 'draw' ? 'Endgame Save' : 'Endgame Drill',
+        reasonZh: `分级残局专训（建议水平 ELO ${eg.rating}）`,
+        reasonEn: `Graded endgame study (recommended ELO ${eg.rating})`,
+        hintZh: eg.hintZh,
+        hintEn: eg.hintEn,
+        explanationZh: eg.explanationZh,
+        explanationEn: eg.explanationEn,
+        endgameGoal: eg.goal,
+        drillId: eg.drillId,
+      }));
+  }
+
+  return DAILY_PUZZLE_BANK.filter((pz) => matchesPuzzleTheme(pz.motif, theme))
+    .sort((a, b) => a.rating - b.rating)
+    .map((pz) => {
+      const delta = pz.rating - effectiveElo;
+      const levelNoteZh =
+        delta <= -200 ? '基础巩固' : delta >= 250 ? '进阶挑战' : '贴合当前水平';
+      const levelNoteEn =
+        delta <= -200 ? 'Warm-up' : delta >= 250 ? 'Challenge' : 'At your tier';
+      return {
+        id: `puzzle:${pz.id}`,
+        kind: 'puzzle' as const,
+        motif: pz.motif,
+        rating: pz.rating,
+        phase: pz.phase,
+        fen: pz.fen,
+        playerSide: pz.playerSide,
+        titleZh: pz.titleZh,
+        titleEn: pz.titleEn,
+        badgeZh: motifLabelZh(pz.motif),
+        badgeEn: motifLabelEn(pz.motif),
+        reasonZh: `${motifLabelZh(pz.motif)}专训 · ${levelNoteZh}（题标 ${pz.rating}）`,
+        reasonEn: `${motifLabelEn(pz.motif)} drill · ${levelNoteEn} (rated ${pz.rating})`,
+        hintZh: pz.hintZh,
+        hintEn: pz.hintEn,
+        explanationZh: pz.explanationZh,
+        explanationEn: pz.explanationEn,
+        solutionUci: pz.solutionUci,
+      };
+    });
+}
+
