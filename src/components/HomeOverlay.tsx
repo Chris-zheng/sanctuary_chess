@@ -8,10 +8,11 @@ import {
 } from '../ai/trainingData';
 import { PIECE_THEMES } from '../themes/pieceThemes';
 import { PIECE_SETS, type PieceSetId } from '../themes/pieceSets';
-import { type StreakStats, TIME_CONTROLS, TROPHY_BADGES } from '../data/matchRecords';
+import { type StreakStats, TIME_CONTROLS } from '../data/matchRecords';
 import type { CloudAccountState } from '../data/cloudAccount';
 import type { EngineConfigState } from './SanctumDrawer';
 import { EloControl } from './EloControl';
+import { TrainingHubContent } from './TrainingHubModal';
 import {
   type Locale,
   THEME_EN,
@@ -49,6 +50,7 @@ interface HomeOverlayProps {
   onOpenChessComCoach: () => void;
   onOpenOpeningTrainer: () => void;
   onOpenMasterTheater: () => void;
+  onStartVisionDrill: () => void;
   onEnterTrophyWall: () => void;
   dailyPack: DailyTrainingPack;
   dailyCompletedCount: number;
@@ -74,6 +76,7 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
   onOpenChessComCoach,
   onOpenOpeningTrainer,
   onOpenMasterTheater,
+  onStartVisionDrill,
   onEnterTrophyWall,
   dailyPack,
   dailyCompletedCount,
@@ -82,6 +85,7 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
 }) => {
   const isEn = locale === 'en';
   const t = UI_TEXT[locale];
+  const [activeTab, setActiveTab] = useState<'play' | 'train'>('play');
   const [side, setSide] = useState<'w' | 'b'>(config.playerColor === 'b' ? 'b' : 'w');
   const [sparringEnabled, setSparringEnabled] = useState<boolean>(Boolean(config.sparring?.enabled));
   const [elo, setElo] = useState<number>(() => normalizeElo(config.aiElo));
@@ -95,32 +99,12 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
     config.activePieceSetId || 'classic_staunton'
   );
   const [themeId, setThemeId] = useState<string>(config.activeThemeId || 'classic_marble');
-  const [moreMenuOpen, setMoreMenuOpen] = useState<boolean>(false);
-  const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const synced = normalizeElo(config.aiElo);
     latestEloRef.current = synced;
     setElo(synced);
   }, [config.aiElo]);
-
-  useEffect(() => {
-    if (!moreMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (moreMenuRef.current && e.target instanceof Node && !moreMenuRef.current.contains(e.target)) {
-        setMoreMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMoreMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [moreMenuOpen]);
 
   const handleEloChange = (nextElo: number) => {
     const snapped = normalizeElo(nextElo);
@@ -129,6 +113,17 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
   };
 
   const unlockedCount = config.unlockedBadgeIds?.length || 0;
+  const dailyTotal = dailyPack.tasks.length;
+  const dailyDone = dailyTotal > 0 && dailyCompletedCount >= dailyTotal;
+
+  const trainTabSummary =
+    dueMistakeCount > 0
+      ? isEn
+        ? `${dailyCompletedCount}/${dailyTotal} · ${dueMistakeCount} due`
+        : `${dailyCompletedCount}/${dailyTotal} · ${dueMistakeCount} 错题`
+      : dailyDone
+        ? `✓ ${dailyCompletedCount}/${dailyTotal}`
+        : `${dailyCompletedCount}/${dailyTotal}`;
 
   return (
     <div className="home-overlay" role="dialog" aria-label={t.homeTitle}>
@@ -168,6 +163,7 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
               </div>
             </div>
           </div>
+
           <div className="home-title-row">
             <h1 className="home-title">{t.homeTitle}</h1>
             {(streakStats.currentCount > 0 || streakStats.bestWinStreak > 0) && (
@@ -190,329 +186,266 @@ export const HomeOverlay: React.FC<HomeOverlayProps> = ({
               </div>
             )}
           </div>
+
+          <div className="home-mode-tabs" role="tablist" aria-label={t.homeTitle}>
+            <button
+              type="button"
+              id="btn-home-tab-play"
+              role="tab"
+              aria-selected={activeTab === 'play'}
+              className={`home-mode-tab ${activeTab === 'play' ? 'active' : ''}`}
+              onClick={() => setActiveTab('play')}
+            >
+              <span>{t.homeTabPlay}</span>
+            </button>
+            <button
+              type="button"
+              id="btn-home-tab-train"
+              role="tab"
+              aria-selected={activeTab === 'train'}
+              className={`home-mode-tab ${activeTab === 'train' ? 'active' : ''}`}
+              onClick={() => setActiveTab('train')}
+            >
+              <span>{t.homeTabTrain}</span>
+              <span className={`home-mode-tab-meta ${dailyDone ? 'is-complete' : ''}`}>
+                {trainTabSummary}
+              </span>
+            </button>
+          </div>
         </header>
 
-        <div className="home-grid">
-          {/* Left column: Side, AI ELO (400-3500+ manual), Compact Dropdowns for Goal & Style */}
-          <div className="home-panel">
-            {/* Side Selection */}
-            <div className="home-block">
-              <div className="home-block-head">
-                <span className="home-label">{t.sideLabel}</span>
-              </div>
-              <div className="home-side-row">
-                <button
-                  type="button"
-                  className={`home-choice-btn ${side === 'w' ? 'active' : ''}`}
-                  onClick={() => setSide('w')}
-                >
-                  <span className="home-piece-glyph" aria-hidden="true">♔</span>
-                  <span>{t.playWhite}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`home-choice-btn ${side === 'b' ? 'active' : ''}`}
-                  onClick={() => setSide('b')}
-                >
-                  <span className="home-piece-glyph" aria-hidden="true">♚</span>
-                  <span>{t.playBlack}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* AI ELO Manual 100-Step Control (400–3500+) */}
-            <div className="home-block">
-              <div className="home-block-head">
-                <span className="home-label">{t.eloLabel}</span>
-                <span className="home-hint">{t.eloStepHint}</span>
-              </div>
-              <EloControl value={elo} locale={locale} onChange={handleEloChange} idPrefix="home-elo" />
-            </div>
-
-            {/* Opening Goal & Training Style Dropdowns (Compact 2-Column Row) */}
-            <div className="home-select-row">
-              <label className="home-select-field">
-                <span className="home-label">{t.goalLabel}</span>
-                <select
-                  className="sanctum-select"
-                  value={trainingGoal}
-                  onChange={(e) => setTrainingGoal(e.target.value as TrainingGoalId)}
-                >
-                  {TRAINING_GOALS.map((g) => {
-                    const gName = isEn ? TRAINING_GOAL_EN[g.id]?.name || g.englishName : g.name;
-                    return (
-                      <option key={g.id} value={g.id}>
-                        {gName}
-                      </option>
-                    );
-                  })}
-                </select>
-              </label>
-
-              <label className="home-select-field">
-                <span className="home-label">{t.styleLabel}</span>
-                <select
-                  className="sanctum-select"
-                  value={mode}
-                  onChange={(e) => setMode(e.target.value as TrainingModeId)}
-                >
-                  {TRAINING_MODES.map((m) => {
-                    const mText = isEn ? TRAINING_MODE_EN[m.id] || m : m;
-                    return (
-                      <option key={m.id} value={m.id}>
-                        {mText.name}
-                      </option>
-                    );
-                  })}
-                </select>
-              </label>
-            </div>
-
-            <label className="home-sparring-check">
-              <input
-                type="checkbox"
-                checked={sparringEnabled}
-                onChange={(e) => setSparringEnabled(e.target.checked)}
-              />
-              <span>{t.sparringHomeToggle}</span>
-            </label>
-          </div>
-
-          {/* Right column: Time Control, Piece Style & Material Theme */}
-          <div className="home-panel">
-            {/* Time Control */}
-            <div className="home-block">
-              <div className="home-block-head">
-                <span className="home-label">{t.timeLabel}</span>
-              </div>
-              <div className="home-tc-grid">
-                {TIME_CONTROLS.map((tc) => {
-                  const tcLabel = isEn ? TIME_CONTROL_EN[tc.id]?.label || tc.label : tc.label;
-                  return (
+        {activeTab === 'play' ? (
+          <>
+            <div className="home-grid">
+              {/* Left column: Side, AI ELO (400-3500+ manual), Compact Dropdowns for Goal & Style */}
+              <div className="home-panel">
+                <div className="home-block">
+                  <div className="home-block-head">
+                    <span className="home-label">{t.sideLabel}</span>
+                  </div>
+                  <div className="home-side-row">
                     <button
-                      key={tc.id}
                       type="button"
-                      className={`home-tc-btn compact ${timeControlId === tc.id ? 'active' : ''}`}
-                      onClick={() => setTimeControlId(tc.id)}
+                      className={`home-choice-btn ${side === 'w' ? 'active' : ''}`}
+                      onClick={() => setSide('w')}
                     >
-                      <span className="home-tc-code">{tcLabel}</span>
+                      <span className="home-piece-glyph" aria-hidden="true">♔</span>
+                      <span>{t.playWhite}</span>
                     </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Piece Style */}
-            <div className="home-block">
-              <div className="home-block-head">
-                <span className="home-label">{t.pieceSetLabel}</span>
-              </div>
-              <div className="piece-set-grid">
-                {PIECE_SETS.map((ps) => (
-                  <button
-                    key={ps.id}
-                    type="button"
-                    className={`piece-set-btn compact ${pieceSetId === ps.id ? 'active' : ''}`}
-                    onClick={() => {
-                      setPieceSetId(ps.id);
-                      onPreviewPieceSet(ps.id);
-                    }}
-                  >
-                    <span className="piece-set-icon" aria-hidden="true">
-                      {ps.id === 'classic_staunton' ? '♔' : '⚔'}
-                    </span>
-                    <span className="piece-set-name">
-                      {isEn ? ps.englishName : ps.name}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Material Theme */}
-            <div className="home-block">
-              <div className="home-block-head">
-                <span className="home-label">{t.themeLabel}</span>
-              </div>
-              <div className="home-theme-grid">
-                {PIECE_THEMES.map((theme) => {
-                  const thText = isEn ? THEME_EN[theme.id] || theme : theme;
-                  return (
                     <button
-                      key={theme.id}
                       type="button"
-                      className={`sanctum-theme-btn compact ${themeId === theme.id ? 'active' : ''}`}
-                      onClick={() => {
-                        setThemeId(theme.id);
-                        onPreviewTheme(theme.id);
-                      }}
+                      className={`home-choice-btn ${side === 'b' ? 'active' : ''}`}
+                      onClick={() => setSide('b')}
                     >
-                      <div className="sanctum-swatches" aria-hidden="true">
-                        <span style={{ backgroundColor: theme.swatchWhite }} />
-                        <span style={{ backgroundColor: theme.swatchBlack }} />
-                        <span style={{ backgroundColor: theme.swatchAccent }} />
-                      </div>
-                      <span className="sanctum-theme-name">{thText.name}</span>
+                      <span className="home-piece-glyph" aria-hidden="true">♚</span>
+                      <span>{t.playBlack}</span>
                     </button>
-                  );
-                })}
+                  </div>
+                </div>
+
+                <div className="home-block">
+                  <div className="home-block-head">
+                    <span className="home-label">{t.eloLabel}</span>
+                    <span className="home-hint">{t.eloStepHint}</span>
+                  </div>
+                  <EloControl value={elo} locale={locale} onChange={handleEloChange} idPrefix="home-elo" />
+                </div>
+
+                <div className="home-select-row">
+                  <label className="home-select-field">
+                    <span className="home-label">{t.goalLabel}</span>
+                    <select
+                      className="sanctum-select"
+                      value={trainingGoal}
+                      onChange={(e) => setTrainingGoal(e.target.value as TrainingGoalId)}
+                    >
+                      {TRAINING_GOALS.map((g) => {
+                        const gName = isEn ? TRAINING_GOAL_EN[g.id]?.name || g.englishName : g.name;
+                        return (
+                          <option key={g.id} value={g.id}>
+                            {gName}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </label>
+
+                  <label className="home-select-field">
+                    <span className="home-label">{t.styleLabel}</span>
+                    <select
+                      className="sanctum-select"
+                      value={mode}
+                      onChange={(e) => setMode(e.target.value as TrainingModeId)}
+                    >
+                      {TRAINING_MODES.map((m) => {
+                        const mText = isEn ? TRAINING_MODE_EN[m.id] || m : m;
+                        return (
+                          <option key={m.id} value={m.id}>
+                            {mText.name}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </label>
+                </div>
+
+                <label className="home-sparring-check">
+                  <input
+                    type="checkbox"
+                    checked={sparringEnabled}
+                    onChange={(e) => setSparringEnabled(e.target.checked)}
+                  />
+                  <span>{t.sparringHomeToggle}</span>
+                </label>
+              </div>
+
+              {/* Right column: Time Control, Piece Style & Material Theme */}
+              <div className="home-panel">
+                <div className="home-block">
+                  <div className="home-block-head">
+                    <span className="home-label">{t.timeLabel}</span>
+                  </div>
+                  <div className="home-tc-grid">
+                    {TIME_CONTROLS.map((tc) => {
+                      const tcLabel = isEn ? TIME_CONTROL_EN[tc.id]?.label || tc.label : tc.label;
+                      return (
+                        <button
+                          key={tc.id}
+                          type="button"
+                          className={`home-tc-btn compact ${timeControlId === tc.id ? 'active' : ''}`}
+                          onClick={() => setTimeControlId(tc.id)}
+                        >
+                          <span className="home-tc-code">{tcLabel}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="home-block">
+                  <div className="home-block-head">
+                    <span className="home-label">{t.pieceSetLabel}</span>
+                  </div>
+                  <div className="piece-set-grid">
+                    {PIECE_SETS.map((ps) => (
+                      <button
+                        key={ps.id}
+                        type="button"
+                        className={`piece-set-btn compact ${pieceSetId === ps.id ? 'active' : ''}`}
+                        onClick={() => {
+                          setPieceSetId(ps.id);
+                          onPreviewPieceSet(ps.id);
+                        }}
+                      >
+                        <span className="piece-set-icon" aria-hidden="true">
+                          {ps.id === 'classic_staunton' ? '♔' : '⚔'}
+                        </span>
+                        <span className="piece-set-name">
+                          {isEn ? ps.englishName : ps.name}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="home-block">
+                  <div className="home-block-head">
+                    <span className="home-label">{t.themeLabel}</span>
+                  </div>
+                  <div className="home-theme-grid">
+                    {PIECE_THEMES.map((theme) => {
+                      const thText = isEn ? THEME_EN[theme.id] || theme : theme;
+                      return (
+                        <button
+                          key={theme.id}
+                          type="button"
+                          className={`sanctum-theme-btn compact ${themeId === theme.id ? 'active' : ''}`}
+                          onClick={() => {
+                            setThemeId(theme.id);
+                            onPreviewTheme(theme.id);
+                          }}
+                        >
+                          <div className="sanctum-swatches" aria-hidden="true">
+                            <span style={{ backgroundColor: theme.swatchWhite }} />
+                            <span style={{ backgroundColor: theme.swatchBlack }} />
+                            <span style={{ backgroundColor: theme.swatchAccent }} />
+                          </div>
+                          <span className="sanctum-theme-name">{thText.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
 
-        {/* Personalized Daily Training Strip (3-5 tailored puzzles & endgames) */}
-        <section
-          className={`home-daily-banner ${
-            dailyCompletedCount >= dailyPack.tasks.length && dailyPack.tasks.length > 0
-              ? 'is-complete'
-              : ''
-          }`}
-          aria-label={isEn ? 'Daily Training Pack' : '今日个性化训练'}
-        >
-          <div className="home-daily-left">
-            <div className="home-daily-title-row">
-              <span className="home-daily-emblem" aria-hidden="true">✦</span>
-              <span className="home-daily-title">
-                {isEn ? 'Daily Training' : '今日训练'}
-              </span>
-              <span className="home-daily-pill">
-                {dailyCompletedCount >= dailyPack.tasks.length && dailyPack.tasks.length > 0
-                  ? `✓ ${dailyCompletedCount}/${dailyPack.tasks.length}`
-                  : `${dailyCompletedCount}/${dailyPack.tasks.length}`}
-              </span>
-              <span className="home-daily-elo">ELO {dailyPack.effectiveElo}</span>
-              {dailyStreakDays > 0 && (
-                <span className="home-daily-streak">
-                  {isEn ? `${dailyStreakDays}d streak` : `连续 ${dailyStreakDays} 天`}
-                </span>
-              )}
-            </div>
-            <p className="home-daily-sub">
-              {isEn ? dailyPack.rationaleEn : dailyPack.rationaleZh}
-            </p>
-          </div>
-          <button
-            type="button"
-            id="btn-home-daily"
-            className="home-daily-cta"
-            onClick={onOpenDailyTraining}
-          >
-            {dailyCompletedCount >= dailyPack.tasks.length && dailyPack.tasks.length > 0
-              ? isEn
-                ? 'Review Pack'
-                : '查看复盘'
-              : dailyCompletedCount > 0
-              ? isEn
-                ? 'Continue'
-                : '继续训练'
-              : isEn
-              ? 'Start Today’s Pack'
-              : '开始今日训练'}
-          </button>
-        </section>
-
-        <footer className="home-actions">
-          <button
-            type="button"
-            className="home-primary-cta"
-            onClick={() =>
-              onStartMatch({
-                side,
-                elo: latestEloRef.current,
-                mode,
-                trainingGoal,
-                timeControlId,
-                pieceSetId,
-                themeId,
-                sparringMode: sparringEnabled,
-              })
-            }
-          >
-            {t.startMatch}
-          </button>
-
-          <div className="home-secondary-group">
-            <button type="button" id="btn-home-openings" className="home-sec-btn" onClick={onOpenOpeningTrainer}>
-              {t.homeOpeningsBtn}
-            </button>
-            <button type="button" id="btn-home-masters" className="home-sec-btn" onClick={onOpenMasterTheater}>
-              {t.homeMastersBtn}
-            </button>
-            <button type="button" className="home-sec-btn" onClick={onOpenMistakes}>
-              {t.homeMistakesBtn}
-              {(dueMistakeCount > 0 || totalMistakeCount > 0) && (
-                <span className="home-count-num">
-                  {dueMistakeCount > 0 ? dueMistakeCount : totalMistakeCount}
-                </span>
-              )}
-            </button>
-
-            <div className="home-more-wrap" ref={moreMenuRef}>
+            <footer className="home-actions home-actions-play">
               <button
                 type="button"
-                id="btn-home-more"
-                className={`home-sec-btn home-more-trigger ${moreMenuOpen ? 'active' : ''}`}
-                aria-expanded={moreMenuOpen}
-                aria-haspopup="menu"
-                onClick={() => setMoreMenuOpen((prev) => !prev)}
+                id="btn-home-start-match"
+                className="home-primary-cta"
+                onClick={() =>
+                  onStartMatch({
+                    side,
+                    elo: latestEloRef.current,
+                    mode,
+                    trainingGoal,
+                    timeControlId,
+                    pieceSetId,
+                    themeId,
+                    sparringMode: sparringEnabled,
+                  })
+                }
               >
-                <span>{t.btnMoreMenu}</span>
-                <span className="home-more-caret" aria-hidden="true">▾</span>
+                {t.startMatch}
               </button>
 
-              {moreMenuOpen && (
-                <div className="home-more-menu" role="menu">
-                  <a
-                    href="/report"
-                    className="home-more-item"
-                    role="menuitem"
-                    onClick={() => setMoreMenuOpen(false)}
-                  >
-                    <span>{t.weeklyReportShort}</span>
-                  </a>
-                  <button
-                    type="button"
-                    className="home-more-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      onOpenChessComCoach();
-                    }}
-                  >
-                    <span>{t.homeChessComBtn}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="home-more-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      onOpenHistory();
-                    }}
-                  >
-                    <span>{t.historyBtn}</span>
-                    <span className="home-count-num">{matchCount}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="home-more-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      onEnterTrophyWall();
-                    }}
-                  >
-                    <span>{t.trophyBtn}</span>
-                    <span className="home-count-num">
-                      {unlockedCount}/{TROPHY_BADGES.length}
-                    </span>
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </footer>
+              <div className="home-play-shortcuts">
+                <button
+                  type="button"
+                  id="btn-home-daily-shortcut"
+                  className="home-sec-btn"
+                  onClick={onOpenDailyTraining}
+                >
+                  <span className="hub-shortcut-glyph" aria-hidden="true">✦</span>
+                  <span>{isEn ? 'Daily Puzzles' : '今日训练'}</span>
+                  <span className={`home-shortcut-stat ${dailyDone ? 'is-complete' : ''}`}>
+                    {dailyDone ? `✓ ${dailyCompletedCount}/${dailyTotal}` : `${dailyCompletedCount}/${dailyTotal}`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  id="btn-home-open-train-tab"
+                  className="home-sec-btn home-sec-ghost"
+                  onClick={() => setActiveTab('train')}
+                >
+                  <span>{t.hubAllTrainingBtn}</span>
+                  <span aria-hidden="true">→</span>
+                </button>
+              </div>
+            </footer>
+          </>
+        ) : (
+          <TrainingHubContent
+            variant="home"
+            locale={locale}
+            dailyPack={dailyPack}
+            dailyCompletedCount={dailyCompletedCount}
+            dailyStreakDays={dailyStreakDays}
+            dueMistakeCount={dueMistakeCount}
+            totalMistakeCount={totalMistakeCount}
+            matchCount={matchCount}
+            unlockedBadgeCount={unlockedCount}
+            onOpenDailyTraining={onOpenDailyTraining}
+            onOpenOpeningTrainer={onOpenOpeningTrainer}
+            onOpenMistakes={onOpenMistakes}
+            onStartVisionDrill={onStartVisionDrill}
+            onOpenMasterTheater={onOpenMasterTheater}
+            onOpenHistory={onOpenHistory}
+            onOpenChessComCoach={onOpenChessComCoach}
+            onEnterTrophyWall={onEnterTrophyWall}
+          />
+        )}
       </div>
     </div>
   );

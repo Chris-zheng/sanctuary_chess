@@ -1224,9 +1224,14 @@ body.cinematic-ui-hidden .sanctum-drawer-backdrop {
    ========================================================================= */
 .hud-suppressed {
   opacity: 0 !important;
+  visibility: hidden !important;
   pointer-events: none !important;
   transform: translateY(-8px);
-  transition: opacity 0.22s ease, transform 0.22s ease;
+  transition: opacity 0.22s ease, transform 0.22s ease, visibility 0.22s ease;
+}
+
+.hud-suppressed * {
+  pointer-events: none !important;
 }
 
 /* =========================================================================
@@ -8559,6 +8564,547 @@ body.cinematic-ui-hidden #piece-hover-tip {
     margin: 0 auto;
   }
 }
+
+/* =========================================================================
+   Unified Training Hub & Home Play / Train Tabs
+   ========================================================================= */
+.home-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 4px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.home-mode-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 16px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.home-mode-tab:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.home-mode-tab.active {
+  color: var(--gold-bright);
+  background: rgba(212, 175, 55, 0.16);
+  border-color: rgba(212, 175, 55, 0.45);
+}
+
+.home-mode-tab-meta {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: rgba(240, 236, 225, 0.64);
+  font-variant-numeric: tabular-nums;
+}
+
+.home-mode-tab.active .home-mode-tab-meta {
+  color: rgba(246, 220, 132, 0.88);
+}
+
+.home-mode-tab-meta.is-complete {
+  color: #86efac;
+}
+
+.home-actions-play {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.home-play-shortcuts {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hub-shortcut-glyph {
+  color: var(--gold-bright);
+  font-size: 0.84rem;
+  line-height: 1;
+}
+
+.home-shortcut-stat {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--gold-bright);
+  font-variant-numeric: tabular-nums;
+}
+
+.home-shortcut-stat.is-complete {
+  color: #86efac;
+}
+
+.home-sec-ghost {
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--muted);
+}
+
+.home-sec-ghost:hover {
+  color: var(--gold-bright);
+  border-color: rgba(212, 175, 55, 0.42);
+  background: rgba(212, 175, 55, 0.08);
+}
+
+/* Shared Training Hub Content */
+.training-hub-content {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.hub-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hub-section-review {
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.hub-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.hub-section-title {
+  margin: 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(212, 175, 55, 0.85);
+}
+
+/* Featured Daily Puzzles & Tactics Card */
+.hub-featured-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 15px 18px;
+  border-radius: 12px;
+  border: 1px solid rgba(212, 175, 55, 0.42);
+  background: linear-gradient(
+    95deg,
+    rgba(212, 175, 55, 0.14) 0%,
+    rgba(20, 25, 38, 0.88) 54%,
+    rgba(14, 18, 28, 0.94) 100%
+  );
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.14s ease, background 0.16s ease;
+}
+
+.hub-featured-card:hover {
+  border-color: var(--gold-bright);
+  transform: translateY(-1px);
+  background: linear-gradient(
+    95deg,
+    rgba(212, 175, 55, 0.2) 0%,
+    rgba(24, 30, 44, 0.92) 56%,
+    rgba(16, 21, 32, 0.96) 100%
+  );
+}
+
+.hub-featured-card.is-complete {
+  border-color: rgba(74, 222, 128, 0.44);
+  background: linear-gradient(
+    95deg,
+    rgba(34, 197, 94, 0.13) 0%,
+    rgba(18, 26, 34, 0.9) 55%,
+    rgba(14, 19, 28, 0.94) 100%
+  );
+}
+
+.hub-featured-main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.hub-featured-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hub-card-glyph {
+  color: var(--gold-bright);
+  font-size: 0.94rem;
+  line-height: 1;
+}
+
+.hub-featured-title {
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: var(--text);
+  letter-spacing: 0.01em;
+}
+
+.hub-featured-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: rgba(226, 232, 240, 0.78);
+  font-variant-numeric: tabular-nums;
+}
+
+.hub-meta-sep {
+  color: rgba(255, 255, 255, 0.26);
+}
+
+.is-accent-gold {
+  color: var(--gold-bright);
+}
+
+.is-accent-green {
+  color: #86efac;
+}
+
+.hub-featured-desc {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.hub-featured-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 15px;
+  border-radius: 9px;
+  border: 1px solid rgba(212, 175, 55, 0.6);
+  background: rgba(212, 175, 55, 0.16);
+  color: var(--gold-bright);
+  font-size: 0.82rem;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.hub-featured-card:hover .hub-featured-cta {
+  background: rgba(212, 175, 55, 0.28);
+  border-color: var(--gold-bright);
+}
+
+.hub-arrow {
+  font-size: 0.88rem;
+  line-height: 1;
+}
+
+/* 2x2 Train Modes Grid */
+.hub-train-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.hub-mode-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 13px 15px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.032);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.14s ease;
+}
+
+.hub-mode-card:hover {
+  border-color: rgba(212, 175, 55, 0.56);
+  background: rgba(212, 175, 55, 0.08);
+  transform: translateY(-1px);
+}
+
+.hub-mode-card.has-attention {
+  border-color: rgba(212, 175, 55, 0.36);
+}
+
+.hub-mode-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.hub-mode-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.hub-mode-stat {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.hub-mode-desc {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* Compact 4-Column Review Tools Grid */
+.hub-review-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.hub-review-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.hub-review-card:hover {
+  border-color: rgba(212, 175, 55, 0.48);
+  background: rgba(212, 175, 55, 0.075);
+}
+
+.hub-review-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hub-review-title {
+  font-size: 0.81rem;
+  font-weight: 700;
+  color: var(--text);
+  min-width: 0;
+}
+
+.hub-review-stat {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: rgba(212, 175, 55, 0.86);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.hub-review-desc {
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+/* In-Game Training Hub Modal */
+.training-hub-modal {
+  width: min(860px, calc(100vw - 24px));
+  max-height: min(88vh, 720px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 16px;
+  background: rgba(11, 14, 23, 0.96);
+  border: 1px solid rgba(212, 175, 55, 0.36);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.78);
+}
+
+.training-hub-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid rgba(212, 175, 55, 0.18);
+  flex-shrink: 0;
+}
+
+.training-hub-modal-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.training-hub-modal-title {
+  margin: 0;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 1.24rem;
+  font-weight: 700;
+  color: var(--gold-bright);
+  letter-spacing: 0.03em;
+}
+
+.training-hub-modal-sub {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.training-hub-close-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+  font-size: 0.92rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.training-hub-close-btn:hover {
+  border-color: rgba(212, 175, 55, 0.56);
+  background: rgba(212, 175, 55, 0.14);
+  color: var(--gold-bright);
+}
+
+.training-hub-modal-body {
+  padding: 18px 22px 22px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+@media (max-width: 820px) {
+  .hub-review-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .home-mode-tabs {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .home-mode-tab {
+    min-height: 42px;
+    padding: 8px 10px;
+    font-size: 0.82rem;
+  }
+
+  .home-actions-play {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .home-actions-play .home-primary-cta {
+    width: 100%;
+    min-height: 46px;
+  }
+
+  .home-play-shortcuts {
+    width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .home-play-shortcuts .home-sec-btn {
+    justify-content: center;
+    min-height: 42px;
+    padding: 8px 10px;
+  }
+
+  .hub-featured-card {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+    padding: 14px;
+  }
+
+  .hub-featured-cta {
+    justify-content: center;
+    min-height: 42px;
+  }
+
+  .hub-train-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .hub-mode-card {
+    min-height: 64px;
+    padding: 13px 14px;
+  }
+
+  .hub-review-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .hub-review-card {
+    min-height: 64px;
+    padding: 11px 12px;
+  }
+
+  .training-hub-modal {
+    width: calc(100vw - 16px);
+    max-height: 90vh;
+    border-radius: 14px;
+  }
+
+  .training-hub-modal-head {
+    padding: 14px 16px 12px;
+  }
+
+  .training-hub-modal-body {
+    padding: 14px 16px 18px;
+  }
+}
+
 
 
 

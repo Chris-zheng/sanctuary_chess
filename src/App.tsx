@@ -14,6 +14,7 @@ import {
 import { OpeningTrainerModal } from './components/OpeningTrainerModal';
 import { MasterTheaterOverlay } from './components/MasterTheaterOverlay';
 import { DailyTrainingModal } from './components/DailyTrainingModal';
+import { TrainingHubModal } from './components/TrainingHubModal';
 import {
   buildDailyTrainingPack,
   getLocalDateKey,
@@ -357,6 +358,7 @@ export default function App() {
   const [openingModalOpen, setOpeningModalOpen] = useState(false);
   const [masterTheaterOpen, setMasterTheaterOpen] = useState(false);
   const [dailyModalOpen, setDailyModalOpen] = useState(false);
+  const [trainingHubOpen, setTrainingHubOpen] = useState(false);
   const [dailyStoreState, setDailyStoreState] = useState<DailyTrainingStorageState>(() =>
     loadDailyTrainingState()
   );
@@ -1347,6 +1349,10 @@ export default function App() {
             setWallCameFromHome(true);
             setMasterTheaterOpen(true);
           }}
+          onStartVisionDrill={() => {
+            setWallCameFromHome(false);
+            getEngineApi()?.startOtbVisionDrill?.('mixed');
+          }}
           onEnterTrophyWall={() => {
             setWallCameFromHome(true);
             getEngineApi()?.enterTrophyWallView?.();
@@ -1669,10 +1675,25 @@ export default function App() {
               id="btn-open-sanctum"
               onClick={() => {
                 setOpenMenu(null);
+                setTrainingHubOpen(false);
                 setDrawerOpen((prev) => !prev);
               }}
             >
               {t.btnSanctum}
+            </button>
+
+            {/* 2. Unified Training & Review Hub */}
+            <button
+              type="button"
+              className={`hud-btn ${trainingHubOpen ? 'active' : ''}`}
+              id="btn-hud-training-hub"
+              onClick={() => {
+                setOpenMenu(null);
+                setDrawerOpen(false);
+                setTrainingHubOpen((prev) => !prev);
+              }}
+            >
+              {t.btnTrainingHub}
             </button>
 
             {/* 2. View ▾ Dropdown (Camera Presets + 3-Mode Floating Piece Badge) */}
@@ -1799,49 +1820,6 @@ export default function App() {
                   <button
                     type="button"
                     role="menuitem"
-                    className="hud-dropdown-item"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      setAuthModalOpen(true);
-                    }}
-                  >
-                    <span>
-                      {account.authenticated && account.user
-                        ? account.user.username
-                        : t.authBtnMenu}
-                    </span>
-                    <span className="hud-item-meta">
-                      {account.authenticated ? 'D1' : t.authBtnLogin}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="hud-dropdown-item"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      setDailyModalOpen(true);
-                    }}
-                  >
-                    <span>{isEn ? 'Daily Training' : '今日训练'}</span>
-                    <span className="hud-item-meta">
-                      {dailyCompletedCount}/{dailyPack.tasks.length}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="hud-dropdown-item"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      openHistoryModal(null, false, 'history');
-                    }}
-                  >
-                    <span>{t.btnHistory}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
                     className={`hud-dropdown-item ${config.sparring?.enabled ? 'active' : ''}`}
                     onClick={() => {
                       getEngineApi()?.setSparringMode?.(!config.sparring?.enabled);
@@ -1857,58 +1835,16 @@ export default function App() {
                     className="hud-dropdown-item"
                     onClick={() => {
                       setOpenMenu(null);
-                      setOpeningModalOpen(true);
+                      setAuthModalOpen(true);
                     }}
                   >
-                    <span>{t.openingCourseTitle}</span>
-                    <span className="hud-item-meta">14</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="hud-dropdown-item"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      setWallCameFromHome(false);
-                      setMasterTheaterOpen(true);
-                    }}
-                  >
-                    <span>{t.masterTheaterTitle}</span>
-                    <span className="hud-item-meta">LIVE</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="hud-dropdown-item"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      openHistoryModal(null, false, 'chesscom');
-                    }}
-                  >
-                    <span>{t.homeChessComBtn}</span>
-                  </button>
-                  <a
-                    href="/report"
-                    role="menuitem"
-                    className="hud-dropdown-item hud-dropdown-link"
-                    onClick={() => setOpenMenu(null)}
-                  >
-                    <span>{t.weeklyReportBtn}</span>
-                    <span className="hud-item-meta">PGN</span>
-                  </a>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="hud-dropdown-item"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      setWallCameFromHome(false);
-                      getEngineApi()?.enterTrophyWallView?.();
-                    }}
-                  >
-                    <span>{t.btnTrophy}</span>
+                    <span>
+                      {account.authenticated && account.user
+                        ? account.user.username
+                        : t.authBtnMenu}
+                    </span>
                     <span className="hud-item-meta">
-                      {config.unlockedBadgeIds.length}/{TROPHY_BADGES.length}
+                      {account.authenticated ? 'D1' : t.authBtnLogin}
                     </span>
                   </button>
 
@@ -2016,15 +1952,14 @@ export default function App() {
           </button>
           <button
             type="button"
+            id="btn-mobile-training-hub"
             className="hud-btn mobile-only-sheet-btn"
             onClick={() => {
               setMobileSheetOpen(false);
-              setAuthModalOpen(true);
+              setTrainingHubOpen(true);
             }}
           >
-            {account.authenticated && account.user
-              ? `${account.user.username} (D1)`
-              : t.authBtnLogin}
+            {t.btnTrainingHub} ({dailyCompletedCount}/{dailyPack.tasks.length})
           </button>
           <button
             type="button"
@@ -2041,61 +1976,12 @@ export default function App() {
             className="hud-btn mobile-only-sheet-btn"
             onClick={() => {
               setMobileSheetOpen(false);
-              setDailyModalOpen(true);
+              setAuthModalOpen(true);
             }}
           >
-            {isEn
-              ? `Daily Training (${dailyCompletedCount}/${dailyPack.tasks.length})`
-              : `今日训练 (${dailyCompletedCount}/${dailyPack.tasks.length})`}
-          </button>
-          <button
-            type="button"
-            className="hud-btn mobile-only-sheet-btn"
-            onClick={() => {
-              setMobileSheetOpen(false);
-              setOpeningModalOpen(true);
-            }}
-          >
-            {t.openingCourseTitle}
-          </button>
-          <button
-            type="button"
-            className="hud-btn mobile-only-sheet-btn"
-            onClick={() => {
-              setMobileSheetOpen(false);
-              setWallCameFromHome(false);
-              setMasterTheaterOpen(true);
-            }}
-          >
-            {t.masterTheaterTitle}
-          </button>
-          <button
-            type="button"
-            className="hud-btn mobile-only-sheet-btn"
-            onClick={() => {
-              setMobileSheetOpen(false);
-              openHistoryModal(null, false);
-            }}
-          >
-            {t.btnHistory}
-          </button>
-          <a
-            href="/report"
-            className="hud-btn mobile-only-sheet-btn hud-link-btn"
-            onClick={() => setMobileSheetOpen(false)}
-          >
-            {t.weeklyReportBtn}
-          </a>
-          <button
-            type="button"
-            className="hud-btn mobile-only-sheet-btn"
-            onClick={() => {
-              setMobileSheetOpen(false);
-              setWallCameFromHome(false);
-              getEngineApi()?.enterTrophyWallView?.();
-            }}
-          >
-            {t.btnTrophy} ({config.unlockedBadgeIds.length}/{TROPHY_BADGES.length})
+            {account.authenticated && account.user
+              ? `${account.user.username} (D1)`
+              : t.authBtnLogin}
           </button>
 
           <div className="mobile-sheet-section-label">{t.secGameActions}</div>
@@ -2327,6 +2213,54 @@ export default function App() {
         onTaskCompleted={handleDailyTaskCompleted}
         onLaunchEndgameIn3D={handleLaunchDailyEndgameIn3D}
         onPlayOutIn3D={handlePracticeFenIn3D}
+      />
+
+      <TrainingHubModal
+        open={trainingHubOpen}
+        locale={locale}
+        dailyPack={dailyPack}
+        dailyCompletedCount={dailyCompletedCount}
+        dailyStreakDays={dailyStreakStats.streakDays}
+        dueMistakeCount={dueMistakeCount}
+        totalMistakeCount={mistakeCards.length}
+        matchCount={matches.length}
+        unlockedBadgeCount={config.unlockedBadgeIds.length}
+        onClose={() => setTrainingHubOpen(false)}
+        onOpenDailyTraining={() => {
+          setTrainingHubOpen(false);
+          setDailyModalOpen(true);
+        }}
+        onOpenOpeningTrainer={() => {
+          setTrainingHubOpen(false);
+          setOpeningModalOpen(true);
+        }}
+        onOpenMistakes={() => {
+          setTrainingHubOpen(false);
+          openHistoryModal(null, false, 'mistakes');
+        }}
+        onStartVisionDrill={() => {
+          setTrainingHubOpen(false);
+          setWallCameFromHome(false);
+          getEngineApi()?.startOtbVisionDrill?.('mixed');
+        }}
+        onOpenMasterTheater={() => {
+          setTrainingHubOpen(false);
+          setWallCameFromHome(false);
+          setMasterTheaterOpen(true);
+        }}
+        onOpenHistory={() => {
+          setTrainingHubOpen(false);
+          openHistoryModal(null, false, 'history');
+        }}
+        onOpenChessComCoach={() => {
+          setTrainingHubOpen(false);
+          openHistoryModal(null, false, 'chesscom');
+        }}
+        onEnterTrophyWall={() => {
+          setTrainingHubOpen(false);
+          setWallCameFromHome(false);
+          getEngineApi()?.enterTrophyWallView?.();
+        }}
       />
 
       {/* Mid-Game Resign / Abandon-to-Home Confirmation Modal */}
