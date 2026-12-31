@@ -279,6 +279,22 @@ test('a week with only site games is not treated as a week without games', () =>
   assert.match(en.user, /never add them together/);
 });
 
+test('saved replay snapshots are not counted as site draws', () => {
+  const saved = {
+    ...siteMatches[0],
+    id: 'saved-1',
+    timestamp: 3,
+    result: 'draw',
+    termination: 'saved',
+  };
+  const facts = computeFacts([], 0, 'UTC', [...siteMatches, saved]);
+
+  assert.equal(facts.site.games, 2, 'only finished games count');
+  assert.equal(facts.site.draws, 0);
+  assert.equal(facts.site.averageMoves, 50);
+  assert.deepEqual(facts.site.recentForm, ['W', 'L']);
+});
+
 test('the site guidance is absent when the player played nothing here', () => {
   const facts = computeFacts([storedGame()], 0, 'UTC');
   const zh = buildReportMessages(facts, 'zh');

@@ -249,8 +249,13 @@ export const GameReviewBoard: React.FC<GameReviewBoardProps> = ({
     if (san.includes('=')) {
       wizardAudio.playPromotion(pan);
     } else if (san.includes('x') || san.includes('×')) {
-      wizardAudio.playCaptureContact(pieceType, 'pawn', pan);
-      wizardAudio.playCaptureImpact('pawn', pan);
+      // The SAN tells us what was captured (e.g. "Nxf3" → knight, "exd5" → pawn);
+      // the destination square already holds the capturing piece.
+      const mark = Math.max(san.indexOf('x'), san.indexOf('×'));
+      const captured = (san[mark + 1] || '').toLowerCase();
+      const victimType = pieceCharToType('nbrq'.includes(captured) ? captured : 'p');
+      wizardAudio.playCaptureContact(pieceType, victimType, pan);
+      wizardAudio.playCaptureImpact(victimType, pan);
     } else if (san.startsWith('O-O')) {
       wizardAudio.playCastle(pan);
     } else {

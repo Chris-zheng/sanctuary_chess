@@ -203,6 +203,8 @@ export interface SiteMatch {
   timeControl: string;
   trainingMode: string;
   movesCount: number;
+  /** 'saved' marks a mid-game replay snapshot kept for study, not a finished game. */
+  termination?: string;
 }
 
 export interface SiteFacts {
@@ -477,7 +479,12 @@ function computeSiteFacts(matches: SiteMatch[]): SiteFacts {
   const facts = emptySiteFacts();
   if (matches.length === 0) return facts;
 
-  const ordered = [...matches].sort((a, b) => a.timestamp - b.timestamp);
+  // A saved replay is a position snapshot kept for study, not a finished game. It
+  // must not show up as a draw in the weekly report.
+  const finished = matches.filter((match) => match.termination !== 'saved');
+  if (finished.length === 0) return facts;
+
+  const ordered = [...finished].sort((a, b) => a.timestamp - b.timestamp);
   const byTimeControl = new Map<string, RecordBucket>();
   const moves: number[] = [];
   const elos: number[] = [];
@@ -596,5 +603,6 @@ export function toSiteMatch(row: SiteMatchRow): SiteMatch {
     timeControl: payload.timeControl,
     trainingMode: payload.trainingMode,
     movesCount: payload.movesCount,
+    termination: payload.termination,
   };
 }

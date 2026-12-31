@@ -94,6 +94,7 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
   const [lastMoveSq, setLastMoveSq] = useState<{ from: string; to: string } | null>(null);
   const [wrongMsg, setWrongMsg] = useState<string>('');
   const replyTimerRef = useRef<number | null>(null);
+  const solvedTimerRef = useRef<number | null>(null);
 
   const themeCounts = useMemo(() => getTrainerThemeCounts(), []);
   const dailyCompletedSet = useMemo(() => new Set(completedIds), [completedIds]);
@@ -138,6 +139,10 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
       window.clearTimeout(replyTimerRef.current);
       replyTimerRef.current = null;
     }
+    if (solvedTimerRef.current) {
+      window.clearTimeout(solvedTimerRef.current);
+      solvedTimerRef.current = null;
+    }
     if (!activeTask) return;
     setSelectedTaskId(activeTask.id);
     setBoardFen(activeTask.fen);
@@ -153,6 +158,7 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
   useEffect(() => {
     return () => {
       if (replyTimerRef.current) window.clearTimeout(replyTimerRef.current);
+      if (solvedTimerRef.current) window.clearTimeout(solvedTimerRef.current);
     };
   }, []);
 
@@ -200,6 +206,10 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
     if (replyTimerRef.current) {
       window.clearTimeout(replyTimerRef.current);
       replyTimerRef.current = null;
+    }
+    if (solvedTimerRef.current) {
+      window.clearTimeout(solvedTimerRef.current);
+      solvedTimerRef.current = null;
     }
     setBoardFen(activeTask.fen);
     setSelectedSq(null);
@@ -277,7 +287,11 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
       const isFinished = isAltMateWin || nextPly >= activeTask.solutionUci.length;
       if (isFinished) {
         setStatus('solved');
-        window.setTimeout(() => wizardAudio.playPuzzleSolved(), 140);
+        if (solvedTimerRef.current) window.clearTimeout(solvedTimerRef.current);
+        solvedTimerRef.current = window.setTimeout(() => {
+          solvedTimerRef.current = null;
+          wizardAudio.playPuzzleSolved();
+        }, 140);
         onTaskCompleted(activeTask, hintLevel > 0 || hadMistake);
       } else {
         // Auto-play opponent forced reply

@@ -2347,6 +2347,9 @@ export function initWizardChess() {
         .catch((err) => {
           console.warn('Cathedral GLB load warning:', err);
           cathedralLoaded = true;
+          // No fade-in will run for the fallback scene, so light it and the
+          // atmosphere up immediately; otherwise they stay hidden all session.
+          cathedralAtmosphere.setFadeOpacity(1.0);
           notifyConfigChange();
         });
 
