@@ -4,8 +4,16 @@ import {
   type MatchRecord,
   type MoveQuality,
   computeStreakStats,
+  saveMatchRecord,
   updateMatchAnalysis,
 } from '../data/matchRecords';
+import {
+  buildPgnFromMatch,
+  buildReplayFilename,
+  parseImportedReplay,
+  serializeReplayJson,
+  triggerTextDownload,
+} from '../data/replayCodec';
 import {
   analyzeMatchWithStockfish,
   ensureCoachingReport,
@@ -119,8 +127,59 @@ export const HistoryAnalysisModal: React.FC<HistoryAnalysisModalProps> = ({
   const [confirmClear, setConfirmClear] = useState(false);
   const [liveHint, setLiveHint] = useState<LivePositionHint | null>(null);
   const [liveHintLoading, setLiveHintLoading] = useState(false);
+  const [replayNotice, setReplayNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const activeMoveRowRef = useRef<HTMLDivElement | null>(null);
   const liveHintCacheRef = useRef<Map<string, LivePositionHint>>(new Map());
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const showReplayNotice = (kind: 'ok' | 'err', text: string) => {
+    setReplayNotice({ kind, text });
+    window.setTimeout(() => {
+      setReplayNotice((curr) => (curr && curr.text === text ? null : curr));
+    }, 3200);
+  };
+
+  const handleDownloadPgn = (m: MatchRecord) => {
+    const pgn = buildPgnFromMatch(m);
+    triggerTextDownload(buildReplayFilename(m, 'pgn'), pgn, 'application/x-chess-pgn;charset=utf-8');
+  };
+
+  const handleDownloadReplayJson = (m: MatchRecord) => {
+    const json = serializeReplayJson(m);
+    triggerTextDownload(buildReplayFilename(m, 'json'), json, 'application/json;charset=utf-8');
+  };
+
+  const handleCopyPgn = async (m: MatchRecord) => {
+    const pgn = buildPgnFromMatch(m);
+    try {
+      await navigator.clipboard.writeText(pgn);
+      showReplayNotice('ok', t.copiedPgnToast);
+    } catch {
+      handleDownloadPgn(m);
+    }
+  };
+
+  const handleImportReplayFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseImportedReplay(text, file.name);
+      if (!parsed.ok) {
+        showReplayNotice('err', t.importReplayError);
+        return;
+      }
+      saveMatchRecord(parsed.record);
+      onMatchesChanged();
+      setSelectedId(parsed.record.id);
+      setActivePly(parsed.record.uciMoves.length);
+      setTab('analysis');
+      showReplayNotice('ok', t.importReplaySuccess);
+    } catch {
+      showReplayNotice('err', t.importReplayError);
+    }
+  };
 
   const selectedMatch = useMemo(
     () => matches.find((m) => m.id === selectedId) || matches[0] || null,
@@ -498,7 +557,9 @@ export const HistoryAnalysisModal: React.FC<HistoryAnalysisModalProps> = ({
     isEn ? TIME_CONTROL_EN[tcId]?.label || fallback : fallback;
 
   const getTermLabel = (term: string) =>
-    t.termination[term as keyof typeof t.termination] || term;
+    term === 'saved'
+      ? t.termSaved
+      : t.termination[term as keyof typeof t.termination] || term;
 
   const dueMistakeCount = mistakeCards.filter((c) => c.nextReviewAt <= Date.now()).length;
 
@@ -655,131 +716,197 @@ export const HistoryAnalysisModal: React.FC<HistoryAnalysisModalProps> = ({
               }}
             />
           ) : tab === 'history' ? (
-            matches.length === 0 ? (
-              <div className="history-empty">
-                <p>{t.emptyHistory}</p>
-                <p className="history-empty-sub">{t.emptyHistorySub}</p>
-              </div>
-            ) : (
-              <>
-                <div className="history-list">
-                  {matches.map((m) => {
-                    const resText =
-                      m.result === 'win' ? t.resWin : m.result === 'draw' ? t.resDraw : t.resLoss;
-                    const resCls =
-                      m.result === 'win' ? 'res-win' : m.result === 'draw' ? 'res-draw' : 'res-loss';
-                    const modeName = getModeLabel(m.trainingMode);
-                    const goalName = getGoalLabel(m.trainingGoal);
-                    const openingLoc = localizeOpeningName(m.openingName, locale);
-                    return (
-                      <div
-                        key={m.id}
-                        className={`history-row ${selectedMatch?.id === m.id ? 'selected' : ''}`}
-                        onClick={() => setSelectedId(m.id)}
-                      >
-                        <div className={`history-res-tag ${resCls}`}>{resText}</div>
-                        <div className="history-row-main">
-                          <div className="history-row-top">
-                            <strong>
-                              {m.playerColor === 'w' ? t.asWhite : t.asBlack} vs ELO{' '}
-                              {formatEloLabel(m.aiElo)} ({modeName}
-                              {goalName ? ` · ${goalName}` : ''})
-                            </strong>
-                            <span className="history-row-date">{formatDate(m.timestamp)}</span>
-                          </div>
-                          <div className="history-row-meta">
-                            <span>{getTermLabel(m.termination)}</span>
-                            <span>·</span>
-                            <span>{getTcLabel(m.timeControlId, m.timeControlLabel)}</span>
-                            <span>·</span>
-                            <span>
-                              {Math.ceil(m.movesCount / 2)} {t.movesUnit}
-                            </span>
-                            {openingLoc && (
-                              <>
-                                <span>·</span>
-                                <span className="history-opening">{openingLoc}</span>
-                              </>
-                            )}
-                            {m.analysis && (
-                              <>
-                                <span>·</span>
-                                <span className="history-acc-inline">
-                                  {t.yourAccShort}{' '}
-                                  {m.playerColor === 'w'
-                                    ? m.analysis.whiteAccuracy
-                                    : m.analysis.blackAccuracy}
-                                  %
-                                </span>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          className="history-analyze-btn"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedId(m.id);
-                            setTab('analysis');
-                            if (!m.analysis) {
-                              runAnalysis(m);
-                            }
-                          }}
-                        >
-                          {m.analysis ? t.btnViewReview : t.btnStartReview}
-                        </button>
-                      </div>
-                    );
-                  })}
+            <>
+              <input
+                ref={importFileInputRef}
+                id="input-import-replay-file"
+                type="file"
+                accept=".pgn,.json,text/plain,application/json"
+                style={{ display: 'none' }}
+                onChange={handleImportReplayFile}
+              />
+              {replayNotice && (
+                <div className={`replay-inline-notice ${replayNotice.kind}`} role="status">
+                  {replayNotice.text}
                 </div>
-                <div className="history-footer-bar">
-                  <div className="history-footer-links">
-                    <a href="/report" className="hud-btn">
-                      {t.weeklyReportBtn}
-                    </a>
-                    {account.authenticated && (
-                      <a href="/api/user/matches/pgn" download className="hud-btn">
-                        {t.exportPgnBtn}
-                      </a>
-                    )}
-                  </div>
-                  {confirmClear ? (
-                    <div className="history-confirm-clear">
-                      <span>{t.confirmClearText}</span>
-                      <button
-                        type="button"
-                        className="hud-btn danger"
-                        onClick={() => {
-                          onClearHistory();
-                          setConfirmClear(false);
-                        }}
-                      >
-                        {t.confirmClearYes}
-                      </button>
-                      <button type="button" className="hud-btn" onClick={() => setConfirmClear(false)}>
-                        {t.cancel}
-                      </button>
-                    </div>
-                  ) : (
+              )}
+              {matches.length === 0 ? (
+                <div className="history-empty">
+                  <p>{t.emptyHistory}</p>
+                  <p className="history-empty-sub">{t.emptyHistorySub}</p>
+                  <div className="history-empty-actions">
                     <button
                       type="button"
-                      className="sanctum-link-btn"
-                      onClick={() => setConfirmClear(true)}
+                      id="btn-history-import-replay"
+                      className="hud-btn"
+                      onClick={() => importFileInputRef.current?.click()}
                     >
-                      {t.clearHistory}
+                      {t.importReplayBtn}
                     </button>
-                  )}
+                  </div>
                 </div>
-              </>
-            )
+              ) : (
+                <>
+                  <div className="history-list">
+                    {matches.map((m) => {
+                      const isSaved = m.termination === 'saved';
+                      const resText = isSaved
+                        ? t.resSaved
+                        : m.result === 'win'
+                        ? t.resWin
+                        : m.result === 'draw'
+                        ? t.resDraw
+                        : t.resLoss;
+                      const resCls = isSaved
+                        ? 'res-saved'
+                        : m.result === 'win'
+                        ? 'res-win'
+                        : m.result === 'draw'
+                        ? 'res-draw'
+                        : 'res-loss';
+                      const modeName = getModeLabel(m.trainingMode);
+                      const goalName = getGoalLabel(m.trainingGoal);
+                      const openingLoc = localizeOpeningName(m.openingName, locale);
+                      return (
+                        <div
+                          key={m.id}
+                          className={`history-row ${selectedMatch?.id === m.id ? 'selected' : ''}`}
+                          onClick={() => setSelectedId(m.id)}
+                        >
+                          <div className={`history-res-tag ${resCls}`}>{resText}</div>
+                          <div className="history-row-main">
+                            <div className="history-row-top">
+                              <strong>
+                                {m.savedLabel
+                                  ? `${m.savedLabel} · `
+                                  : ''}
+                                {m.playerColor === 'w' ? t.asWhite : t.asBlack} vs ELO{' '}
+                                {formatEloLabel(m.aiElo)} ({modeName}
+                                {goalName ? ` · ${goalName}` : ''})
+                              </strong>
+                              <span className="history-row-date">{formatDate(m.timestamp)}</span>
+                            </div>
+                            <div className="history-row-meta">
+                              <span>{getTermLabel(m.termination)}</span>
+                              <span>·</span>
+                              <span>{getTcLabel(m.timeControlId, m.timeControlLabel)}</span>
+                              <span>·</span>
+                              <span>
+                                {Math.ceil(m.movesCount / 2)} {t.movesUnit}
+                              </span>
+                              {openingLoc && (
+                                <>
+                                  <span>·</span>
+                                  <span className="history-opening">{openingLoc}</span>
+                                </>
+                              )}
+                              {m.analysis && (
+                                <>
+                                  <span>·</span>
+                                  <span className="history-acc-inline">
+                                    {t.yourAccShort}{' '}
+                                    {m.playerColor === 'w'
+                                      ? m.analysis.whiteAccuracy
+                                      : m.analysis.blackAccuracy}
+                                    %
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                          <div className="history-row-actions">
+                            <button
+                              type="button"
+                              className="history-export-btn"
+                              title={t.exportReplayPgn}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDownloadPgn(m);
+                              }}
+                            >
+                              PGN
+                            </button>
+                            <button
+                              type="button"
+                              className="history-analyze-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedId(m.id);
+                                setTab('analysis');
+                                if (!m.analysis) {
+                                  runAnalysis(m);
+                                }
+                              }}
+                            >
+                              {m.analysis ? t.btnViewReview : t.btnStartReview}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="history-footer-bar">
+                    <div className="history-footer-links">
+                      <button
+                        type="button"
+                        id="btn-history-import-replay"
+                        className="hud-btn"
+                        onClick={() => importFileInputRef.current?.click()}
+                      >
+                        {t.importReplayBtn}
+                      </button>
+                      <a href="/report" className="hud-btn">
+                        {t.weeklyReportBtn}
+                      </a>
+                      {account.authenticated && (
+                        <a href="/api/user/matches/pgn" download className="hud-btn">
+                          {t.exportPgnBtn}
+                        </a>
+                      )}
+                    </div>
+                    {confirmClear ? (
+                      <div className="history-confirm-clear">
+                        <span>{t.confirmClearText}</span>
+                        <button
+                          type="button"
+                          className="hud-btn danger"
+                          onClick={() => {
+                            onClearHistory();
+                            setConfirmClear(false);
+                          }}
+                        >
+                          {t.confirmClearYes}
+                        </button>
+                        <button type="button" className="hud-btn" onClick={() => setConfirmClear(false)}>
+                          {t.cancel}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="sanctum-link-btn"
+                        onClick={() => setConfirmClear(true)}
+                      >
+                        {t.clearHistory}
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </>
           ) : !selectedMatch ? (
             <div className="history-empty">{t.selectMatchFirst}</div>
           ) : (
             <div className="analysis-view">
+              {replayNotice && (
+                <div className={`replay-inline-notice ${replayNotice.kind}`} role="status">
+                  {replayNotice.text}
+                </div>
+              )}
               <div className="analysis-match-banner">
                 <div>
                   <strong>
+                    {selectedMatch.savedLabel ? `${selectedMatch.savedLabel} · ` : ''}
                     {selectedMatch.playerColor === 'w' ? t.asWhite : t.asBlack} vs Stockfish ELO{' '}
                     {formatEloLabel(selectedMatch.aiElo)}
                   </strong>
@@ -793,18 +920,44 @@ export const HistoryAnalysisModal: React.FC<HistoryAnalysisModalProps> = ({
                       : ''}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  className="history-analyze-btn"
-                  disabled={analyzing || selectedMatch.uciMoves.length === 0}
-                  onClick={() => runAnalysis(selectedMatch)}
-                >
-                  {analyzing
-                    ? t.analyzingBtn(progress.cur, progress.total)
-                    : analysis
-                    ? t.reanalyzeBtn
-                    : t.startAnalyzeBtn}
-                </button>
+                <div className="analysis-banner-actions">
+                  <button
+                    type="button"
+                    id="btn-replay-copy-pgn"
+                    className="hud-btn"
+                    onClick={() => void handleCopyPgn(selectedMatch)}
+                  >
+                    {t.copyPgnBtn}
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-replay-export-pgn"
+                    className="hud-btn"
+                    onClick={() => handleDownloadPgn(selectedMatch)}
+                  >
+                    {t.exportReplayPgn}
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-replay-export-json"
+                    className="hud-btn"
+                    onClick={() => handleDownloadReplayJson(selectedMatch)}
+                  >
+                    {t.exportReplayJson}
+                  </button>
+                  <button
+                    type="button"
+                    className="history-analyze-btn"
+                    disabled={analyzing || selectedMatch.uciMoves.length === 0}
+                    onClick={() => runAnalysis(selectedMatch)}
+                  >
+                    {analyzing
+                      ? t.analyzingBtn(progress.cur, progress.total)
+                      : analysis
+                      ? t.reanalyzeBtn
+                      : t.startAnalyzeBtn}
+                  </button>
+                </div>
               </div>
 
               {analyzing && (

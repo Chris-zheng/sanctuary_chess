@@ -131,7 +131,7 @@ export interface MatchRecord {
   timeControlLabel: string;
   result: 'win' | 'loss' | 'draw';
   winnerColor: 'w' | 'b' | null;
-  termination: 'checkmate' | 'timeout' | 'resign' | 'stalemate';
+  termination: 'checkmate' | 'timeout' | 'resign' | 'stalemate' | 'saved';
   movesCount: number;
   uciMoves: string[];
   displayMoves: string[];
@@ -139,6 +139,7 @@ export interface MatchRecord {
   openingName: string | null;
   themeId: string;
   newBadges: string[];
+  savedLabel?: string;
   analysis?: MatchAnalysisResult;
 }
 
@@ -298,7 +299,8 @@ export interface StreakStats {
 }
 
 export function computeStreakStats(records: MatchRecord[]): StreakStats {
-  if (!records || records.length === 0) {
+  const completed = (records || []).filter((m) => m && m.termination !== 'saved');
+  if (completed.length === 0) {
     return {
       currentType: 'none',
       currentCount: 0,
@@ -310,11 +312,11 @@ export function computeStreakStats(records: MatchRecord[]): StreakStats {
 
   let currentType: 'win' | 'loss' | 'none' = 'none';
   let currentCount = 0;
-  const firstResult = records[0].result;
+  const firstResult = completed[0].result;
   if (firstResult === 'win' || firstResult === 'loss') {
     currentType = firstResult;
-    for (let i = 0; i < records.length; i++) {
-      if (records[i].result === firstResult) {
+    for (let i = 0; i < completed.length; i++) {
+      if (completed[i].result === firstResult) {
         currentCount++;
       } else {
         break;
@@ -326,8 +328,8 @@ export function computeStreakStats(records: MatchRecord[]): StreakStats {
   let worstLossStreak = 0;
   let runWin = 0;
   let runLoss = 0;
-  for (let i = records.length - 1; i >= 0; i--) {
-    const r = records[i].result;
+  for (let i = completed.length - 1; i >= 0; i--) {
+    const r = completed[i].result;
     if (r === 'win') {
       runWin++;
       runLoss = 0;
@@ -342,7 +344,7 @@ export function computeStreakStats(records: MatchRecord[]): StreakStats {
     }
   }
 
-  const recentForm = records
+  const recentForm = completed
     .slice(0, 5)
     .map((m) => m.result)
     .reverse();

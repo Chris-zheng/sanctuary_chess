@@ -63,6 +63,7 @@ export default defineConfig(({ mode }) => {
           manualChunks(id) {
             if (id.includes('node_modules/three')) return 'three';
             if (id.includes('node_modules/react')) return 'react';
+            if (id.includes('node_modules/chess.js')) return 'chess';
             return undefined;
           },
         },

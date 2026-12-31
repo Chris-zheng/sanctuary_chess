@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { AnalyzedMoveItem, MatchRecord, MoveQuality } from '../data/matchRecords';
 import type { ReplayCell, ReplayFrame, ReplayPieceType } from '../ai/gameReplay';
 import type { LivePositionHint, MoveRationale } from '../ai/moveExplanation';
 import { formatEloLabel } from '../ai/trainingData';
 import { uciToCoords } from '../ai/stockfishAgent';
 import { formatEvalWhite, formatUciReadable } from '../ai/postGameAnalyzer';
+import { wizardAudio } from '../audio/wizardAudio';
+import { pieceCharToType, squareToPan } from '../audio/proceduralSynth';
 import { type Locale, UI_TEXT } from '../i18n/locale';
 
 interface GameReviewBoardProps {
@@ -211,12 +213,53 @@ export const GameReviewBoard: React.FC<GameReviewBoardProps> = ({
   const [manualFlip, setManualFlip] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [showArrows, setShowArrows] = useState(true);
+  const prevAudioStepRef = useRef<{ matchId: string; ply: number }>({
+    matchId: match.id,
+    ply: clampedPly,
+  });
 
   // Reset playback and manual flip when switching match
   useEffect(() => {
     setManualFlip(false);
     setIsPlaying(false);
+    prevAudioStepRef.current = { matchId: match.id, ply: clampedPly };
   }, [match.id]);
+
+  // Play tactile stone impact & crystal chime feedback when stepping through replay moves
+  useEffect(() => {
+    const prev = prevAudioStepRef.current;
+    if (prev.matchId !== match.id) {
+      prevAudioStepRef.current = { matchId: match.id, ply: clampedPly };
+      return;
+    }
+    if (prev.ply === clampedPly) return;
+    prevAudioStepRef.current = { matchId: match.id, ply: clampedPly };
+    if (clampedPly <= 0 || !frame) return;
+
+    const toSq = frame.uci && frame.uci.length >= 4 ? frame.uci.slice(2, 4) : '';
+    const isFlipped = (match.playerColor === 'b') !== manualFlip;
+    const pan = squareToPan(toSq, isFlipped);
+    const san = frame.displayMove || '';
+    const movedCell =
+      frame.lastMove && frame.board?.[frame.lastMove.toR]?.[frame.lastMove.toC]
+        ? frame.board[frame.lastMove.toR][frame.lastMove.toC]
+        : null;
+    const pieceType = pieceCharToType(movedCell?.type || 'p');
+
+    if (san.includes('=')) {
+      wizardAudio.playPromotion(pan);
+    } else if (san.includes('x') || san.includes('×')) {
+      wizardAudio.playCaptureContact(pieceType, 'pawn', pan);
+      wizardAudio.playCaptureImpact('pawn', pan);
+    } else if (san.startsWith('O-O')) {
+      wizardAudio.playCastle(pan);
+    } else {
+      wizardAudio.playMoveLand(pieceType, pan);
+    }
+    if (san.endsWith('+')) {
+      wizardAudio.playCheck(false);
+    }
+  }, [match.id, match.playerColor, manualFlip, clampedPly, frame]);
 
   // Auto-play timer
   useEffect(() => {

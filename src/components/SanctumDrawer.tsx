@@ -31,6 +31,12 @@ import type {
   SparringStrictness,
   SparringThreatTiming,
 } from '../../shared/sparringCoach';
+import {
+  DEFAULT_LIGHTING_CONFIG,
+  LIGHTING_PRESETS,
+  type LightingConfig,
+  type LightingPresetId,
+} from '../vfx/lightingConfig';
 
 export interface LiveEvalState {
   cpWhite: number;
@@ -72,6 +78,7 @@ export interface EngineConfigState {
   aiThinking: boolean;
   activePieceSetId: PieceSetId;
   activeThemeId: string;
+  lighting?: LightingConfig;
   graphicsQuality?: 'auto' | 'balanced' | 'ultra';
   isLiteGraphics?: boolean;
   cathedralLoaded?: boolean;
@@ -133,6 +140,9 @@ interface SanctumDrawerProps {
   onOpenOpeningTrainer: () => void;
   onOpenMasterTheater: () => void;
   onSelectGraphicsQuality?: (mode: 'auto' | 'balanced' | 'ultra') => void;
+  onSelectLightingPreset?: (preset: LightingPresetId) => void;
+  onUpdateLighting?: (partial: Partial<LightingConfig>) => void;
+  onResetLighting?: () => void;
 }
 
 export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
@@ -166,9 +176,13 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
   onOpenOpeningTrainer,
   onOpenMasterTheater,
   onSelectGraphicsQuality,
+  onSelectLightingPreset,
+  onUpdateLighting,
+  onResetLighting,
 }) => {
   const isEn = locale === 'en';
   const t = UI_TEXT[locale];
+  const lighting = config.lighting || DEFAULT_LIGHTING_CONFIG;
   const currentMode = getTrainingMode(config.aiTrainingMode);
   const currentModeText = isEn
     ? TRAINING_MODE_EN[currentMode.id] || currentMode
@@ -778,6 +792,118 @@ export const SanctumDrawer: React.FC<SanctumDrawerProps> = ({
               </div>
             )}
           </section>
+
+          {(onSelectLightingPreset || onUpdateLighting) && (
+            <section className="sanctum-section" id="sanctum-lighting-section">
+              <div className="sanctum-section-head">
+                <h3>{t.secLighting}</h3>
+                {onResetLighting && (
+                  <button
+                    type="button"
+                    id="btn-lighting-reset"
+                    className="sanctum-link-btn"
+                    onClick={onResetLighting}
+                  >
+                    {t.lightingReset}
+                  </button>
+                )}
+              </div>
+
+              {onSelectLightingPreset && (
+                <div className="lighting-preset-grid" role="group" aria-label={t.lightingPresetLabel}>
+                  {LIGHTING_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      id={`btn-lighting-preset-${preset.id}`}
+                      className={`lighting-preset-btn ${lighting.preset === preset.id ? 'active' : ''}`}
+                      onClick={() => onSelectLightingPreset(preset.id)}
+                    >
+                      <span className={`lighting-swatch lighting-swatch-${preset.id}`} aria-hidden="true" />
+                      <span className="lighting-preset-copy">
+                        <span className="lighting-preset-name">
+                          {isEn ? preset.labelEn : preset.labelZh}
+                        </span>
+                        <span className="lighting-preset-desc">
+                          {isEn ? preset.descEn : preset.descZh}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {onUpdateLighting && (
+                <div className="lighting-sliders-stack">
+                  <div className="sanctum-volume-row">
+                    <span>{t.lightingBrightness}</span>
+                    <input
+                      id="slider-lighting-brightness"
+                      type="range"
+                      min={65}
+                      max={165}
+                      step={5}
+                      value={Math.round(lighting.brightness * 100)}
+                      onChange={(e) =>
+                        onUpdateLighting({ brightness: Number(e.target.value) / 100 })
+                      }
+                      aria-label={t.lightingBrightness}
+                    />
+                    <span className="sanctum-volume-val">{Math.round(lighting.brightness * 100)}%</span>
+                  </div>
+
+                  <div className="sanctum-volume-row">
+                    <span>{t.lightingTorch}</span>
+                    <input
+                      id="slider-lighting-torch"
+                      type="range"
+                      min={0}
+                      max={160}
+                      step={5}
+                      value={Math.round(lighting.torchIntensity * 100)}
+                      onChange={(e) =>
+                        onUpdateLighting({ torchIntensity: Number(e.target.value) / 100 })
+                      }
+                      aria-label={t.lightingTorch}
+                    />
+                    <span className="sanctum-volume-val">
+                      {Math.round(lighting.torchIntensity * 100)}%
+                    </span>
+                  </div>
+
+                  <div className="sanctum-volume-row">
+                    <span>{t.lightingGodRays}</span>
+                    <input
+                      id="slider-lighting-godrays"
+                      type="range"
+                      min={0}
+                      max={150}
+                      step={5}
+                      value={Math.round(lighting.godRays * 100)}
+                      onChange={(e) =>
+                        onUpdateLighting({ godRays: Number(e.target.value) / 100 })
+                      }
+                      aria-label={t.lightingGodRays}
+                    />
+                    <span className="sanctum-volume-val">{Math.round(lighting.godRays * 100)}%</span>
+                  </div>
+
+                  <label className="sanctum-toggle-row">
+                    <div>
+                      <span className="sanctum-toggle-name">{t.lightingShadows}</span>
+                      <span className="sanctum-toggle-sub">{t.lightingShadowsSub}</span>
+                    </div>
+                    <input
+                      id="toggle-lighting-shadows"
+                      type="checkbox"
+                      checked={Boolean(lighting.shadowsEnabled)}
+                      onChange={(e) => onUpdateLighting({ shadowsEnabled: e.target.checked })}
+                    />
+                  </label>
+                </div>
+              )}
+            </section>
+          )}
         </div>
       </aside>
     </>

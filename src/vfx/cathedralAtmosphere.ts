@@ -248,14 +248,26 @@ export class CathedralAtmosphereSystem {
 
   private readonly disposables: Array<{ dispose: () => void }> = [];
   private readonly godRayMaterials: THREE.ShaderMaterial[] = [];
+  private readonly godRayMeshes: THREE.Mesh[] = [];
   private readonly floorPoolMaterials: THREE.ShaderMaterial[] = [];
   private readonly torchFlameMaterials: THREE.ShaderMaterial[] = [];
+  private readonly torchFlameMeshes: THREE.Mesh[] = [];
   private readonly torchEmberMaterials: THREE.ShaderMaterial[] = [];
   private readonly torchHaloSprites: THREE.Sprite[] = [];
+  private godRayGroup: THREE.Group | null = null;
+  private floorPoolGroup: THREE.Group | null = null;
   private dustMotesMaterial: THREE.ShaderMaterial | null = null;
+  private dustMotesGeom: THREE.BufferGeometry | null = null;
+  private dustMotesTotal = 0;
   private risingEmbersMaterial: THREE.ShaderMaterial | null = null;
+  private risingEmbersGeom: THREE.BufferGeometry | null = null;
+  private risingEmbersPoints: THREE.Points | null = null;
+  private risingEmbersTotal = 0;
 
   private fadeOpacity = 1.0;
+  private godRayScale = 1.0;
+  private torchScale = 1.0;
+  private performanceLite = false;
   private northColor = new THREE.Color(0x9bc4ff);
   private southColor = new THREE.Color(0xffb85c);
   private torchCoreColor = new THREE.Color(0xffdfa0);
@@ -287,6 +299,7 @@ export class CathedralAtmosphereSystem {
   private buildVolumetricGodRays(): void {
     const shaftGroup = new THREE.Group();
     shaftGroup.name = 'Cathedral_Volumetric_GodRays';
+    this.godRayGroup = shaftGroup;
 
     // Shared open-ended tapered cone/frustum geometry oriented along +Y (y in [-0.5, +0.5])
     // Top (y = +0.5) is the stained-glass window origin; Bottom (y = -0.5) is the floor dispersion.
@@ -447,6 +460,9 @@ export class CathedralAtmosphereSystem {
         mesh.castShadow = false;
         mesh.receiveShadow = false;
         mesh.frustumCulled = false;
+        mesh.matrixAutoUpdate = false;
+        mesh.updateMatrix();
+        this.godRayMeshes.push(mesh);
         shaftGroup.add(mesh);
       }
     }
@@ -457,6 +473,7 @@ export class CathedralAtmosphereSystem {
   private buildFloorLightPools(): void {
     const poolGroup = new THREE.Group();
     poolGroup.name = 'Cathedral_GodRay_FloorPools';
+    this.floorPoolGroup = poolGroup;
 
     const poolGeom = new THREE.PlaneGeometry(1, 1);
     poolGeom.rotateX(-Math.PI / 2);
@@ -531,6 +548,8 @@ export class CathedralAtmosphereSystem {
       mesh.scale.set(fp.rx * 2, 1, fp.rz * 2);
       mesh.rotation.y = fp.rotY;
       mesh.renderOrder = 3;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
       poolGroup.add(mesh);
     }
 
@@ -632,6 +651,8 @@ export class CathedralAtmosphereSystem {
     });
     this.disposables.push(mat);
     this.dustMotesMaterial = mat;
+    this.dustMotesGeom = geom;
+    this.dustMotesTotal = count;
 
     const pts = new THREE.Points(geom, mat);
     pts.name = 'Cathedral_Sunbeam_DustMotes';
@@ -947,6 +968,7 @@ export class CathedralAtmosphereSystem {
       const flameMesh = new THREE.Mesh(flameGeom, flameMat);
       flameMesh.position.set(0.36, 0.28, 0.0);
       flameMesh.renderOrder = 11;
+      this.torchFlameMeshes.push(flameMesh);
       sconce.add(flameMesh);
 
       const haloMat = new THREE.SpriteMaterial({
@@ -1066,35 +1088,90 @@ export class CathedralAtmosphereSystem {
     });
     this.disposables.push(mat);
     this.risingEmbersMaterial = mat;
+    this.risingEmbersGeom = geom;
+    this.risingEmbersTotal = total;
 
     const pts = new THREE.Points(geom, mat);
     pts.name = 'Cathedral_Rising_Embers';
     pts.renderOrder = 12;
     pts.frustumCulled = false;
+    this.risingEmbersPoints = pts;
     this.root.add(pts);
   }
 
-  public setFadeOpacity(opacity: number): void {
-    const clamped = Math.max(0, Math.min(1, opacity));
-    this.fadeOpacity = clamped;
-    this.root.visible = clamped > 0.005;
-    this.sharedStoneUniforms.uAtmosOpacity.value = clamped;
+  private syncOpacityAndVisibility(): void {
+    const f = this.fadeOpacity;
+    const rayScale = f * this.godRayScale;
+    const torchVis = f > 0.005 && this.torchScale > 0.01;
+    const rayVis = f > 0.005 && this.godRayScale > 0.01;
+    const torchOp = f * Math.min(1.35, this.torchScale);
 
+    this.root.visible = f > 0.005;
+    this.sharedStoneUniforms.uAtmosOpacity.value = f * Math.max(0.12, this.godRayScale);
+
+    if (this.godRayGroup) {
+      this.godRayGroup.visible = rayVis;
+    }
+    if (this.floorPoolGroup) {
+      this.floorPoolGroup.visible = rayVis;
+    }
     for (let i = 0; i < this.godRayMaterials.length; i++) {
-      this.godRayMaterials[i].uniforms.uOpacityScale.value = clamped;
+      this.godRayMaterials[i].uniforms.uOpacityScale.value = rayScale;
+      if (this.godRayMeshes[i]) {
+        // In lite/fast mode keep outer primary shafts and skip nested inner cones to cut overdraw in half
+        this.godRayMeshes[i].visible = !this.performanceLite || i % 2 === 0;
+      }
     }
     for (let i = 0; i < this.floorPoolMaterials.length; i++) {
-      this.floorPoolMaterials[i].uniforms.uOpacityScale.value = clamped;
+      this.floorPoolMaterials[i].uniforms.uOpacityScale.value = rayScale;
     }
     for (let i = 0; i < this.torchFlameMaterials.length; i++) {
-      this.torchFlameMaterials[i].uniforms.uOpacityScale.value = clamped;
+      this.torchFlameMaterials[i].uniforms.uOpacityScale.value = torchOp;
+      if (this.torchFlameMeshes[i]) {
+        this.torchFlameMeshes[i].visible = torchVis;
+      }
+      if (this.torchHaloSprites[i]) {
+        this.torchHaloSprites[i].visible = torchVis;
+      }
     }
     if (this.dustMotesMaterial) {
-      this.dustMotesMaterial.uniforms.uOpacityScale.value = clamped;
+      this.dustMotesMaterial.uniforms.uOpacityScale.value = f * Math.max(0.12, this.godRayScale);
     }
     if (this.risingEmbersMaterial) {
-      this.risingEmbersMaterial.uniforms.uOpacityScale.value = clamped;
+      this.risingEmbersMaterial.uniforms.uOpacityScale.value = torchOp;
     }
+    if (this.risingEmbersPoints) {
+      this.risingEmbersPoints.visible = torchVis;
+    }
+  }
+
+  public setLightingControls(opts: { godRays?: number; torchIntensity?: number }): void {
+    if (typeof opts.godRays === 'number' && Number.isFinite(opts.godRays)) {
+      this.godRayScale = Math.max(0, Math.min(1.5, opts.godRays));
+    }
+    if (typeof opts.torchIntensity === 'number' && Number.isFinite(opts.torchIntensity)) {
+      this.torchScale = Math.max(0, Math.min(1.6, opts.torchIntensity));
+    }
+    this.syncOpacityAndVisibility();
+  }
+
+  public setPerformanceLite(lite: boolean): void {
+    this.performanceLite = Boolean(lite);
+    if (this.dustMotesGeom) {
+      this.dustMotesGeom.setDrawRange(0, this.performanceLite ? Math.min(110, this.dustMotesTotal) : this.dustMotesTotal);
+    }
+    if (this.risingEmbersGeom) {
+      this.risingEmbersGeom.setDrawRange(
+        0,
+        this.performanceLite ? Math.min(54, this.risingEmbersTotal) : this.risingEmbersTotal
+      );
+    }
+    this.syncOpacityAndVisibility();
+  }
+
+  public setFadeOpacity(opacity: number): void {
+    this.fadeOpacity = Math.max(0, Math.min(1, opacity));
+    this.syncOpacityAndVisibility();
   }
 
   public applyTheme(atm: AtmosphereThemeSpec | null | undefined): void {
@@ -1152,46 +1229,52 @@ export class CathedralAtmosphereSystem {
 
     const flL = evaluateOrganicFlameFlicker(elapsedTotal, 1.3);
     const flR = evaluateOrganicFlameFlicker(elapsedTotal, 5.8);
-    this.sharedStoneUniforms.uBrazierFlicker.value.set(flL, flR);
+    const ts = this.torchScale;
+    this.sharedStoneUniforms.uBrazierFlicker.value.set(flL * ts, flR * ts);
 
     // 4 independent torch flicker channels shared across the 6 column sconces in stone GI shader
-    const t0 = evaluateOrganicFlameFlicker(elapsedTotal, CATHEDRAL_TORCH_ANCHORS[0].seed);
-    const t1 = evaluateOrganicFlameFlicker(elapsedTotal, CATHEDRAL_TORCH_ANCHORS[1].seed);
-    const t2 = evaluateOrganicFlameFlicker(elapsedTotal, CATHEDRAL_TORCH_ANCHORS[2].seed);
-    const t3 = evaluateOrganicFlameFlicker(elapsedTotal, CATHEDRAL_TORCH_ANCHORS[4].seed);
+    const t0 = evaluateOrganicFlameFlicker(elapsedTotal, CATHEDRAL_TORCH_ANCHORS[0].seed) * ts;
+    const t1 = evaluateOrganicFlameFlicker(elapsedTotal, CATHEDRAL_TORCH_ANCHORS[1].seed) * ts;
+    const t2 = evaluateOrganicFlameFlicker(elapsedTotal, CATHEDRAL_TORCH_ANCHORS[2].seed) * ts;
+    const t3 = evaluateOrganicFlameFlicker(elapsedTotal, CATHEDRAL_TORCH_ANCHORS[4].seed) * ts;
     this.sharedStoneUniforms.uTorchFlicker.value.set(t0, t1, t2, t3);
 
-    for (let i = 0; i < this.godRayMaterials.length; i++) {
-      this.godRayMaterials[i].uniforms.uTime.value = elapsedTotal;
-    }
-    for (let i = 0; i < this.floorPoolMaterials.length; i++) {
-      this.floorPoolMaterials[i].uniforms.uTime.value = elapsedTotal;
-    }
-    for (let i = 0; i < this.torchFlameMaterials.length; i++) {
-      const m = this.torchFlameMaterials[i];
-      const seed = (m.userData.seed as number) || 0;
-      const fl = evaluateOrganicFlameFlicker(elapsedTotal, seed);
-      m.uniforms.uTime.value = elapsedTotal;
-      m.uniforms.uFlicker.value = fl;
-      if (this.torchEmberMaterials[i]) {
-        this.torchEmberMaterials[i].uniforms.uTime.value = elapsedTotal;
-        this.torchEmberMaterials[i].uniforms.uFlicker.value = fl;
+    if (this.godRayScale > 0.01) {
+      for (let i = 0; i < this.godRayMaterials.length; i++) {
+        this.godRayMaterials[i].uniforms.uTime.value = elapsedTotal;
       }
-      const sp = this.torchHaloSprites[i];
-      if (sp) {
-        const baseOp = (sp.userData.baseOpacity as number) || 0.46;
-        sp.material.opacity = baseOp * (0.76 + 0.34 * fl) * this.fadeOpacity;
-        const sx = (sp.userData.baseScaleX as number) || 1.45;
-        const sy = (sp.userData.baseScaleY as number) || 1.55;
-        const scalePulse = 0.92 + 0.14 * fl;
-        sp.scale.set(sx * scalePulse, sy * scalePulse, 1.0);
+      for (let i = 0; i < this.floorPoolMaterials.length; i++) {
+        this.floorPoolMaterials[i].uniforms.uTime.value = elapsedTotal;
+      }
+    }
+    if (ts > 0.01) {
+      const haloScaleOp = Math.min(1.35, ts);
+      for (let i = 0; i < this.torchFlameMaterials.length; i++) {
+        const m = this.torchFlameMaterials[i];
+        const seed = (m.userData.seed as number) || 0;
+        const fl = evaluateOrganicFlameFlicker(elapsedTotal, seed);
+        m.uniforms.uTime.value = elapsedTotal;
+        m.uniforms.uFlicker.value = fl;
+        if (this.torchEmberMaterials[i]) {
+          this.torchEmberMaterials[i].uniforms.uTime.value = elapsedTotal;
+          this.torchEmberMaterials[i].uniforms.uFlicker.value = fl * Math.max(0.25, ts);
+        }
+        const sp = this.torchHaloSprites[i];
+        if (sp) {
+          const baseOp = (sp.userData.baseOpacity as number) || 0.46;
+          sp.material.opacity = baseOp * (0.76 + 0.34 * fl) * this.fadeOpacity * haloScaleOp;
+          const sx = (sp.userData.baseScaleX as number) || 1.45;
+          const sy = (sp.userData.baseScaleY as number) || 1.55;
+          const scalePulse = (0.92 + 0.14 * fl) * (0.8 + 0.2 * haloScaleOp);
+          sp.scale.set(sx * scalePulse, sy * scalePulse, 1.0);
+        }
       }
     }
 
     if (this.dustMotesMaterial) {
       this.dustMotesMaterial.uniforms.uTime.value = elapsedTotal;
     }
-    if (this.risingEmbersMaterial) {
+    if (this.risingEmbersMaterial && ts > 0.01) {
       this.risingEmbersMaterial.uniforms.uTime.value = elapsedTotal;
     }
 
@@ -1204,6 +1287,9 @@ export class CathedralAtmosphereSystem {
       floorPoolCount: this.floorPoolMaterials.length,
       torchCount: this.torchFlameMaterials.length,
       fadeOpacity: Number(this.fadeOpacity.toFixed(3)),
+      godRayScale: Number(this.godRayScale.toFixed(2)),
+      torchScale: Number(this.torchScale.toFixed(2)),
+      performanceLite: this.performanceLite,
       visible: this.root.visible,
       brazierFlicker: [
         Number(this.sharedStoneUniforms.uBrazierFlicker.value.x.toFixed(3)),

@@ -7,6 +7,14 @@ import { WizardMagicVFX } from './vfx/magicEffects.ts';
 import { StoneDestructionSystem } from './vfx/stoneDestruction.ts';
 import { CathedralTrophyWall } from './vfx/trophyWall.ts';
 import { CathedralAtmosphereSystem } from './vfx/cathedralAtmosphere.ts';
+import {
+  DEFAULT_LIGHTING_CONFIG,
+  applyLightingPresetToConfig,
+  getLightingPresetSpec,
+  loadStoredLightingConfig,
+  normalizeLightingConfig,
+  saveLightingConfig
+} from './vfx/lightingConfig.ts';
 import { OpponentFigure } from './vfx/opponentFigure.ts';
 import { getPieceThemeById } from './themes/pieceThemes.ts';
 import {
@@ -984,6 +992,25 @@ export function initWizardChess() {
 
     // Dynamic Volumetric God-Rays, Sunbeam Dust Motes & Flickering Gothic Column Torch Sconces
     const cathedralAtmosphere = new CathedralAtmosphereSystem(scene);
+    let lightingConfig = loadStoredLightingConfig();
+    cathedralAtmosphere.setPerformanceLite(isLiteGraphicsActive());
+    const _lightingTmpColorA = new THREE.Color();
+    const _lightingTmpColorB = new THREE.Color();
+    const themeLightingBase = {
+      exposure: 1.18,
+      envIntensity: 0.62,
+      hemiIntensity: 1.4,
+      hemiSky: 0xd0dffc,
+      hemiGround: 0x3b2c20,
+      keyIntensity: 2.8,
+      keyColor: 0xfff5e4,
+      rimIntensity: 1.25,
+      southFillIntensity: 0.46,
+      boardFaceSouthIntensity: 1.25,
+      boardFaceNorthIntensity: 1.05,
+      fogColor: 0x0b0f18,
+    };
+    let atmosThrottleTick = 0;
     cathedralAtmosphere.setFadeOpacity(0);
 
     // Consolidated Window Point Lights (4 side-aisle + 2 end-wall lights instead of 22 separate PointLights;
@@ -2009,9 +2036,13 @@ export function initWizardChess() {
         } catch {}
       }
       const lite = isLiteGraphicsActive();
+      cathedralAtmosphere.setPerformanceLite(lite);
       renderer.setPixelRatio(getTargetPixelRatio());
       renderer.setSize(window.innerWidth, window.innerHeight);
       if (!isSoftwareGl) {
+        const allowShadows = Boolean(lightingConfig.shadowsEnabled);
+        keyLight.castShadow = allowShadows;
+        renderer.shadowMap.enabled = allowShadows;
         renderer.shadowMap.type = lite ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
         const targetShadow = lite ? 512 : 1024;
         if (keyLight.shadow.mapSize.width !== targetShadow) {
@@ -2022,7 +2053,9 @@ export function initWizardChess() {
             keyLight.shadow.map = null;
           }
         }
-        renderer.shadowMap.needsUpdate = true;
+        if (allowShadows) {
+          renderer.shadowMap.needsUpdate = true;
+        }
       }
       notifyConfigChange();
     }
@@ -2278,6 +2311,12 @@ export function initWizardChess() {
 
           setWallStoneLook(0);
           setFloorStoneLook(0);
+          // Freeze transform matrices on static cathedral architecture to eliminate redundant per-frame matrix updates
+          cathedralRoot.updateMatrixWorld(true);
+          cathedralRoot.traverse((node) => {
+            node.matrixAutoUpdate = false;
+            node.updateMatrix();
+          });
           cathedralRootRef = cathedralRoot;
           scene.add(cathedralRoot);
           instantAltarStandIn.visible = false;
@@ -2330,16 +2369,21 @@ export function initWizardChess() {
       }
 
       // Real users (especially iPad & mobile): hide overlay immediately so the procedural board
-      // & Home screen become interactive in <1s; stream cathedral & statues concurrently in background.
+      // & Home screen become interactive in <1s; stream cathedral & statues after first paint.
       if (loaderBar) loaderBar.style.width = '100%';
       document.getElementById('loading-overlay')?.classList.add('hidden');
 
-      window.setTimeout(() => {
+      const hydrateSecondaryAssets = () => {
         void loadCathedralInBackground();
         if (activePieceSetId === 'wizard_statue') {
           void ensureWizardStatuesLoaded();
         }
-      }, 60);
+      };
+      if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(hydrateSecondaryAssets, { timeout: 220 });
+      } else {
+        window.setTimeout(hydrateSecondaryAssets, 80);
+      }
     }
 
     // Pre-allocated, pre-warmed capture fracture material so impacts never trigger mid-animation shader compiles
@@ -2894,6 +2938,64 @@ export function initWizardChess() {
       notifyConfigChange();
     }
 
+    function saveCurrentGameReplay(customLabel) {
+      if (!uciMoveHistory || uciMoveHistory.length === 0) {
+        return { ok: false, reason: 'no_moves' };
+      }
+
+      // Avoid duplicating if the exact same finished game is already saved
+      if (
+        lastRecordedMatch &&
+        lastRecordedMatch.movesCount === uciMoveHistory.length &&
+        lastRecordedMatch.startFen === currentStartFen &&
+        lastRecordedMatch.uciMoves[lastRecordedMatch.uciMoves.length - 1] ===
+          uciMoveHistory[uciMoveHistory.length - 1]
+      ) {
+        return { ok: true, record: lastRecordedMatch, alreadySaved: true };
+      }
+
+      const tc = getTimeControlById(timeControlId);
+      const isFinished = Boolean(gameOver && gameEndMeta);
+      const result = isFinished ? gameEndMeta.result : 'draw';
+      const winnerColor = isFinished
+        ? gameEndMeta.winnerColor === 'draw'
+          ? null
+          : gameEndMeta.winnerColor
+        : null;
+      const termination = isFinished ? gameEndMeta.termination : 'saved';
+
+      const record = {
+        id: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: Date.now(),
+        playerColor: playerColor === 'b' ? 'b' : 'w',
+        aiElo,
+        aiEloLabel: getEloPreset(aiElo).label,
+        trainingMode: aiTrainingMode,
+        trainingModeName: getTrainingMode(aiTrainingMode).name,
+        trainingGoal: aiTrainingGoal,
+        trainingGoalName: getTrainingGoal(aiTrainingGoal).name,
+        timeControlId: tc.id,
+        timeControlLabel: tc.label,
+        result,
+        winnerColor,
+        termination,
+        movesCount: uciMoveHistory.length,
+        uciMoves: [...uciMoveHistory],
+        displayMoves: [...displayMoveHistory],
+        startFen: currentStartFen,
+        openingName: detectedOpening,
+        themeId: activeThemeId,
+        newBadges: [],
+        savedLabel:
+          typeof customLabel === 'string' && customLabel.trim() ? customLabel.trim() : undefined,
+      };
+
+      saveMatchRecord(record);
+      lastRecordedMatch = record;
+      notifyConfigChange();
+      return { ok: true, record, alreadySaved: false };
+    }
+
     function buildMinimapSnapshot() {
       let checkedKing = null;
       if (lastCheckedSide) {
@@ -3020,6 +3122,7 @@ export function initWizardChess() {
         aiThinking,
         activePieceSetId,
         activeThemeId,
+        lighting: { ...lightingConfig },
         graphicsQuality,
         isLiteGraphics: isLiteGraphicsActive(),
         cathedralLoaded,
@@ -3330,29 +3433,26 @@ export function initWizardChess() {
       darkSqMat.metalness = theme.board.darkMetalness;
       darkSqMat.needsUpdate = true;
 
-      // Balance studio reflections & exposure so white marble never clips while dark pieces gleam cleanly
-      if ('environmentIntensity' in scene) {
-        scene.environmentIntensity = isMarble ? 0.64 : isWood ? 0.52 : hasPieceMaps ? 0.44 : 0.26;
-      }
-      renderer.toneMappingExposure = isMarble ? 1.12 : isWood ? 1.15 : hasPieceMaps ? 1.18 : 1.24;
+      // Capture theme lighting baselines so user lighting controls compose cleanly with any piece theme
+      themeLightingBase.envIntensity = isMarble ? 0.64 : isWood ? 0.52 : hasPieceMaps ? 0.44 : 0.26;
+      themeLightingBase.exposure = isMarble ? 1.12 : isWood ? 1.15 : hasPieceMaps ? 1.18 : 1.24;
+      themeLightingBase.rimIntensity = isMarble ? 1.48 : isWood ? 1.28 : hasPieceMaps ? 1.12 : 0.72;
+      themeLightingBase.southFillIntensity = isClassic ? 0.36 : 0.46;
 
       magicVfx.setPalette(theme.magic);
 
       // Transform full cathedral atmosphere, lighting, braziers, fog & 3D Opponent to match theme
       if (theme.atmosphere) {
         const atm = theme.atmosphere;
-        if (scene.fog && scene.fog.color) {
-          scene.fog.color.setHex(atm.fogColor);
-        }
-        hemiLight.color.setHex(atm.hemiSky);
-        hemiLight.groundColor.setHex(atm.hemiGround);
-        hemiLight.intensity = atm.hemiIntensity;
-        keyLight.color.setHex(atm.keyLight);
-        keyLight.intensity = atm.keyIntensity;
+        themeLightingBase.fogColor = atm.fogColor;
+        themeLightingBase.hemiSky = atm.hemiSky;
+        themeLightingBase.hemiGround = atm.hemiGround;
+        themeLightingBase.hemiIntensity = atm.hemiIntensity;
+        themeLightingBase.keyColor = atm.keyLight;
+        themeLightingBase.keyIntensity = atm.keyIntensity;
+
         rimLight.color.setHex(atm.rimLight);
-        rimLight.intensity = isMarble ? 1.48 : isWood ? 1.28 : hasPieceMaps ? 1.12 : 0.72;
         southFillLight.color.setHex(atm.southFill);
-        southFillLight.intensity = isClassic ? 0.36 : 0.46;
 
         for (let i = 0; i < brazierLights.length; i++) {
           brazierLights[i].color.setHex(atm.brazierLight);
@@ -3384,8 +3484,106 @@ export function initWizardChess() {
 
       opponentFigure.applyTheme(theme);
       wizardAudio.setTheme(activeThemeId);
-      renderer.shadowMap.needsUpdate = true;
+      applyLightingConfig(undefined, false);
+      if (renderer.shadowMap.enabled) {
+        renderer.shadowMap.needsUpdate = true;
+      }
       notifyConfigChange();
+    }
+
+    function applyLightingConfig(nextPartial, shouldNotify = true) {
+      if (nextPartial) {
+        lightingConfig = normalizeLightingConfig(nextPartial, lightingConfig);
+        saveLightingConfig(lightingConfig);
+      }
+      const spec = getLightingPresetSpec(lightingConfig.preset);
+      const bright = lightingConfig.brightness;
+
+      renderer.toneMappingExposure = Math.max(
+        0.55,
+        Math.min(2.25, themeLightingBase.exposure * spec.exposureMul * bright)
+      );
+      if ('environmentIntensity' in scene) {
+        scene.environmentIntensity =
+          themeLightingBase.envIntensity * spec.envMul * (0.72 + 0.28 * bright);
+      }
+
+      // Apply preset color tint harmoniously over the active piece theme's palette
+      _lightingTmpColorA.setHex(themeLightingBase.hemiSky);
+      if (spec.hemiTintHex !== null && spec.hemiTintMix > 0) {
+        _lightingTmpColorB.setHex(spec.hemiTintHex);
+        _lightingTmpColorA.lerp(_lightingTmpColorB, spec.hemiTintMix);
+      }
+      hemiLight.color.copy(_lightingTmpColorA);
+      hemiLight.groundColor.setHex(themeLightingBase.hemiGround);
+      hemiLight.intensity = themeLightingBase.hemiIntensity * spec.hemiMul * (0.75 + 0.25 * bright);
+
+      _lightingTmpColorA.setHex(themeLightingBase.keyColor);
+      if (spec.keyTintHex !== null && spec.keyTintMix > 0) {
+        _lightingTmpColorB.setHex(spec.keyTintHex);
+        _lightingTmpColorA.lerp(_lightingTmpColorB, spec.keyTintMix);
+      }
+      keyLight.color.copy(_lightingTmpColorA);
+      keyLight.intensity = themeLightingBase.keyIntensity * spec.keyMul * bright;
+
+      rimLight.intensity = themeLightingBase.rimIntensity * spec.rimMul * (0.78 + 0.22 * bright);
+      southFillLight.intensity =
+        themeLightingBase.southFillIntensity * spec.fillMul * (0.76 + 0.24 * bright);
+      boardFaceLightSouth.intensity =
+        themeLightingBase.boardFaceSouthIntensity * (0.74 + 0.26 * bright);
+      boardFaceLightNorth.intensity =
+        themeLightingBase.boardFaceNorthIntensity * (0.74 + 0.26 * bright);
+
+      if (scene.fog && scene.fog.color) {
+        _lightingTmpColorA.setHex(themeLightingBase.fogColor);
+        if (spec.fogTintHex !== null && spec.fogTintMix > 0) {
+          _lightingTmpColorB.setHex(spec.fogTintHex);
+          _lightingTmpColorA.lerp(_lightingTmpColorB, spec.fogTintMix);
+        }
+        scene.fog.color.copy(_lightingTmpColorA);
+      }
+
+      if (!isSoftwareGl) {
+        const allowShadows = Boolean(lightingConfig.shadowsEnabled);
+        keyLight.castShadow = allowShadows;
+        renderer.shadowMap.enabled = allowShadows;
+        if (allowShadows) {
+          renderer.shadowMap.needsUpdate = true;
+        }
+      }
+
+      cathedralAtmosphere.setLightingControls({
+        godRays: lightingConfig.godRays,
+        torchIntensity: lightingConfig.torchIntensity,
+      });
+
+      const torchScale = lightingConfig.torchIntensity;
+      for (let i = 0; i < brazierLights.length; i++) {
+        const pLight = brazierLights[i];
+        const baseInt = pLight.userData.baseIntensity || 3.2;
+        pLight.intensity = baseInt * torchScale;
+      }
+      for (let i = 0; i < brazierGlowSprites.length; i++) {
+        const sp = brazierGlowSprites[i];
+        sp.visible = torchScale > 0.01;
+      }
+
+      if (shouldNotify) {
+        notifyConfigChange();
+      }
+      return { ...lightingConfig };
+    }
+
+    function setLightingPreset(presetId) {
+      lightingConfig = applyLightingPresetToConfig(lightingConfig, presetId);
+      saveLightingConfig(lightingConfig);
+      return applyLightingConfig(undefined, true);
+    }
+
+    function resetLightingConfig() {
+      lightingConfig = { ...DEFAULT_LIGHTING_CONFIG };
+      saveLightingConfig(lightingConfig);
+      return applyLightingConfig(undefined, true);
     }
 
     applyPieceTheme(activeThemeId);
@@ -6212,6 +6410,14 @@ export function initWizardChess() {
             if (piece.type === 'knight') {
               stoneDestruction.spawnLandingDust(endPos, piece.color, 1.05);
             }
+          } else {
+            const settleWeight =
+              piece.type === 'rook' || piece.type === 'king'
+                ? 1.45
+                : piece.type === 'queen'
+                  ? 1.25
+                  : 0.9;
+            wizardAudio.playStoneImpact(settleWeight, boardColToPan(toC), 0.44);
           }
         }
 
@@ -8036,9 +8242,13 @@ export function initWizardChess() {
         roomPill.style.display = 'none';
       }
 
-      // Always visible during a game, so it can be found before the first capture;
-      // an empty side shows a dash rather than the whole tray disappearing.
-      if (!inHomeScreen && !viewingTrophyWall) {
+      // Only show the captured tray once at least one piece has been captured,
+      // avoiding an empty banner over the top of the board at the start of a match.
+      if (
+        !inHomeScreen &&
+        !viewingTrophyWall &&
+        (capturedPieces.w.length > 0 || capturedPieces.b.length > 0)
+      ) {
         const GLYPH = { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛', k: '♚' };
         const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
         // Tolerate either vocabulary, so a mid-game hot reload does not blank the tray.
@@ -8050,21 +8260,17 @@ export function initWizardChess() {
             .sort((a, b) => (VALUE[key(b)] || 0) - (VALUE[key(a)] || 0))
             .map((t) => `<span class="captured-chip">${GLYPH[key(t)] || ''}</span>`)
             .join('');
-        const renderSide = (color) =>
-          capturedPieces[color].length
-            ? chips(capturedPieces[color])
-            : '<span class="captured-empty">—</span>';
         const diff = total(capturedPieces.w) - total(capturedPieces.b);
         const sides = [
-          { color: 'w', label: isEn ? 'White won' : '白方得子', adv: diff > 0 ? diff : 0 },
-          { color: 'b', label: isEn ? 'Black won' : '黑方得子', adv: diff < 0 ? -diff : 0 },
-        ];
+          { color: 'w', label: isEn ? 'W' : '白', adv: diff > 0 ? diff : 0 },
+          { color: 'b', label: isEn ? 'B' : '黑', adv: diff < 0 ? -diff : 0 },
+        ].filter((s) => capturedPieces[s.color].length > 0);
         capturedTray.innerHTML = sides
           .map(
             (s) => `
             <span class="captured-side">
               <span class="captured-side-label">${s.label}</span>
-              <span class="captured-chips ${s.color}">${renderSide(s.color)}</span>
+              <span class="captured-chips ${s.color}">${chips(capturedPieces[s.color])}</span>
               ${s.adv > 0 ? `<span class="captured-adv">+${s.adv}</span>` : ''}
             </span>`,
           )
@@ -8513,6 +8719,18 @@ export function initWizardChess() {
       },
       setPieceSet: (pieceSetId) => applyPieceSet(pieceSetId),
       setPieceTheme: (themeId) => applyPieceTheme(themeId),
+      setLightingConfig: (partial) => applyLightingConfig(partial, true),
+      setLightingPreset: (presetId) => setLightingPreset(presetId),
+      resetLightingConfig: () => resetLightingConfig(),
+      getLightingDiagnostics: () => ({
+        config: { ...lightingConfig },
+        exposure: Number(renderer.toneMappingExposure.toFixed(3)),
+        keyIntensity: Number(keyLight.intensity.toFixed(3)),
+        hemiIntensity: Number(hemiLight.intensity.toFixed(3)),
+        shadowsEnabled: Boolean(renderer.shadowMap.enabled),
+        atmosphere: cathedralAtmosphere.getDiagnostics(),
+      }),
+      saveCurrentGameReplay: (label) => saveCurrentGameReplay(label),
       setGraphicsQuality: (mode) => applyGraphicsQualityProfile(mode),
       setAiElo: (elo) => {
         const nextElo = getEloPreset(Number(elo) || 1200).elo;
@@ -8583,6 +8801,14 @@ export function initWizardChess() {
       setAudioVolume: (val) => {
         wizardAudio.setVolume(Number(val));
         notifyConfigChange();
+      },
+      playStoneImpact: (weight = 1.0, pan = 0, gainScale = 1.0) => {
+        wizardAudio.unlock();
+        wizardAudio.playStoneImpact(Number(weight), Number(pan), Number(gainScale));
+      },
+      playCrystalChime: (pieceType = 'bishop', pan = 0, gainScale = 0.72) => {
+        wizardAudio.unlock();
+        wizardAudio.playCrystalChime(String(pieceType), Number(pan), Number(gainScale));
       },
       setVfxEnabled: (val) => {
         magicVfx.setEnabled(Boolean(val));
@@ -9234,39 +9460,50 @@ export function initWizardChess() {
       }
 
       // Advance volumetric GLSL god-rays, Gothic column torches, dust motes & synchronized brazier firelight
-      const { brazierFlickerL, brazierFlickerR } = cathedralAtmosphere.update(elapsedTotal);
-      for (let i = 0; i < brazierFireUniforms.length; i++) {
-        brazierFireUniforms[i].uTime.value = elapsedTotal;
-      }
-      for (let i = 0; i < brazierGlowSprites.length; i++) {
-        const sp = brazierGlowSprites[i];
-        const baseOp = sp.userData.baseOpacity || 0.4;
-        const fl = i < 2 ? brazierFlickerL : brazierFlickerR;
-        sp.material.opacity = baseOp * (0.78 + 0.30 * fl);
-      }
-      for (let i = 0; i < brazierLights.length; i++) {
-        const pLight = brazierLights[i];
-        const baseInt = pLight.userData.baseIntensity || 3.2;
-        const fl = i === 0 ? brazierFlickerL : brazierFlickerR;
-        pLight.intensity = baseInt * fl;
-        // Subtle organic flame-center position sway so stone shadows softly breathe
-        const bp = pLight.userData.basePos;
-        if (bp) {
-          pLight.position.set(
-            bp[0] + Math.sin(elapsedTotal * 6.3 + i * 2.1) * 0.032,
-            bp[1] + (fl - 1.0) * 0.085,
-            bp[2] + Math.cos(elapsedTotal * 5.7 + i * 1.4) * 0.032
-          );
+      // On lite/mobile profiles, tick decorative cathedral uniforms at half rate (30Hz) while camera & piece motion stay 60Hz
+      atmosThrottleTick = (atmosThrottleTick + 1) & 1;
+      const runAtmosTick = !isLiteGraphicsActive() || atmosThrottleTick === 0;
+      if (runAtmosTick) {
+        const { brazierFlickerL, brazierFlickerR } = cathedralAtmosphere.update(elapsedTotal);
+        const torchScale = lightingConfig.torchIntensity;
+        for (let i = 0; i < brazierFireUniforms.length; i++) {
+          brazierFireUniforms[i].uTime.value = elapsedTotal;
         }
-        // Subtle blackbody color-temperature shift: brighter gusts shift slightly warmer gold
-        const bc = pLight.userData.baseColor;
-        if (bc) {
-          const tempShift = Math.max(-0.08, Math.min(0.10, (fl - 1.0) * 0.45));
-          pLight.color.setRGB(
-            Math.min(1.0, bc.r + tempShift * 0.25),
-            Math.max(0.05, Math.min(1.0, bc.g + tempShift * 0.48)),
-            Math.max(0.02, Math.min(1.0, bc.b + tempShift * 0.35))
-          );
+        const glowVis = torchScale > 0.01;
+        const glowMul = Math.min(1.35, torchScale);
+        for (let i = 0; i < brazierGlowSprites.length; i++) {
+          const sp = brazierGlowSprites[i];
+          sp.visible = glowVis;
+          if (!glowVis) continue;
+          const baseOp = sp.userData.baseOpacity || 0.4;
+          const fl = i < 2 ? brazierFlickerL : brazierFlickerR;
+          sp.material.opacity = baseOp * (0.78 + 0.30 * fl) * glowMul;
+        }
+        for (let i = 0; i < brazierLights.length; i++) {
+          const pLight = brazierLights[i];
+          const baseInt = pLight.userData.baseIntensity || 3.2;
+          const fl = i === 0 ? brazierFlickerL : brazierFlickerR;
+          pLight.intensity = baseInt * fl * torchScale;
+          if (torchScale <= 0.01) continue;
+          // Subtle organic flame-center position sway so stone shadows softly breathe
+          const bp = pLight.userData.basePos;
+          if (bp) {
+            pLight.position.set(
+              bp[0] + Math.sin(elapsedTotal * 6.3 + i * 2.1) * 0.032,
+              bp[1] + (fl - 1.0) * 0.085,
+              bp[2] + Math.cos(elapsedTotal * 5.7 + i * 1.4) * 0.032
+            );
+          }
+          // Subtle blackbody color-temperature shift: brighter gusts shift slightly warmer gold
+          const bc = pLight.userData.baseColor;
+          if (bc) {
+            const tempShift = Math.max(-0.08, Math.min(0.10, (fl - 1.0) * 0.45));
+            pLight.color.setRGB(
+              Math.min(1.0, bc.r + tempShift * 0.25),
+              Math.max(0.05, Math.min(1.0, bc.g + tempShift * 0.48)),
+              Math.max(0.02, Math.min(1.0, bc.b + tempShift * 0.35))
+            );
+          }
         }
       }
 

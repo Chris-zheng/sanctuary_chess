@@ -10,6 +10,8 @@ import {
 } from '../../shared/dailyTraining';
 import { ChessPieceSvg } from './GameReviewBoard';
 import { uciToCoords } from '../ai/stockfishAgent';
+import { wizardAudio } from '../audio/wizardAudio';
+import { pieceCharToType, squareToPan } from '../audio/proceduralSynth';
 import type { Locale } from '../i18n/locale';
 
 interface DailyTrainingModalProps {
@@ -242,7 +244,30 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
     const isExactMatch = playedUci === expected || (expected.length === 4 && playedUci.slice(0, 4) === expected);
     const isAltMateWin = clone.isCheckmate();
 
+    const playBoardMoveAudio = (
+      moveObj: { piece: string; captured?: string; promotion?: string; flags: string; to: string },
+      resultingBoard: Chess
+    ) => {
+      const pan = squareToPan(moveObj.to, flipped);
+      const pieceType = pieceCharToType(moveObj.piece);
+      if (moveObj.promotion) {
+        wizardAudio.playPromotion(pan);
+      } else if (moveObj.captured) {
+        const victimType = pieceCharToType(moveObj.captured);
+        wizardAudio.playCaptureContact(pieceType, victimType, pan);
+        wizardAudio.playCaptureImpact(victimType, pan);
+      } else if (moveObj.flags.includes('k') || moveObj.flags.includes('q')) {
+        wizardAudio.playCastle(pan);
+      } else {
+        wizardAudio.playMoveLand(pieceType, pan);
+      }
+      if (resultingBoard.inCheck() && !resultingBoard.isCheckmate()) {
+        wizardAudio.playCheck(false);
+      }
+    };
+
     if (isExactMatch || isAltMateWin) {
+      playBoardMoveAudio(applied, clone);
       setBoardFen(clone.fen());
       setLastMoveSq({ from: applied.from, to: applied.to });
       setSelectedSq(null);
@@ -252,6 +277,7 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
       const isFinished = isAltMateWin || nextPly >= activeTask.solutionUci.length;
       if (isFinished) {
         setStatus('solved');
+        window.setTimeout(() => wizardAudio.playPuzzleSolved(), 140);
         onTaskCompleted(activeTask, hintLevel > 0 || hadMistake);
       } else {
         // Auto-play opponent forced reply
@@ -266,6 +292,7 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
               promotion: replyUci.length >= 5 ? (replyUci[4] as 'q' | 'r' | 'b' | 'n') : undefined,
             });
             if (rep) {
+              playBoardMoveAudio(rep, afterReply);
               setBoardFen(afterReply.fen());
               setLastMoveSq({ from: rep.from, to: rep.to });
               setSolutionPly(nextPly + 1);
@@ -279,6 +306,7 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
         }, 420);
       }
     } else {
+      wizardAudio.playInvalidMove(squareToPan(toSq, flipped));
       setHadMistake(true);
       setStatus('wrong');
       setSelectedSq(null);
@@ -313,7 +341,11 @@ export const DailyTrainingModal: React.FC<DailyTrainingModalProps> = ({
 
     const piece = chess.get(sqName);
     if (piece && piece.color === chess.turn()) {
-      setSelectedSq(sqName === selectedSq ? null : sqName);
+      const nextSel = sqName === selectedSq ? null : sqName;
+      setSelectedSq(nextSel);
+      if (nextSel) {
+        wizardAudio.playSelect(pieceCharToType(piece.type), squareToPan(sqName, flipped));
+      }
       if (status === 'wrong') {
         setStatus('idle');
         setWrongMsg('');

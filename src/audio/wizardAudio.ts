@@ -1,10 +1,17 @@
 // Procedural Web Audio API soundscape engine for SurvivalOS Wizard Chess 3D
 // Zero external audio files — 100% real-time Web Audio synthesis with:
 //   - Procedural stereo cathedral hall convolution reverb + dynamics limiter
+//   - Physical carved-stone modal impact synthesis + quartz crystal chime synthesis
 //   - Material-theme acoustic profiles (Wood, Marble, Sanctum, Qin Bronze, Red Cliffs, Arcane)
 //   - Piece-specific acoustic signatures (Knight double-tap, Rook granite rumble, Bishop chime, etc.)
 //   - Spatial stereo panning across board files + subtle organic pitch/timbre micro-variation
 //   - Optional whisper-quiet cathedral ambience bed
+
+import {
+  synthesizeCrystalChime,
+  synthesizeCrystalShardBurst,
+  synthesizeStoneImpact,
+} from './proceduralSynth';
 
 export type SoundThemeId =
   | 'classic_marble'
@@ -454,131 +461,128 @@ class WizardAudioEngine {
     }
   }
 
-  /** Helper: plays a short tactile material knock (wood / stone / bronze / crystal) */
+  /** Helper: resolves a musical cathedral crystal root frequency for a given piece type */
+  private getPieceCrystalRoot(pieceType: string, octaveMult = 2.0): number {
+    const prof = this.getProfile();
+    const degreeByPiece: Record<string, number> = {
+      rook: 0,
+      king: 1,
+      pawn: 2,
+      knight: 3,
+      bishop: 4,
+      queen: 5,
+    };
+    const idx = degreeByPiece[pieceType] ?? 2;
+    const baseNote = prof.scale[idx % prof.scale.length];
+    return clamp(baseNote * octaveMult * prof.pitchScale, 260, 2600);
+  }
+
+  /** Helper: plays a physical carved-stone / material impact via modal resonance synthesis */
   private scheduleMaterialKnock(
     ctx: AudioContext,
     out: AudioNode,
     time: number,
     weight = 1.0,
-    gainScale = 1.0
+    gainScale = 1.0,
+    includeMicroSettle?: boolean
   ) {
     const prof = this.getProfile();
-    const invWeight = clamp(1.25 / Math.sqrt(Math.max(0.4, weight)), 0.72, 1.35);
 
-    // 1. Resonant body thump (wood hollow or marble sub-impact)
-    const body = ctx.createOscillator();
-    const bGain = ctx.createGain();
-    body.type = prof.timbre === 'wood' ? 'triangle' : 'sine';
-    const startHz = jitter(prof.bodyFreq * 0.36 * invWeight, 0.05);
-    const endHz = Math.max(36, startHz * (prof.timbre === 'wood' ? 0.52 : 0.35));
-    body.frequency.setValueAtTime(startHz, time);
-    body.frequency.exponentialRampToValueAtTime(endHz, time + 0.11 * Math.sqrt(weight));
+    synthesizeStoneImpact(ctx, out, time, {
+      weight,
+      gainScale,
+      timbre: prof.timbre,
+      bodyFreq: prof.bodyFreq,
+      clickFreq: prof.clickFreq,
+      clickQ: prof.clickQ,
+      includeMicroSettle,
+      crackBuffer: this.crackBuffer,
+      noiseBuffer: this.noiseBuffer,
+    });
 
-    bGain.gain.setValueAtTime(0.0001, time);
-    bGain.gain.linearRampToValueAtTime(0.28 * gainScale, time + 0.006);
-    bGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.14 * Math.sqrt(weight));
-
-    body.connect(bGain);
-    bGain.connect(out);
-    body.start(time);
-    body.stop(time + 0.18 * Math.sqrt(weight));
-
-    // 2. Mid-body wooden/stone formant knock
-    const formant = ctx.createOscillator();
-    const fGain = ctx.createGain();
-    formant.type = 'sine';
-    const fHz = jitter(prof.bodyFreq * invWeight, 0.06);
-    formant.frequency.setValueAtTime(fHz, time);
-    formant.frequency.exponentialRampToValueAtTime(fHz * 0.76, time + 0.055);
-    fGain.gain.setValueAtTime(0.0001, time);
-    fGain.gain.linearRampToValueAtTime(
-      (prof.timbre === 'wood' ? 0.16 : 0.1) * gainScale,
-      time + 0.003
-    );
-    fGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.068);
-    formant.connect(fGain);
-    fGain.connect(out);
-    formant.start(time);
-    formant.stop(time + 0.08);
-
-    // 3. Crisp surface contact transient click
-    if (this.crackBuffer) {
-      const src = ctx.createBufferSource();
-      src.buffer = this.crackBuffer;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = jitter(prof.clickFreq * invWeight, 0.08);
-      bp.Q.value = prof.clickQ;
-
-      const cGain = ctx.createGain();
-      cGain.gain.setValueAtTime(0.0001, time);
-      cGain.gain.linearRampToValueAtTime(0.26 * gainScale, time + 0.002);
-      cGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.048);
-
-      src.connect(bp);
-      bp.connect(cGain);
-      cGain.connect(out);
-      src.start(time, Math.random() * 0.04, 0.06);
-    }
-
-    // 4. Theme-distinct harmonic shimmer (bronze bell / crystal ping / steel ring)
+    // Theme-distinct subtle metallic/crystal overtone shimmer on impact
     if (prof.timbre === 'bronze' || prof.timbre === 'crystal' || prof.timbre === 'steel') {
-      const ring = ctx.createOscillator();
-      const rGain = ctx.createGain();
-      ring.type = prof.timbre === 'bronze' ? 'triangle' : 'sine';
       const note = prof.scale[(this.moveToneStep++) % prof.scale.length];
       const mult = prof.timbre === 'crystal' ? 2.0 : prof.timbre === 'bronze' ? 1.5 : 1.25;
-      ring.frequency.setValueAtTime(jitter(note * mult, 0.02), time);
-      rGain.gain.setValueAtTime(0.0001, time);
-      rGain.gain.linearRampToValueAtTime(0.042 * gainScale, time + 0.008);
-      rGain.gain.exponentialRampToValueAtTime(0.0001, time + (prof.timbre === 'bronze' ? 0.34 : 0.24));
-      ring.connect(rGain);
-      rGain.connect(out);
-      ring.start(time);
-      ring.stop(time + 0.38);
+      synthesizeCrystalChime(ctx, out, time + 0.002, {
+        rootHz: jitter(note * mult, 0.015),
+        gainScale: (prof.timbre === 'crystal' ? 0.34 : 0.22) * gainScale,
+        durationSec: prof.timbre === 'bronze' ? 0.42 : 0.3,
+        shimmerCents: prof.timbre === 'crystal' ? 5.2 : 2.8,
+        brightness: prof.timbre === 'crystal' ? 1.15 : 0.78,
+        crackBuffer: this.crackBuffer,
+      });
     }
   }
 
-  // Piece-aware crystalline / tactile pick-up when selecting a piece
-  public playSelect(pieceType = 'pawn', pan = 0) {
+  /** Explicit procedural stone impact sound effect (useful for board landings & settling) */
+  public playStoneImpact(weight = 1.0, pan = 0, gainScale = 1.0) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const out = this.createVoiceOut(ctx, pan, 0.3);
+    this.scheduleMaterialKnock(ctx, out, now, weight, gainScale);
+  }
+
+  /** Explicit procedural crystal chime sound effect tuned to piece rank & cathedral scale */
+  public playCrystalChime(pieceType = 'bishop', pan = 0, gainScale = 0.72, durationSec = 0.68) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const out = this.createVoiceOut(ctx, pan, 0.44);
+    const rootHz = this.getPieceCrystalRoot(pieceType, pieceType === 'rook' || pieceType === 'king' ? 1.5 : 2.0);
+
+    synthesizeCrystalChime(ctx, out, now, {
+      rootHz,
+      gainScale,
+      durationSec,
+      shimmerCents: 4.6,
+      brightness: pieceType === 'queen' || pieceType === 'bishop' ? 1.2 : 0.95,
+      crackBuffer: this.crackBuffer,
+    });
+  }
+
+  /** Celebratory crystal chime triad when solving a tactical puzzle or drill */
+  public playPuzzleSolved() {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const prof = this.getProfile();
-    const out = this.createVoiceOut(ctx, pan, 0.28);
+    const triad = [prof.scale[0] * 2, prof.scale[2] * 2, prof.scale[4] * 2];
 
-    const degreeByPiece: Record<string, number> = {
-      pawn: 2,
-      knight: 3,
-      bishop: 4,
-      rook: 0,
-      queen: 5,
-      king: 1,
-    };
-    const baseIdx = degreeByPiece[pieceType] ?? 2;
-    const root = jitter(prof.scale[baseIdx % prof.scale.length] * prof.pitchScale, 0.02);
+    triad.forEach((hz, idx) => {
+      const pan = (idx - 1) * 0.22;
+      const out = this.createVoiceOut(ctx, pan, 0.52);
+      synthesizeCrystalChime(ctx, out, now + idx * 0.068, {
+        rootHz: hz * prof.pitchScale,
+        gainScale: 0.62 - idx * 0.05,
+        durationSec: 0.85,
+        shimmerCents: 5.0,
+        brightness: 1.15,
+        crackBuffer: this.crackBuffer,
+      });
+    });
+  }
 
-    // Subtle physical fingertip lift click
-    this.scheduleMaterialKnock(ctx, out, now, 0.55, 0.32);
+  // Piece-aware crystalline chime + light tactile stone lift when selecting a piece
+  public playSelect(pieceType = 'pawn', pan = 0) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const out = this.createVoiceOut(ctx, pan, 0.32);
 
-    // Warm harmonic pick-up duo
-    const ratios = pieceType === 'queen' || pieceType === 'bishop' ? [1, 1.5, 2] : [1, 1.5];
-    ratios.forEach((ratio, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = prof.timbre === 'wood' ? 'triangle' : 'sine';
-      const t0 = now + idx * 0.022;
-      osc.frequency.setValueAtTime(root * ratio, t0);
-      osc.frequency.exponentialRampToValueAtTime(root * ratio * 1.012, t0 + 0.22);
+    // Subtle stone fingertip lift click
+    this.scheduleMaterialKnock(ctx, out, now, 0.55, 0.28, false);
 
-      gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.linearRampToValueAtTime(0.055 / (idx + 1), t0 + 0.014);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.24);
-
-      osc.connect(gain);
-      gain.connect(out);
-      osc.start(t0);
-      osc.stop(t0 + 0.26);
+    // Delicate crystal chime lift ping
+    const rootHz = this.getPieceCrystalRoot(pieceType, 2.0);
+    synthesizeCrystalChime(ctx, out, now + 0.004, {
+      rootHz,
+      gainScale: pieceType === 'queen' || pieceType === 'bishop' ? 0.48 : 0.36,
+      durationSec: 0.36,
+      shimmerCents: 4.0,
+      brightness: 0.92,
+      crackBuffer: this.crackBuffer,
     });
   }
 
@@ -733,52 +737,64 @@ class WizardAudioEngine {
     osc2.stop(now + dur + 0.04);
   }
 
-  // Tactile landing signature: Knight double-tap hoof, Rook heavy drop, Pawn crisp clack
+  // Tactile carved-stone landing + piece-tuned crystal chime resonance
   public playMoveLand(pieceType = 'pawn', pan = 0) {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const out = this.createVoiceOut(ctx, pan, pieceType === 'rook' || pieceType === 'queen' ? 0.34 : 0.24);
+    const prof = this.getProfile();
+    const out = this.createVoiceOut(
+      ctx,
+      pan,
+      pieceType === 'rook' || pieceType === 'queen' ? 0.38 : 0.28
+    );
 
     if (pieceType === 'knight') {
-      // Iconic two-beat hoof-step landing
-      this.scheduleMaterialKnock(ctx, out, now, 0.78, 0.65);
-      this.scheduleMaterialKnock(ctx, out, now + 0.062, 1.18, 1.05);
+      // Iconic two-beat carved marble hoof-step landing + bright crystal grace note
+      this.scheduleMaterialKnock(ctx, out, now, 0.78, 0.68, false);
+      this.scheduleMaterialKnock(ctx, out, now + 0.064, 1.18, 1.08, false);
+      synthesizeCrystalChime(ctx, out, now + 0.068, {
+        rootHz: this.getPieceCrystalRoot('knight', 2.0),
+        gainScale: prof.timbre === 'crystal' ? 0.5 : 0.32,
+        durationSec: 0.44,
+        shimmerCents: 4.4,
+        brightness: 0.96,
+        crackBuffer: this.crackBuffer,
+      });
       return;
     }
 
     const weightMap: Record<string, number> = {
-      pawn: 0.72,
-      bishop: 0.95,
-      knight: 1.05,
-      rook: 1.48,
-      queen: 1.32,
-      king: 1.55,
+      pawn: 0.74,
+      bishop: 0.96,
+      knight: 1.08,
+      rook: 1.52,
+      queen: 1.34,
+      king: 1.58,
     };
-    const weight = weightMap[pieceType] ?? 0.9;
-    this.scheduleMaterialKnock(ctx, out, now, weight, 1.0);
+    const weight = weightMap[pieceType] ?? 0.92;
+    this.scheduleMaterialKnock(ctx, out, now, weight, 1.04);
 
-    // Extra dignified resonant overtone for Queen / King / Rook landings
-    if (pieceType === 'queen' || pieceType === 'king' || pieceType === 'rook') {
-      const prof = this.getProfile();
-      const bell = ctx.createOscillator();
-      const bGain = ctx.createGain();
-      bell.type = 'sine';
-      const f =
-        pieceType === 'queen'
-          ? prof.scale[4]
-          : pieceType === 'king'
-          ? prof.scale[0]
-          : prof.scale[0] * 0.75;
-      bell.frequency.setValueAtTime(jitter(f * prof.pitchScale, 0.02), now);
-      bGain.gain.setValueAtTime(0.0001, now);
-      bGain.gain.linearRampToValueAtTime(0.036, now + 0.01);
-      bGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
-      bell.connect(bGain);
-      bGain.connect(out);
-      bell.start(now);
-      bell.stop(now + 0.35);
-    }
+    // Refined crystal chime bloom on board landing (richer for Queen/Bishop/King, crisp kiss for Pawn)
+    const chimeGainByPiece: Record<string, number> = {
+      pawn: 0.24,
+      knight: 0.32,
+      bishop: 0.42,
+      rook: 0.34,
+      queen: 0.48,
+      king: 0.4,
+    };
+    const themeChimeBoost = prof.timbre === 'crystal' ? 1.35 : prof.timbre === 'wood' ? 0.72 : 1.0;
+    const octaveMult = pieceType === 'rook' || pieceType === 'king' ? 1.5 : 2.0;
+
+    synthesizeCrystalChime(ctx, out, now + 0.005, {
+      rootHz: this.getPieceCrystalRoot(pieceType, octaveMult),
+      gainScale: (chimeGainByPiece[pieceType] ?? 0.28) * themeChimeBoost,
+      durationSec: pieceType === 'queen' || pieceType === 'king' ? 0.66 : 0.42,
+      shimmerCents: pieceType === 'queen' || pieceType === 'bishop' ? 5.2 : 3.6,
+      brightness: pieceType === 'bishop' || pieceType === 'queen' ? 1.15 : 0.88,
+      crackBuffer: this.crackBuffer,
+    });
   }
 
   // Piece-aware weapon swing before capture contact
@@ -829,39 +845,33 @@ class WizardAudioEngine {
     }
   }
 
-  // Stage 1 capture strike (hit-stop contact crack & blade clash)
+  // Stage 1 capture strike: sharp stone fracture contact + crystalline clash chime
   public playCaptureContact(attackerType = 'pawn', victimType = 'pawn', pan = 0) {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const out = this.createVoiceOut(ctx, pan, 0.38);
+    const out = this.createVoiceOut(ctx, pan, 0.44);
     const isMajor = victimType === 'queen' || victimType === 'rook';
 
-    // Crisp impact snap
-    this.scheduleMaterialKnock(ctx, out, now, isMajor ? 1.5 : 1.05, 1.15);
+    // Heavy stone-on-stone fracture snap
+    this.scheduleMaterialKnock(ctx, out, now, isMajor ? 1.62 : 1.18, 1.24, false);
 
-    // High steel/crystal clash overtones
-    const clashFreqs =
-      attackerType === 'queen' || attackerType === 'bishop'
-        ? [1046.5, 1568, 2349]
-        : [920, 1410, 2120];
-    clashFreqs.forEach((f, idx) => {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = 'triangle';
-      const hz = jitter(f, 0.05);
-      osc.frequency.setValueAtTime(hz, now);
-      osc.frequency.exponentialRampToValueAtTime(hz * 0.91, now + 0.15);
-      g.gain.setValueAtTime(0.075 / (idx + 1), now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
-      osc.connect(g);
-      g.connect(out);
-      osc.start(now);
-      osc.stop(now + 0.18);
+    // Bright crystalline strike chime at impact contact
+    const strikeRoot = this.getPieceCrystalRoot(
+      attackerType,
+      attackerType === 'queen' || attackerType === 'bishop' ? 3.0 : 2.5
+    );
+    synthesizeCrystalChime(ctx, out, now + 0.002, {
+      rootHz: strikeRoot,
+      gainScale: isMajor ? 0.78 : 0.62,
+      durationSec: isMajor ? 0.56 : 0.38,
+      shimmerCents: 6.2,
+      brightness: 1.35,
+      crackBuffer: this.crackBuffer,
     });
   }
 
-  // Stage 2 dramatic shatter scaled to captured piece rank
+  // Stage 2 dramatic stone shatter + stereo crystal chime cascade scaled to captured piece rank
   public playCaptureImpact(victimType = 'pawn', pan = 0) {
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -869,119 +879,105 @@ class WizardAudioEngine {
     const prof = this.getProfile();
     const isQueen = victimType === 'queen';
     const isHeavy = isQueen || victimType === 'rook';
-    const out = this.createVoiceOut(ctx, pan, isQueen ? 0.65 : isHeavy ? 0.5 : 0.38);
+    const out = this.createVoiceOut(ctx, pan, isQueen ? 0.68 : isHeavy ? 0.54 : 0.44);
 
-    // 1. Sub-bass shockwave boom (dramatically deeper for Queen/Rook captures)
+    // 1. Sub-bass marble plinth shockwave boom (deepest for Queen/Rook captures)
     const boom = ctx.createOscillator();
     const bGain = ctx.createGain();
     boom.type = 'sine';
-    boom.frequency.setValueAtTime(isQueen ? 150 : isHeavy ? 132 : 122, now);
-    boom.frequency.exponentialRampToValueAtTime(isQueen ? 24 : 32, now + (isQueen ? 0.56 : 0.36));
+    boom.frequency.setValueAtTime(isQueen ? 148 : isHeavy ? 132 : 118, now);
+    boom.frequency.exponentialRampToValueAtTime(isQueen ? 24 : 32, now + (isQueen ? 0.54 : 0.34));
     bGain.gain.setValueAtTime(isQueen ? 0.52 : isHeavy ? 0.42 : 0.34, now);
-    bGain.gain.exponentialRampToValueAtTime(0.0001, now + (isQueen ? 0.62 : 0.42));
+    bGain.gain.exponentialRampToValueAtTime(0.0001, now + (isQueen ? 0.6 : 0.4));
     boom.connect(bGain);
     bGain.connect(out);
     boom.start(now);
-    boom.stop(now + 0.66);
+    boom.stop(now + 0.64);
 
-    // 2. Material shatter crackle burst
+    // 2. Heavy primary stone shatter modal strike
+    synthesizeStoneImpact(ctx, out, now, {
+      weight: isQueen ? 1.85 : isHeavy ? 1.55 : 1.25,
+      gainScale: isQueen ? 1.35 : 1.12,
+      timbre: prof.timbre === 'wood' ? 'wood' : 'stone',
+      bodyFreq: prof.bodyFreq * 0.88,
+      clickFreq: prof.clickFreq * 1.15,
+      clickQ: 2.6,
+      includeMicroSettle: false,
+      crackBuffer: this.crackBuffer,
+      noiseBuffer: this.noiseBuffer,
+    });
+
+    // 3. Stone fracture crumble noise burst
     if (this.noiseBuffer) {
       const burst = ctx.createBufferSource();
       burst.buffer = this.noiseBuffer;
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(prof.timbre === 'wood' ? 2200 : 3600, now);
-      lp.frequency.exponentialRampToValueAtTime(360, now + (isQueen ? 0.68 : 0.46));
+      lp.frequency.setValueAtTime(prof.timbre === 'wood' ? 2200 : 3800, now);
+      lp.frequency.exponentialRampToValueAtTime(340, now + (isQueen ? 0.64 : 0.44));
 
       const nGain = ctx.createGain();
-      nGain.gain.setValueAtTime(isQueen ? 0.54 : 0.44, now);
-      nGain.gain.exponentialRampToValueAtTime(0.0001, now + (isQueen ? 0.72 : 0.5));
+      nGain.gain.setValueAtTime(isQueen ? 0.48 : 0.38, now);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + (isQueen ? 0.68 : 0.48));
 
       burst.connect(lp);
       lp.connect(nGain);
       nGain.connect(out);
-      burst.start(now, Math.random() * 0.4, 0.76);
-
-      // Stereo-scattered falling rubble/wood/crystal shards
-      const shardOffsets = isQueen
-        ? [0.1, 0.17, 0.25, 0.34, 0.44, 0.56]
-        : [0.11, 0.21, 0.32, 0.43];
-      shardOffsets.forEach((offset, i) => {
-        const shardPan = clamp(pan + (i % 2 === 0 ? -0.22 : 0.22), -0.7, 0.7);
-        const shardOut = this.createVoiceOut(ctx, shardPan, 0.3);
-        const shard = ctx.createBufferSource();
-        shard.buffer = this.crackBuffer || this.noiseBuffer!;
-        const sBp = ctx.createBiquadFilter();
-        sBp.type = 'bandpass';
-        sBp.frequency.value = jitter(
-          (prof.timbre === 'wood' ? 980 : 1480) + i * 360,
-          0.12
-        );
-        sBp.Q.value = prof.timbre === 'crystal' ? 5.0 : 3.0;
-        const sGain = ctx.createGain();
-        sGain.gain.setValueAtTime(0.16 / (1 + i * 0.32), now + offset);
-        sGain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.085);
-        shard.connect(sBp);
-        sBp.connect(sGain);
-        sGain.connect(shardOut);
-        shard.start(now + offset, Math.random() * 0.12, 0.1);
-      });
+      burst.start(now, Math.random() * 0.4, 0.72);
     }
 
-    // 3. Dramatic harmonic resonance burst on major captures
-    const chord = isQueen
-      ? [220, 329.63, 440, 659.25, 880]
-      : [prof.scale[0] * 2, prof.scale[2] * 2, prof.scale[4] * 2];
-    chord.forEach((freq, i) => {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = isQueen && i < 2 ? 'sawtooth' : 'triangle';
-      const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.value = isQueen ? 1900 : 1500;
-      const hz = jitter(freq, 0.03);
-      osc.frequency.setValueAtTime(hz, now);
-      osc.frequency.exponentialRampToValueAtTime(hz * 0.93, now + (isQueen ? 0.55 : 0.26));
-      g.gain.setValueAtTime((isQueen ? 0.08 : 0.065) / (1 + i * 0.45), now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + (isQueen ? 0.62 : 0.3));
-      osc.connect(lp);
-      lp.connect(g);
-      g.connect(out);
-      osc.start(now);
-      osc.stop(now + (isQueen ? 0.66 : 0.34));
+    // 4. Shimmering crystal chime harmonic bloom on capture shatter
+    const crystalChord = isQueen
+      ? [prof.scale[0] * 2, prof.scale[2] * 2, prof.scale[4] * 2, prof.scale[5] * 3]
+      : isHeavy
+        ? [prof.scale[0] * 2, prof.scale[3] * 2, prof.scale[4] * 2]
+        : [prof.scale[1] * 2, prof.scale[4] * 2];
+
+    crystalChord.forEach((freq, idx) => {
+      synthesizeCrystalChime(ctx, out, now + idx * 0.018, {
+        rootHz: clamp(freq * prof.pitchScale, 320, 2800),
+        gainScale: (isQueen ? 0.66 : isHeavy ? 0.54 : 0.44) / (1 + idx * 0.22),
+        durationSec: isQueen ? 1.15 : isHeavy ? 0.82 : 0.58,
+        shimmerCents: 5.4,
+        brightness: isQueen ? 1.32 : 1.12,
+        crackBuffer: this.crackBuffer,
+      });
+    });
+
+    // 5. Stereo-scattered tumbling stone pebbles + shimmering crystal shard cascade
+    synthesizeCrystalShardBurst(ctx, now, {
+      scale: prof.scale,
+      pitchScale: prof.pitchScale,
+      count: isQueen ? 7 : isHeavy ? 5 : 4,
+      centerPan: pan,
+      gainScale: isQueen ? 1.12 : isHeavy ? 0.94 : 0.78,
+      crackBuffer: this.crackBuffer,
+      createPannedOut: (shardPan, rev) => this.createVoiceOut(ctx, shardPan, rev),
     });
   }
 
-  // Coordinated dual-piece stone fortress shift + noble fifth cadence on Castling
+  // Coordinated dual-piece stone fortress shift + noble crystal fifth cadence on Castling
   public playCastle(pan = 0) {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const out = this.createVoiceOut(ctx, pan, 0.48);
+    const out = this.createVoiceOut(ctx, pan, 0.5);
 
-    // Dual staggered tactile landings (King + Rook)
-    this.scheduleMaterialKnock(ctx, out, now + 0.12, 1.35, 0.85);
-    this.scheduleMaterialKnock(ctx, out, now + 0.3, 1.5, 1.0);
+    // Dual staggered heavy carved-stone landings (King + Rook)
+    this.scheduleMaterialKnock(ctx, out, now + 0.11, 1.38, 0.92, true);
+    this.scheduleMaterialKnock(ctx, out, now + 0.29, 1.56, 1.08, true);
 
-    // Regal ascending fifth resonance
-    const notes = [196.0, 293.66, 392.0, 587.33];
+    // Noble ascending crystal fifth cadence
+    const notes = [293.66, 440.0, 587.33, 880.0];
     notes.forEach((f, idx) => {
-      const t = now + idx * 0.07;
-      const osc = ctx.createOscillator();
-      const lp = ctx.createBiquadFilter();
-      const g = ctx.createGain();
-      osc.type = 'triangle';
-      lp.type = 'lowpass';
-      lp.frequency.value = 1600;
-      osc.frequency.setValueAtTime(f, t);
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.linearRampToValueAtTime(0.085, t + 0.025);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.65);
-      osc.connect(lp);
-      lp.connect(g);
-      g.connect(out);
-      osc.start(t);
-      osc.stop(t + 0.7);
+      synthesizeCrystalChime(ctx, out, now + 0.08 + idx * 0.072, {
+        rootHz: f,
+        gainScale: 0.46 - idx * 0.04,
+        durationSec: 0.74,
+        shimmerCents: 4.2,
+        brightness: 1.0,
+        crackBuffer: this.crackBuffer,
+      });
     });
   }
 
@@ -1027,27 +1023,27 @@ class WizardAudioEngine {
     });
   }
 
-  // Radiant celestial harp arpeggio + choir pad bloom on Pawn Promotion
+  // Radiant crystal chime cascade + warm cathedral pad bloom on Pawn Promotion
   public playPromotion(pan = 0) {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const out = this.createVoiceOut(ctx, pan, 0.65);
 
+    // Grounding stone settle for the newly crowned statue
+    this.scheduleMaterialKnock(ctx, out, now, 1.35, 0.85, false);
+
     const harp = [293.66, 369.99, 440.0, 587.33, 739.99, 880.0, 1174.66];
     harp.forEach((f, idx) => {
-      const t = now + idx * 0.055;
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = idx < 3 ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(f, t);
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.linearRampToValueAtTime(0.11, t + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.92);
-      osc.connect(g);
-      g.connect(out);
-      osc.start(t);
-      osc.stop(t + 0.96);
+      const t = now + idx * 0.052;
+      synthesizeCrystalChime(ctx, out, t, {
+        rootHz: f,
+        gainScale: 0.54 - idx * 0.025,
+        durationSec: 0.96,
+        shimmerCents: 5.2,
+        brightness: 1.22,
+        crackBuffer: this.crackBuffer,
+      });
     });
 
     // Warm harmonic pad swell underneath
